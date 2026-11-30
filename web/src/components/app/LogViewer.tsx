@@ -88,7 +88,7 @@ export function LogViewer({
   }
 
   return (
-    <div className={cn('flex min-w-0 flex-col gap-2', className)}>
+    <div className={cn('flex min-w-0 flex-col gap-2', stretch && 'min-h-0 flex-1', className)}>
       <div className="flex flex-wrap items-center gap-2 text-2xs text-fg-3">
         {live ? (
           <span data-testid={`${testIdPrefix}-live`} className="inline-flex items-center gap-1.5 text-success-text">
@@ -154,7 +154,17 @@ export function LogViewer({
               {error.code}：{error.message}（已收到的日志保留，下一轮会自动重试）
             </p>
           ) : null}
-          <div className="relative min-w-0 overflow-hidden rounded-md bg-terminal">
+          {/*
+            stretch 时父链必须是 flex + min-h-0：滚动区靠 flex-1 吃掉剩余高度。
+            只给滚动区写 flex-1、父级是普通块，会把高度撑成内容高度，外层 overflow-hidden
+            一裁就变成「只能看一屏、也滚不动」（2026-11-30 报障，文件弹窗里的日志）。
+          */}
+          <div
+            className={cn(
+              'relative min-w-0 overflow-hidden rounded-md bg-terminal',
+              stretch && 'flex min-h-0 flex-1 flex-col',
+            )}
+          >
           {loading && lines.length === 0 ? (
             <div className="flex flex-col gap-2 p-4">
               {Array.from({ length: 6 }).map((_, i) => (
