@@ -42,10 +42,13 @@ func TestJobManifestShape(t *testing.T) {
 		t.Fatalf("应 RO 挂 models-pvc: %+v", pod.Volumes)
 	}
 	c := pod.Containers[0]
-	if c.Image != "alpine:3.20" {
-		t.Fatalf("默认镜像 = %s", c.Image)
+	if c.Image != DefaultImage {
+		t.Fatalf("默认镜像应为内置 exist-deploy（D-81），实际 = %s", c.Image)
 	}
-	if !strings.Contains(strings.Join(c.Args, " "), probeMountPath) {
+	if len(c.Command) != 1 || c.Command[0] != "/runner/run.sh" {
+		t.Fatalf("探针应走 exist-deploy 镜像的 --list-models 模式，command = %v", c.Command)
+	}
+	if strings.Join(c.Args, " ") != "--list-models "+probeMountPath {
 		t.Fatalf("listing 命令应指向 %s: %v", probeMountPath, c.Args)
 	}
 	if c.SecurityContext == nil || c.SecurityContext.RunAsNonRoot == nil || !*c.SecurityContext.RunAsNonRoot {
@@ -64,5 +67,39 @@ func TestJobSuffix(t *testing.T) {
 	}
 	if len(a) != 8 {
 		t.Fatalf("后缀长度 = %d, want 8", len(a))
+	}
+}
+
+func TestParseProbeOutput(t *testing.T) {
+	// 首选：exist-deploy 的 AG_MODELS_JSON 单行（D-81）
+	got, err := parseProbeOutput(strings.NewReader("noise line\nAG_MODELS_JSON:[\"b\",\"a\"]\n"))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(got) != 2 || got[0] != "b" || got[1] != "a" {
+		t.Fatalf("AG_MODELS_JSON 应优先且按原序: %v", got)
+	}
+
+	// 空数组（挂载存在但没有模型目录）→ 空切片而不是 nil
+	got, err = parseProbeOutput(strings.NewReader("AG_MODELS_JSON:[]\n"))
+	if err != nil {
+		t.Fatalf("parse empty: %v", err)
+	}
+	if got == nil || len(got) != 0 {
+		t.Fatalf("空数组应返回非 nil 空切片: %#v", got)
+	}
+
+	// 兜底：自定义镜像（AG_MODEL_PROBE_IMAGE）逐行输出目录名
+	got, err = parseProbeOutput(strings.NewReader("Qwen3-32B\nQwen3-0.6B\n\n"))
+	if err != nil {
+		t.Fatalf("parse legacy: %v", err)
+	}
+	if len(got) != 2 || got[0] != "Qwen3-32B" {
+		t.Fatalf("逐行兜底 = %v", got)
+	}
+
+	// 标记行但不是合法 JSON → 明确报错（不要静默当成目录名）
+	if _, err := parseProbeOutput(strings.NewReader("AG_MODELS_JSON:not-json\n")); err == nil {
+		t.Fatal("非法 JSON 数组应报错")
 	}
 }

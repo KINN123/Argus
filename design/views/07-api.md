@@ -386,7 +386,8 @@ volumeMount**，不是多条 volume（与 §6.8 output/input 复用同一卷声�
    `ls` 一把读日志，读完即删；不带 `argus.io/managed` label，GC 不碰它。镜像取**内置 `exist-deploy` 镜像**
    （D-79，不再是外网 `alpine`），`AG_MODEL_PROBE_IMAGE` 仅在需要覆盖时使用。
 
-结果按 `(namespace, claim)` 做 TTL 缓存 5m + 单飞。平台**不登记模型**、不解释模型格式（§10.4：路径是不透明
+结果按 `(namespace, claim)` 做 TTL 缓存 5m + 单飞（仅探针路径；本地目录直读不缓存）。应答带
+`source ∈ {local, probe}` 说明本次数据源，排障用、前端不依赖。平台**不登记模型**、不解释模型格式（§10.4：路径是不透明
 字符串）。`available:false`（`model_dir_not_mounted` / `probe_unavailable` / `probe_failed`）都返回 200：
 下拉框是**增强**，前端拿不到列表就回退手输框，绝不挡提交。
 

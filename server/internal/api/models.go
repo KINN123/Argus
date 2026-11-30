@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"sort"
 
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/modelprobe"
@@ -59,6 +61,11 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 			"没有挂载点（或别名）指向 "+modelsMountPath+"，提交页不渲染下拉框"))
 		return
 	}
+	// 数据源两级（D-81）：argusd 本地目录优先（零 Pod），否则回退一次性探针 Job。
+	if listing, ok := s.modelsFromLocalDir(spec); ok {
+		writeModelsOK(w, profileName, prof.Namespace, spec.ClaimName, mountPath, listing, "local")
+		return
+	}
 	if s.modelProbe == nil {
 		writeJSON(w, http.StatusOK, modelsUnavailable("probe_unavailable",
 			"探针未接线（控制面没拿到 K8s 客户端或未启用 controller）"))
@@ -78,11 +85,49 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 	if listing.Models == nil {
 		listing.Models = []string{}
 	}
+	writeModelsOK(w, profileName, prof.Namespace, spec.ClaimName, mountPath, listing, "probe")
+}
+
+// modelsFromLocalDir 尝试 argusd 本地目录（AG_MODEL_CATALOG_DIR，D-81）：
+// 运维把同一 PVC 挂进控制面时零 Pod、毫秒级。未配置 / 读失败 / claim 对不上
+// （该挂载是运行时新增的，本地目录追不上）→ false，调用方回退探针。
+func (s *Server) modelsFromLocalDir(spec *domain.SharedMountSpec) (modelprobe.Listing, bool) {
+	dir := s.cfg.ModelCatalogDir
+	if dir == "" {
+		return modelprobe.Listing{}, false
+	}
+	if claim := s.cfg.ModelCatalogClaim; claim != "" && claim != spec.ClaimName {
+		s.logger.Info("模型目录：本地目录对应的 claim 与当前挂载不一致，回退探针",
+			"local_claim", claim, "mount_claim", spec.ClaimName)
+		return modelprobe.Listing{}, false
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		s.logger.Warn("模型目录：读本地目录失败，回退探针", "dir", dir, "err", err)
+		return modelprobe.Listing{}, false
+	}
+	models := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			models = append(models, e.Name())
+		}
+	}
+	sort.Strings(models)
+	return modelprobe.Listing{Models: models, ProbedAt: s.now().UTC()}, true
+}
+
+// writeModelsOK 组 available:true 的应答；source ∈ {local, probe}（排障用，前端不依赖）。
+func writeModelsOK(w http.ResponseWriter, profile, namespace, claim, mountPath string,
+	listing modelprobe.Listing, source string) {
+	if listing.Models == nil {
+		listing.Models = []string{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"available":  true,
-		"profile":    profileName,
-		"namespace":  prof.Namespace,
-		"claim_name": spec.ClaimName,
+		"source":     source,
+		"profile":    profile,
+		"namespace":  namespace,
+		"claim_name": claim,
 		"mount_path": mountPath,
 		"models":     listing.Models,
 		"probed_at":  listing.ProbedAt.UTC(),

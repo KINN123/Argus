@@ -123,9 +123,15 @@ type Config struct {
 	// VolcanoTTL 是快照缓存 TTL（AG_VOLCANO_TTL，默认 15s）。
 	VolcanoTTL time.Duration
 
-	// ---- 模型目录探针（GET /models 的数据来源） ----
-	// ModelProbeImage 是探针 Job 的镜像（AG_MODEL_PROBE_IMAGE，默认 alpine:3.20；
-	// 离线集群把镜像预载进节点或指到私有仓库）。
+	// ---- 模型目录服务（GET /models 的数据来源，D-81） ----
+	// ModelCatalogDir 是 argusd 本地可见的模型目录（AG_MODEL_CATALOG_DIR，默认空 = 不用本地目录）。
+	// 运维把同一 PVC 挂进控制面时填它：列举零 Pod、毫秒级；未配置则回退一次性探针 Job。
+	ModelCatalogDir string
+	// ModelCatalogClaim 是上面那个本地目录对应的 PVC 名（AG_MODEL_CATALOG_CLAIM，默认空 = 不校验）。
+	// 非空且与当前 /models 挂载的 claim 不一致时，说明挂载是运行时新增的 → 自动回退探针。
+	ModelCatalogClaim string
+	// ModelProbeImage 覆盖探针 Job 的镜像（AG_MODEL_PROBE_IMAGE，默认空 = 取注册表里内置
+	// exist-deploy 的镜像，D-79/D-81；离线集群可把它指到同一镜像的私有仓库副本）。
 	ModelProbeImage string
 	// ModelProbeTTL 是目录列表缓存 TTL（AG_MODEL_PROBE_TTL，默认 5m；模型目录很少变化）。
 	ModelProbeTTL time.Duration
@@ -225,8 +231,10 @@ func Load() (*Config, error) {
 	}
 	c.SharedMounts = shared
 
-	// 模型目录探针（GET /models）：镜像与缓存 TTL。
-	c.ModelProbeImage = env("AG_MODEL_PROBE_IMAGE", "alpine:3.20")
+	// 模型目录服务（GET /models）：本地目录优先、探针兜底（D-81）。
+	c.ModelCatalogDir = strings.TrimSpace(env("AG_MODEL_CATALOG_DIR", ""))
+	c.ModelCatalogClaim = strings.TrimSpace(env("AG_MODEL_CATALOG_CLAIM", ""))
+	c.ModelProbeImage = strings.TrimSpace(env("AG_MODEL_PROBE_IMAGE", ""))
 	if probeTTL, probeErr := envDuration("AG_MODEL_PROBE_TTL", "", 5*time.Minute); probeErr != nil {
 		return nil, probeErr
 	} else {

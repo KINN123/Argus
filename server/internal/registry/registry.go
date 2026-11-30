@@ -623,6 +623,7 @@ type paramYAML struct {
 	Type        string `yaml:"type"`
 	Required    bool   `yaml:"required"`
 	Default     string `yaml:"default"`
+	EnumSource  string `yaml:"enum_source"`
 	Description string `yaml:"description"`
 }
 
@@ -696,7 +697,8 @@ func parseWithBuiltin(raw []byte, builtin bool) (domain.RunnerSpec, error) {
 	for _, p := range doc.Parameters {
 		spec.Parameters = append(spec.Parameters, domain.Param{
 			Name: strings.TrimSpace(p.Name), Type: strings.TrimSpace(p.Type),
-			Required: p.Required, Default: p.Default, Description: p.Description,
+			Required: p.Required, Default: p.Default,
+			EnumSource: strings.TrimSpace(p.EnumSource), Description: p.Description,
 		})
 	}
 	for name, e := range doc.Env {
@@ -819,6 +821,10 @@ func ValidateSpec(spec domain.RunnerSpec, raw runnerYAML, builtin bool) []FieldE
 			seen[p.Name] = true
 			if !domain.ValidParamType(p.Type) {
 				add(path+".type", fmt.Sprintf("must be one of %s", strings.Join(domain.ParamTypes, "|")))
+			}
+			// enum_source 只是 UI 数据源提示（D-81）：唯一取值 model_catalog，其余拒绝。
+			if p.EnumSource != "" && p.EnumSource != domain.EnumSourceModelCatalog {
+				add(path+".enum_source", fmt.Sprintf("must be %q (D-81)", domain.EnumSourceModelCatalog))
 			}
 		}
 	}

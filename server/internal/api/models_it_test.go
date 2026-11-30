@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -90,6 +92,81 @@ func TestListModels_WithProbe(t *testing.T) {
 	models, _ := got["models"].([]any)
 	if len(models) != 2 || models[0] != "Qwen3-32B" {
 		t.Fatalf("models = %v", models)
+	}
+	if probe.calls != 1 {
+		t.Fatalf("探针应被调用一次，实际 %d", probe.calls)
+	}
+}
+
+// D-81：argusd 本地目录优先（零 Pod），探针只做兜底。
+func TestListModels_LocalDirFirst(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"Qwen3-32B", "Qwen3-0.6B"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "README.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	probe := &fakeProber{err: errors.New("本地目录命中时不应调用探针")}
+	mounts := []domain.SharedMountSpec{
+		{Name: "models", MountPath: "/models", ClaimName: "models-pvc"},
+	}
+	e := newAdminTestEnvWith(t, func(d *Deps) {
+		d.ModelProbe = probe
+		d.SharedMountsFn = func(ctx context.Context) ([]domain.SharedMountSpec, error) { return mounts, nil }
+		d.Config.ModelCatalogDir = dir
+		d.Config.ModelCatalogClaim = "models-pvc"
+	})
+	subject := "admin"
+
+	prof := uniqueAdminName("mll-prof")
+	rec := e.do(http.MethodPost, "/api/v1/admin/profiles",
+		fmt.Sprintf(`{"name":%q,"cluster":"cluster-01","namespace":"argus"}`, prof), subject)
+	requireStatus(t, rec, http.StatusCreated)
+
+	rec = e.do(http.MethodGet, "/api/v1/models?profile="+prof, "", subject)
+	got := requireStatus(t, rec, http.StatusOK)
+	if got["available"] != true || got["source"] != "local" {
+		t.Fatalf("本地目录命中应 available:true + source=local: %v", got)
+	}
+	models, _ := got["models"].([]any)
+	if len(models) != 2 || models[0] != "Qwen3-0.6B" || models[1] != "Qwen3-32B" {
+		t.Fatalf("只列子目录且按名字排序: %v", models)
+	}
+	if probe.calls != 0 {
+		t.Fatalf("本地目录命中时不应调用探针，实际 %d 次", probe.calls)
+	}
+}
+
+// 运行时新增的挂载（claim 与本地目录对应的 claim 不同）→ 回退探针。
+func TestListModels_LocalDirClaimMismatchFallsBack(t *testing.T) {
+	dir := t.TempDir()
+	probe := &fakeProber{listing: modelprobe.Listing{
+		Models:   []string{"from-probe"},
+		ProbedAt: time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC),
+	}}
+	mounts := []domain.SharedMountSpec{
+		{Name: "models", MountPath: "/models", ClaimName: "models-pvc"},
+	}
+	e := newAdminTestEnvWith(t, func(d *Deps) {
+		d.ModelProbe = probe
+		d.SharedMountsFn = func(ctx context.Context) ([]domain.SharedMountSpec, error) { return mounts, nil }
+		d.Config.ModelCatalogDir = dir
+		d.Config.ModelCatalogClaim = "another-pvc" // 本地挂的是另一卷
+	})
+	subject := "admin"
+
+	prof := uniqueAdminName("mlc-prof")
+	rec := e.do(http.MethodPost, "/api/v1/admin/profiles",
+		fmt.Sprintf(`{"name":%q,"cluster":"cluster-01","namespace":"argus"}`, prof), subject)
+	requireStatus(t, rec, http.StatusCreated)
+
+	rec = e.do(http.MethodGet, "/api/v1/models?profile="+prof, "", subject)
+	got := requireStatus(t, rec, http.StatusOK)
+	if got["available"] != true || got["source"] != "probe" {
+		t.Fatalf("claim 不一致应回退探针: %v", got)
 	}
 	if probe.calls != 1 {
 		t.Fatalf("探针应被调用一次，实际 %d", probe.calls)

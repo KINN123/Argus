@@ -5681,6 +5681,13 @@ components:
         available:
           type: boolean
           description: '`true` 时 `models` 才有意义；`false` 时看 `reason`'
+        source:
+          type: string
+          enum: [local, probe]
+          description: |
+            本次列举的数据源（D-81）：`local` = argusd 本地目录（零 Pod，毫秒级）；
+            `probe` = 一次性探针 Job（本地目录未配置 / claim 对不上时兜底）。
+            排障用，前端不依赖它做分支。'
         reason:
           type: string
           enum: [model_dir_not_mounted, probe_unavailable, probe_failed]

@@ -305,12 +305,18 @@ func ValidParamType(t string) bool {
 // Param 是参数清单里的一项。平台按它对 jsonl 输入做**类型 + required 存在性**校验
 // （D-67）；枚举/范围/跨字段约束仍归 Runner。
 type Param struct {
-	Name        string `json:"name" yaml:"name"`
-	Type        string `json:"type" yaml:"type"`
-	Required    bool   `json:"required,omitempty" yaml:"required"`
-	Default     string `json:"default,omitempty" yaml:"default"`
+	Name     string `json:"name" yaml:"name"`
+	Type     string `json:"type" yaml:"type"`
+	Required bool   `json:"required,omitempty" yaml:"required"`
+	Default  string `json:"default,omitempty" yaml:"default"`
+	// EnumSource 是 UI 控件的数据源提示（D-81）：目前只有 model_catalog
+	//（下拉数据来自 GET /models）。它**只影响控件**，不改变校验与输入原文。
+	EnumSource  string `json:"enum_source,omitempty" yaml:"enum_source"`
 	Description string `json:"description,omitempty" yaml:"description"`
 }
+
+// EnumSourceModelCatalog 是 parameters[].enum_source 的唯一取值（D-81）。
+const EnumSourceModelCatalog = "model_catalog"
 
 // EnvVar 是运行期环境变量的声明（§12.4：值由 Task 级 env/secrets 注入，平台只声明不保存明文）。
 // Default 是 runner 维护者声明的**非敏感**缺省值（可选）：Task env / 上游 exports 都没提供

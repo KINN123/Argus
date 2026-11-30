@@ -496,3 +496,21 @@ func errorIs(err, target error) bool {
 }
 
 func errorAs(err error, target any) bool { return errors.As(err, target) }
+
+// D-81：parameters[].enum_source 只允许 model_catalog（UI 下拉数据源提示）。
+func TestParamEnumSourceValidation(t *testing.T) {
+	ok := strings.Replace(validManifest, "    required: true\n    description: 数据集路径",
+		"    required: true\n    enum_source: model_catalog\n    description: 数据集路径", 1)
+	spec, err := Parse([]byte(ok))
+	if err != nil {
+		t.Fatalf("enum_source=model_catalog 应通过: %v", err)
+	}
+	if spec.Parameters[0].EnumSource != domain.EnumSourceModelCatalog {
+		t.Fatalf("EnumSource = %q", spec.Parameters[0].EnumSource)
+	}
+
+	bad := strings.Replace(ok, "enum_source: model_catalog", "enum_source: something_else", 1)
+	if _, err := Parse([]byte(bad)); err == nil || !strings.Contains(err.Error(), "enum_source") {
+		t.Fatalf("未知 enum_source 应拒绝: %v", err)
+	}
+}

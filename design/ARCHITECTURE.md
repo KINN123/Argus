@@ -1105,7 +1105,7 @@ task:
 - 路径如何可达由 Runner 决定：镜像内置、Profile 提供的挂载点、或 Runner 自行下载。
 - **统一共享挂载是平台级配置（D-63/D-65 沿用）**：`shared_mounts` 表是运行时真源，executor 渲染所有 runner Job 时读"启用中的行"；管理面端点（列表/维护）+ viewer 只读端点；平台不创建 PV/PVC；与 `runner.yaml.mounts` 或平台保留路径（`/workspace/output`、`/workspace/input`、`/tmp`、`/runner`）同路径 → 提交期 400。
 - **一卷多挂载点（alias_paths，2026-11-27）**：部分存储后端（NFS）同一卷不允许挂两次，一条挂载记录可用 `alias_paths` 声明 Pod 内别名挂载点——渲染层对**同一条 volume** 生成多条 volumeMount（与 §6.8 output/input 复用同一卷声明的先例一致），冲突规则与 `mount_path` 一致。
-- **`/models` 是平台目录服务，不是 Task 能力（D-81，2026-11-30）**：`GET /models` 只读列举"挂到 `/models`（或其别名）的那条共享挂载"下的子目录名，数据源两级——argusd 本地目录（`AG_MODEL_CATALOG_DIR`，运维把同一 PVC 挂进控制面时零 Pod）优先；未配置、或该挂载是运行时新增（本地目录追不上）时，回退一次性探针 Job（镜像 = 内置 `exist-deploy` 镜像，RO 挂 claim，读完即删，不带 `argus.io/managed`）。平台仍不登记模型、不解释格式；`available:false` 时前端回退手输，绝不挡提交。
+- **`/models` 是平台目录服务，不是 Task 能力（D-81，2026-11-30）**：`GET /models` 只读列举"挂到 `/models`（或其别名）的那条共享挂载"下的子目录名，数据源两级——argusd 本地目录（`AG_MODEL_CATALOG_DIR` + 可选的 `AG_MODEL_CATALOG_CLAIM` 守卫，运维把同一 PVC 挂进控制面时零 Pod）优先；未配置、或该挂载是运行时新增（本地目录追不上）时，回退一次性探针 Job（镜像 = 内置 `exist-deploy` 镜像，RO 挂 claim，读完即删，不带 `argus.io/managed`）。平台仍不登记模型、不解释格式；`available:false` 时前端回退手输，绝不挡提交。
 - Runner 额外挂载在 `runner.yaml.mounts` 声明：`name` / `mount_path` / `read_only` / `source`（PVC 名，缺省用平台 storage PVC）；挂载失败是运行期事实（`MOUNT_UNAVAILABLE`）。
 - 平台不得为"帮你找数据集"而引入资源登记与解析逻辑。
 

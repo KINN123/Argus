@@ -2,7 +2,9 @@
 //
 // 为什么是探针 Job：模型目录在集群 PVC 里，控制面本身不挂这些卷（§10.4：平台不创建
 // PV/PVC，也不解析存储协议），所以"列出 /models 下已有哪些模型"只能在集群里做——
-// 起一个几十秒生命周期的 Job（RO 挂 claim，ls 一把，读 Pod 日志），用完即弃。
+// 起一个几十秒生命周期的 Job（RO 挂 claim，用内置 exist-deploy 镜像的 `--list-models`
+// 模式列子目录，读 Pod 日志），用完即弃。argusd 本地挂了同一 PVC 时由 API 层直接
+// readdir（D-81 的两级数据源），本包只管兜底那一路。
 //
 // 与 storage-smoke（deploy/k8s/storage-smoke-job.yaml）同一套安全上下文：restricted
 // PSA 下非 root、drop ALL、seccomp RuntimeDefault。探针 Job **不带** `argus.io/managed`
@@ -14,7 +16,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"strings"
 	"sync"
@@ -40,6 +44,11 @@ const (
 	probeMountPath = "/mnt/probe"
 	// probeContainer 是探针容器名。
 	probeContainer = "probe"
+	// DefaultImage 是探针 Job 的兜底镜像：内置 exist-deploy（D-79/D-81）。
+	// 正常情况下由控制面从注册表解析（main.go），只有注册表里没有它时才用这个常量。
+	DefaultImage = "ghcr.io/ucm-system/argus-runner-exist-deploy:0.4.0"
+	// modelsMarker 是 exist-deploy 镜像 `--list-models` 模式的输出前缀（一行 JSON 数组）。
+	modelsMarker = "AG_MODELS_JSON:"
 )
 
 // Listing 是一次目录列举的结果（ProbedAt 取探测完成时间，缓存命中时可能早于本次请求）。
@@ -62,10 +71,11 @@ type Prober struct {
 	inflight map[string]*probeCall
 }
 
-// New 构造探针。image 为空用默认 alpine:3.20（与 storage-smoke 同源）；ttl ≤ 0 用 5m。
+// New 构造探针。image 为空用 DefaultImage（内置 exist-deploy 镜像，D-81）；
+// ttl ≤ 0 用 5m。
 func New(client kubernetes.Interface, image string, ttl time.Duration, logger *slog.Logger) *Prober {
 	if image == "" {
-		image = "alpine:3.20"
+		image = DefaultImage
 	}
 	if ttl <= 0 {
 		ttl = 5 * time.Minute
@@ -207,7 +217,7 @@ func jobTerminal(j *batchv1.Job) (complete, failed bool) {
 	return complete, failed
 }
 
-// readModels 按 job-name label 找探针 Pod 并读日志（每行一个目录名）。
+// readModels 按 job-name label 找探针 Pod 并读日志（解析见 parseProbeOutput）。
 func (p *Prober) readModels(ctx context.Context, namespace, jobName string) ([]string, error) {
 	pods, err := p.client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: "job-name=" + jobName,
@@ -226,14 +236,30 @@ func (p *Prober) readModels(ctx context.Context, namespace, jobName string) ([]s
 		return nil, fmt.Errorf("modelprobe: read probe logs: %w", err)
 	}
 	defer stream.Close()
+	return parseProbeOutput(stream)
+}
 
+// parseProbeOutput 解析探针日志：首选 exist-deploy 的 `AG_MODELS_JSON:[...]`
+// （一行 JSON 数组，D-81）；否则按旧口径逐行目录名（AG_MODEL_PROBE_IMAGE 覆盖时兜底）。
+func parseProbeOutput(r io.Reader) ([]string, error) {
 	models := make([]string, 0, 16)
-	scanner := bufio.NewScanner(stream)
+	scanner := bufio.NewScanner(r)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
-		if line != "" {
-			models = append(models, line)
+		if line == "" {
+			continue
 		}
+		if rest, ok := strings.CutPrefix(line, modelsMarker); ok {
+			var parsed []string
+			if err := json.Unmarshal([]byte(rest), &parsed); err == nil {
+				if parsed == nil {
+					parsed = []string{}
+				}
+				return parsed, nil
+			}
+			return nil, fmt.Errorf("modelprobe: 探针输出的 %s 不是合法 JSON 数组: %s", modelsMarker, rest)
+		}
+		models = append(models, line)
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("modelprobe: scan probe logs: %w", err)
@@ -289,10 +315,8 @@ func (p *Prober) jobManifest(namespace, claimName string) *batchv1.Job {
 						Name:            probeContainer,
 						Image:           p.image,
 						ImagePullPolicy: corev1.PullIfNotPresent,
-						Command:         []string{"/bin/sh", "-c"},
-						Args: []string{
-							`for entry in ` + probeMountPath + `/* ; do [ -d "$entry" ] && basename "$entry" ; done`,
-						},
+						Command:         []string{"/runner/run.sh"},
+						Args:            []string{"--list-models", probeMountPath},
 						SecurityContext: &corev1.SecurityContext{
 							AllowPrivilegeEscalation: ptr(false),
 							Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},

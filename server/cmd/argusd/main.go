@@ -195,12 +195,20 @@ func run() error {
 		logger.Info("Volcano 队列快照已关闭（detail=disabled）")
 	}
 
-	// ---- 模型目录探针（GET /models 的数据源；K8s 不可用时留 nil，端点降级 available:false）----
+	// ---- 模型目录服务（GET /models 的数据源；D-81 两级：本地目录优先、探针兜底）----
 	var modelProber api.ModelProber
+	probeImage := cfg.ModelProbeImage
+	if probeImage == "" {
+		probeImage = builtinProbeImage(ctx, reg)
+	}
+	if probeImage == "" {
+		probeImage = modelprobe.DefaultImage
+	}
 	if probeClient, err := k8s.NewClientset(k8s.Options{Kubeconfig: cfg.Kubeconfig}); err == nil {
-		modelProber = modelprobe.New(probeClient, cfg.ModelProbeImage, cfg.ModelProbeTTL, logger)
+		modelProber = modelprobe.New(probeClient, probeImage, cfg.ModelProbeTTL, logger)
 		logger.Info("模型目录探针就绪",
-			"image", cfg.ModelProbeImage, "ttl", cfg.ModelProbeTTL)
+			"image", probeImage, "ttl", cfg.ModelProbeTTL,
+			"local_dir", cfg.ModelCatalogDir, "local_claim", cfg.ModelCatalogClaim)
 	} else {
 		logger.Warn("模型目录探针未接线（GET /models 降级 available:false）", "err", err)
 	}
@@ -257,6 +265,25 @@ func run() error {
 	}
 	logger.Info("argusd 退出")
 	return nil
+}
+
+// builtinProbeImage 取注册表里内置 exist-deploy 的最高版本镜像（D-81：探针镜像随 Runner 发版，
+// 内网只需一个仓库）。注册表里没有它时返回空，调用方回落 modelprobe.DefaultImage。
+func builtinProbeImage(ctx context.Context, reg *registry.Registry) string {
+	specs, err := reg.List(ctx, string(domain.RoleDeploy), false)
+	if err != nil {
+		return ""
+	}
+	best, bestVer := "", ""
+	for _, s := range specs {
+		if s.Name != registry.BuiltinExistDeployName || s.Image == "" {
+			continue
+		}
+		if best == "" || domain.VersionLess(bestVer, s.Version) {
+			best, bestVer = s.Image, s.Version
+		}
+	}
+	return best
 }
 
 func pushErr(ch chan error, err error) chan error {

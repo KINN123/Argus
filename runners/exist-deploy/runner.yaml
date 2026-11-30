@@ -46,6 +46,7 @@ parameters:
   - name: model_path
     type: string
     required: false
+    enum_source: model_catalog   # 可选：UI 下拉数据源（D-81），不改变校验与输入原文
     description: "容器内模型权重路径（不透明字符串，平台不改写）；一般指向 /models/<目录名>"
   - name: ready_timeout_seconds
     type: integer
