@@ -443,6 +443,11 @@ export interface RunnerParameter {
   default?: unknown
   /** 文档语义（范围归 Runner） */
   minimum?: unknown
+  /**
+   * UI 控件的数据源提示（D-81）：`model_catalog` = 下拉数据来自 `GET /models`。
+   * 只影响控件，不改变校验与输入原文。
+   */
+  enum_source?: 'model_catalog'
   description?: string
 }
 
@@ -572,6 +577,8 @@ export type SharedMountPatch = Partial<Omit<SharedMountWrite, 'name'>>
 /** `ModelListing` schema：`GET /models` 的应答（`available:false` 不是错误，前端回退手输框）。 */
 export interface ModelListing {
   available: boolean
+  /** 本次列举的数据源（D-81）：local = argusd 本地目录；probe = 一次性探针 Job。排障用。 */
+  source?: 'local' | 'probe'
   reason?: 'model_dir_not_mounted' | 'probe_unavailable' | 'probe_failed'
   message?: string
   profile?: string

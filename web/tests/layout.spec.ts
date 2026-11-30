@@ -317,7 +317,7 @@ test('提交页：服务来源一张卡两形态 + Deploy YAML 语法高亮与 T
   const sourceSelect = page.getByTestId('deploy-runner')
   await expect(sourceSelect).toBeVisible()
   await expect(sourceSelect).toContainText('Genet 服务部署（内置）')
-  await expect(sourceSelect).toContainText('Mock 服务部署（内置）')
+  await expect(sourceSelect).toContainText('Mock 服务接入（内置）')
 
   // 部署形态（默认 Genet）：CodeMirror 编辑器在，且真做了语法高亮 + 行号
   const editor = page.getByLabel('部署描述 YAML')
@@ -359,9 +359,12 @@ test('提交页：服务来源一张卡两形态 + Deploy YAML 语法高亮与 T
   await page.waitForTimeout(400)
   await page.screenshot({ path: join(OUT_DIR, '09-submit-yaml-highlight.png'), fullPage: true })
 
-  // 切到「已有服务」：同一张卡换成服务三元组字段（#111：分段控件切换）
+  // 切到「已有服务」：D-79 起由内置 exist-deploy 承载——同一张卡换成它的接入参数表单
   await sourceMode.getByRole('button', { name: '已有服务' }).click()
-  await expect(page.getByLabel('服务 base URL')).toBeVisible()
-  await expect(page.getByText('模型路径（可选）')).toBeVisible()
+  await expect(page.getByTestId('service-exist-runner')).toBeVisible()
+  await expect(page.getByTestId('deploy-input-url')).toBeVisible()
+  // model_path 有 enum_source: model_catalog → 渲染下拉（mock 的 /models 有 3 个模型）
+  await expect(page.getByTestId('deploy-select-model_path')).toBeVisible()
+  await expect(page.getByTestId('deploy-custom-model_path')).toBeVisible()
   await expect(page.getByLabel('部署描述 YAML')).toHaveCount(0)
 })

@@ -106,22 +106,23 @@ test('③ 服务来源两形态切换：平台部署 / 已有服务草稿各自�
   // 平台部署草稿：写一段合法 YAML
   await replaceYaml(page, 'provider: genet\nmodel: Qwen3-32B')
 
-  // 切「已有服务」→ 填 URL（两形态互斥，但各自草稿都在）
+  // 切「已有服务」→ D-79：由内置 exist-deploy 承载，填它的 url 参数（两形态互斥，但各自草稿都在）
   await mode.getByRole('button', { name: '已有服务' }).click()
-  const url = page.getByLabel('服务 base URL')
+  await expect(page.getByTestId('service-exist-runner')).toBeVisible()
+  const url = page.getByTestId('deploy-input-url')
   await expect(url).toBeVisible()
   await url.fill('http://10.0.0.99:8000/v1')
   await expect(page.getByTestId('submit-check-service')).toContainText('已有服务')
 
-  // 切回平台部署：YAML 草稿原样在；再切回已有服务：URL 也原样在
+  // 切回平台部署：YAML 草稿原样在；再切回已有服务：url 也原样在
   await mode.getByRole('button', { name: '平台部署' }).click()
   const editor = page.getByLabel('部署描述 YAML')
   await expect(editor).toContainText('model: Qwen3-32B')
   await mode.getByRole('button', { name: '已有服务' }).click()
-  await expect(page.getByLabel('服务 base URL')).toHaveValue('http://10.0.0.99:8000/v1')
+  await expect(page.getByTestId('deploy-input-url')).toHaveValue('http://10.0.0.99:8000/v1')
 
-  // 提交检查：URL 已填 → 服务配置完成。
-  await expect(page.getByTestId('submit-check-service')).toContainText('URL 已填写')
+  // 提交检查：接入参数已填 → 服务配置完成。
+  await expect(page.getByTestId('submit-check-service')).toContainText('接入参数已填')
 })
 
 test('④ 提交检查区：服务来源 / Runner 输入 / 校验三枚 chip（#111）', async ({ page }) => {

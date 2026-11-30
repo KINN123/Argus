@@ -6,6 +6,7 @@ import { api, writeBlockedReason } from '@/api'
 import { toApiError } from '@/api/client'
 import type { ApiErrorBody, ModelListing, Runner, RunnerSpec, TaskManifest, ValidationIssue } from '@/api/types'
 import { RunnerDrawer } from '@/components/app/RunnerDrawer'
+import { RunnerParamForm } from '@/components/app/RunnerParamForm'
 import { Badge, Tag } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
@@ -28,10 +29,12 @@ import { cn } from '@/lib/utils'
  * 服务来源两形态（deploy/clean 解耦裁决，XOR 由提交校验把关）——**在 runner 管道卡里作为第 0 步**
  * （用户 2026-11-11：deploy 也是 runner，应放进 runner 列表的框里；选项做成卡片，genet/existing/mock 一眼可见）：
  *  - deploy：**runner 引用**（与 runners[] 同构）——目录里 role=deploy 的 Runner 每个一张卡
- *    （genet-deploy / mock-deploy / existing-deploy / 未来新增，平台不感知具体名字），
- *    输入框按该 runner 的 input_format 给对应编辑器（D-67）；clean 是否注入由该 runner 的
+ *    （genet-deploy / exist-deploy / mock-deploy / 未来新增，平台不感知具体名字），
+ *    输入框按该 runner 的 input_format 给对应编辑器（D-67；jsonl 且声明了 parameters 时给参数表单，
+ *    D-81 的 `enum_source: model_catalog` 会渲染「下拉 + ☐ 自定义」）；clean 是否注入由该 runner 的
  *    runner.yaml（clean_runner 声明）决定，提交体不出现 clean。
- *  - service：不部署·直接注入（service 块静态三元组 = 原"外接"模式）。
+ *  - service：不部署（D-79）——注册表里有内置 `exist-deploy` 时走它（探活 + 模型校验 + 四件套导出），
+ *    没有则回退 `service` 静态三元组（兼容路径）。
  *
  * 重试 = 带参重新提交（D-76）：`/submit?retry=<taskId>` 把提交原文（GET /tasks/{id}/manifest）
  * 回填进本页，可改后提交 → **生成新 Task（新 ID）**，原 Task 不动（历史 attempt 语义仍在 API 侧，§7.8）。
@@ -128,6 +131,13 @@ export function SubmitPage() {
    */
   const [deployRunnerName, setDeployRunnerName] = useState<string | null>(null)
   /**
+   * 服务来源形态（UI 分组，D-79）：
+   *  - `service`：若注册表里有内置 `exist-deploy` 就走它（提交体是 deploy 引用，管道里有真实的
+   *    接入 runner）；没有则回退 `service` 三元组（兼容路径）。
+   *  - `deploy`：平台部署（genet-deploy / mock-deploy …）。
+   */
+  const [sourceMode, setSourceMode] = useState<'deploy' | 'service'>('deploy')
+  /**
    * **每个 deploy runner 一份输入草稿**（互不串台）：切 genet → mock → 回 genet，各自原文都在。
    * 键用 runner 名；未写过的 runner 缺省为空串（不预填，§11.2）。
    */
@@ -191,9 +201,12 @@ export function SubmitPage() {
         if (t.deploy) {
           setDeployInputs((prev) => ({ ...prev, [t.deploy!.runner]: t.deploy!.input ?? '' }))
           setDeployRunnerName(t.deploy!.runner)
+          // D-79：exist-deploy 属「已有服务」形态；其余 deploy runner 落「平台部署」
+          setSourceMode(t.deploy!.runner === 'exist-deploy' ? 'service' : 'deploy')
         } else {
           // 外接（或历史数据无 deploy）：回填 service 三元组；两者都没有时落外接模式
           setDeployRunnerName('')
+          setSourceMode('service')
           setServiceUrl(t.service?.url ?? '')
           setModelName(t.service?.model_name ?? '')
           setModelPath(t.service?.model_path ?? '')
@@ -219,32 +232,6 @@ export function SubmitPage() {
       })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [retryId, runners.loading])
-
-  /**
-   * 模型列表（GET /models）：只在「已有服务」（外接）模式拉取；profile 变更后防抖重拉。
-   * 探针按 profile.namespace 定位 PVC，`available:false`（没有挂载点/探针失败）不是错误——
-   * 下拉框不渲染，保留手输框。
-   */
-  const serviceMode = deployRunnerName === ''
-  const debouncedProfile = useDebouncedValue(profile.trim(), 400)
-  useEffect(() => {
-    if (!serviceMode || !debouncedProfile) {
-      setModelListing(null)
-      return
-    }
-    let alive = true
-    api
-      .listModels(debouncedProfile)
-      .then((listing) => {
-        if (alive) setModelListing(listing)
-      })
-      .catch(() => {
-        if (alive) setModelListing(null)
-      })
-    return () => {
-      alive = false
-    }
-  }, [serviceMode, debouncedProfile])
 
   /** 有可选模型且当前值能对上列表（或为空）才渲染下拉；手输模式/取不到列表时回退 Input。 */
   const modelOptions = modelListing?.available ? (modelListing.models ?? []) : []
@@ -346,8 +333,54 @@ export function SubmitPage() {
     ? 'genet-deploy'
     : (deployRunners[0]?.name ?? '')
   const deployRunnerObj = deployRunners.find((r) => r.name === deployRunnerName)
-  /** yaml 输入（genet-deploy）→ YAML 编辑器；jsonl（existing-deploy / mock-deploy）→ 普通输入框 */
+  /** 内置「已有服务接入」runner（D-79）：有它时 service 形态走 runner，没有则回退 service 三元组 */
+  const existDeployRunner = deployRunners.find((r) => r.name === 'exist-deploy')
+  /** 本次提交是「已有服务 · exist-deploy」形态（UI 分组 + 提交体映射都看它） */
+  const serviceViaRunner = sourceMode === 'service' && !!existDeployRunner && deployRunnerName === existDeployRunner.name
+  /** yaml 输入（genet-deploy）→ YAML 编辑器；jsonl（exist-deploy / mock-deploy）→ 表单或 JSONL 编辑器 */
   const deployIsYaml = deployRunnerObj?.input_format !== 'jsonl'
+  /** 参数表单：jsonl 且 runner 声明了 parameters（D-81；`enum_source` 决定是否出下拉） */
+  const deployParamForm = !deployIsYaml && (deployRunnerObj?.parameters?.length ?? 0) > 0
+  /** mock-deploy 是 exist-deploy 的预设（D-80）：选中即零输入，输入区只留一句说明 */
+  const deployZeroInput = deployRunnerObj?.name === 'mock-deploy'
+
+  /**
+   * 目录晚到也要落到 exist-deploy：用户在 Runner 目录加载完之前就切到「已有服务」时，
+   * switchSourceMode 拿不到 exist-deploy 只能先落 service 三元组；这里在目录到达后补选。
+   */
+  useEffect(() => {
+    if (sourceMode !== 'service' || !existDeployRunner || deployRunnerName) return
+    setDeployRunnerName(existDeployRunner.name)
+  }, [sourceMode, existDeployRunner, deployRunnerName])
+
+  /**
+   * 模型列表（GET /models，D-81）：以下两种形态需要它——
+   *  ① 「已有服务」（service 形态，表单里的 model_path）；
+   *  ② 当前 deploy runner 有 `enum_source: model_catalog` 的参数。
+   * profile 变更后防抖重拉；`available:false` 不是错误——下拉退化为手输。
+   */
+  const needsModelCatalog =
+    sourceMode === 'service' ||
+    (deployRunnerObj?.parameters ?? []).some((p) => p.enum_source === 'model_catalog')
+  const debouncedProfile = useDebouncedValue(profile.trim(), 400)
+  useEffect(() => {
+    if (!needsModelCatalog || !debouncedProfile) {
+      setModelListing(null)
+      return
+    }
+    let alive = true
+    api
+      .listModels(debouncedProfile)
+      .then((listing) => {
+        if (alive) setModelListing(listing)
+      })
+      .catch(() => {
+        if (alive) setModelListing(null)
+      })
+    return () => {
+      alive = false
+    }
+  }, [needsModelCatalog, debouncedProfile])
 
   /** 当前 deploy runner 的输入草稿（没写过的 = 空串；切 runner 不丢各自草稿） */
   const deployInput = deployRunnerName ? (deployInputs[deployRunnerName] ?? '') : ''
@@ -367,8 +400,39 @@ export function SubmitPage() {
     [deployIsYaml, deployInput, deployRunnerObj],
   )
 
+  /** deploy 输入里已填的字段（单行 JSON；解析失败按空对象）——用于「已有服务必须填 url」这类前置校验 */
+  const deployParamValues = useMemo<Record<string, unknown>>(() => {
+    const line = deployInput.trim().split('\n')[0] ?? ''
+    if (!line) return {}
+    try {
+      const obj: unknown = JSON.parse(line)
+      return obj && typeof obj === 'object' && !Array.isArray(obj) ? (obj as Record<string, unknown>) : {}
+    } catch {
+      return {}
+    }
+  }, [deployInput])
+  const deployHasUrl = typeof deployParamValues.url === 'string' && (deployParamValues.url as string).trim() !== ''
+
   /** deploy 输入示例：placeholder 的首行才是纯 jsonl（后几行是人话注释，textarea 灰字只给一行） */
   const deployPlaceholderFirstLine = (deployRunnerObj?.placeholder ?? '').split('\n')[0] ?? ''
+  /** JSONL 校验问题清单：参数表单与原文编辑器共用一份渲染 */
+  const deployIssuesBlock =
+    deployJsonlIssues.length > 0 ? (
+      <ul
+        data-testid="deploy-input-issues"
+        role="alert"
+        className="flex flex-col gap-0.5 rounded-md border border-danger/25 bg-danger-weak px-2.5 py-1.5"
+      >
+        {deployJsonlIssues.slice(0, 8).map((issue, issueIndex) => (
+          <li key={`${issue.line}-${issue.field ?? issue.kind}-${issueIndex}`}>
+            <span className="text-xs leading-[20px] text-danger-text">
+              第 {issue.line} 行
+              {issue.field ? <code className="mx-1 font-mono">{issue.field}</code> : null}· {issue.message}
+            </span>
+          </li>
+        ))}
+      </ul>
+    ) : null
 
   /**
    * 服务来源两形态（#111）：deploy（平台部署）XOR service（已有服务）。
@@ -377,12 +441,14 @@ export function SubmitPage() {
    */
   const lastDeployRef = useRef('')
   useEffect(() => {
-    if (deployRunnerName) lastDeployRef.current = deployRunnerName
-  }, [deployRunnerName])
-  const sourceMode: 'deploy' | 'service' = deployRunnerName === '' ? 'service' : 'deploy'
+    // 只在「平台部署」形态里记，避免把 service 形态自动选中的 exist-deploy 当成上次的部署 runner
+    if (sourceMode === 'deploy' && deployRunnerName) lastDeployRef.current = deployRunnerName
+  }, [sourceMode, deployRunnerName])
   const switchSourceMode = (mode: 'deploy' | 'service') => {
+    setSourceMode(mode)
     if (mode === 'service') {
-      setDeployRunnerName('')
+      // D-79：「已有服务」优先走内置 exist-deploy（探活 + 模型校验 + 四件套导出）
+      setDeployRunnerName(existDeployRunner ? existDeployRunner.name : '')
     } else {
       setDeployRunnerName(lastDeployRef.current || defaultDeployRunnerName)
     }
@@ -397,7 +463,9 @@ export function SubmitPage() {
   const serviceReady =
     deployRunnerName === ''
       ? Boolean(serviceUrl.trim())
-      : Boolean(deployRunnerObj) && Boolean(deployInput.trim()) && deployIssueCount === 0
+      : Boolean(deployRunnerObj) &&
+        (deployZeroInput || Boolean(deployInput.trim())) &&
+        deployIssueCount === 0
   const runnerReady = runnerDrafts.every((draft) => draft.input.trim().length > 0) && runnerIssueCount === 0
   const validateState: 'ok' | 'bad' | 'idle' = dryRunOk === true ? 'ok' : dryRunOk === false ? 'bad' : 'idle'
 
@@ -625,6 +693,10 @@ export function SubmitPage() {
             message: `第 ${firstJsonlIssue.line} 行${firstJsonlIssue.field ? ` · ${firstJsonlIssue.field}` : ''}：${firstJsonlIssue.message}`,
           })
         }
+        // D-79：「已有服务」走 exist-deploy 时 url 必填（参数表单没有独立的字段级红字）
+        if (serviceViaRunner && !deployHasUrl) {
+          found.push({ path: 'task.deploy.input', code: 'REQUIRED', message: '已有服务必须填 url（服务 base URL）' })
+        }
       }
     } else if (!serviceUrl.trim()) {
       // 外接模式：service 三元组（后端按同 path 回错）
@@ -789,7 +861,7 @@ export function SubmitPage() {
           <div className="grid grid-cols-2 gap-3" data-testid="source-mode" role="group" aria-label="服务来源形态">
             {([
               { mode: 'deploy' as const, title: '平台部署', description: '由 Runner 部署并管理生命周期', icon: Server },
-              { mode: 'service' as const, title: '已有服务', description: '直接填写 URL，不执行部署', icon: Link2 },
+              { mode: 'service' as const, title: '已有服务', description: '接入已存在的服务（探活 + 模型校验）', icon: Link2 },
             ]).map((option) => {
               const active = sourceMode === option.mode
               const Icon = option.icon
@@ -819,6 +891,28 @@ export function SubmitPage() {
             {deployRunnerName ? (
               <div className="flex flex-col gap-2">
                 <div>
+                  {serviceViaRunner ? (
+                    // D-79：「已有服务」由内置 exist-deploy 承载——不是特殊表单，而是管道里一个真实的 runner
+                    <div
+                      data-testid="service-exist-runner"
+                      className="flex flex-wrap items-center gap-2 rounded-md border border-line bg-surface-2 px-3 py-2 text-xs text-fg-2"
+                    >
+                      <Badge tone="muted">已有服务</Badge>
+                      <span>
+                        由内置 <code className="font-mono">exist-deploy</code> 接入：探 <code className="font-mono">/models</code>{' '}
+                        校验服务可达与模型存在，导出四件套；<strong className="text-fg">不创建任何集群对象</strong>，因此没有 clean 阶段。
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="ml-auto -my-1"
+                        data-testid="deploy-runner-detail"
+                        onClick={() => setDetailRunner(existDeployRunner?.name ?? '')}
+                      >
+                        参数与详情
+                      </Button>
+                    </div>
+                  ) : (
                   <Field label="部署 Runner" required htmlFor="deploy-runner-select" error={issueFor('task.deploy.runner')}>
                     <Select
                       id="deploy-runner-select"
@@ -836,6 +930,7 @@ export function SubmitPage() {
                       ))}
                     </Select>
                   </Field>
+                  )}
                   {deployRunnerObj ? (
                     <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-fg-3">
                       <span className="font-mono">{deployRunnerObj.input_format}</span><span aria-hidden>·</span>
@@ -845,8 +940,19 @@ export function SubmitPage() {
                   ) : null}
                 </div>
 
+                {deployZeroInput ? (
+                  <div
+                    data-testid="deploy-zero-input"
+                    className="rounded-md border border-line bg-surface-2 px-3 py-2 text-xs leading-[20px] text-fg-2"
+                  >
+                    使用平台内置 <code className="font-mono">mock-llm</code> 服务（<code className="font-mono">mockLlm.enabled</code>）——
+                    <strong className="text-fg">无需填写任何参数</strong>。要指向别的 OpenAI 兼容服务，切到「平台部署」后填{' '}
+                    <code className="font-mono">url</code>，或设 Task env <code className="font-mono">AG_ENDPOINT_URL</code>。
+                  </div>
+                ) : (
+                  <>
                 <div className="mt-2 flex items-center gap-2">
-                  <span className="text-xs font-medium text-fg-2">{deployIsYaml ? '部署描述 YAML' : 'deploy 输入（JSONL）'} <span className="text-danger-text">*</span></span>
+                  <span className="text-xs font-medium text-fg-2">{deployIsYaml ? '部署描述 YAML' : deployParamForm ? '接入参数' : 'deploy 输入（JSONL）'} <span className="text-danger-text">*</span></span>
                   {deployRunnerObj?.placeholder ? (
                     <Button size="sm" variant="ghost" className="ml-auto -my-1" data-testid="deploy-fill-example" icon={<Wand2 className="size-3" aria-hidden />} onClick={fillDeployExample}>填入示例</Button>
                   ) : null}
@@ -874,6 +980,25 @@ export function SubmitPage() {
                       </p>
                     ) : null}
                   </>
+                ) : deployParamForm ? (
+                  <>
+                    {/* D-81：parameters 已声明 → 参数表单；enum_source: model_catalog 的参数出「下拉 + 自定义」 */}
+                    <Field
+                      error={issueFor('task.deploy.input')}
+                    >
+                      <RunnerParamForm
+                        parameters={deployRunnerObj?.parameters ?? []}
+                        value={deployInput}
+                        onChange={setDeployInput}
+                        modelOptions={modelOptionValues}
+                        modelMountPath={modelMountPath}
+                        testIdPrefix="deploy"
+                        invalid={Boolean(issueFor('task.deploy.input'))}
+                        anchorRef={registerField('task.deploy.input')}
+                      />
+                    </Field>
+                    {deployIssuesBlock}
+                  </>
                 ) : (
                   <>
                     <Field
@@ -891,22 +1016,9 @@ export function SubmitPage() {
                         error={deployJsonlIssues[0] ? { line: deployJsonlIssues[0].line } : null}
                       />
                     </Field>
-                    {deployJsonlIssues.length > 0 ? (
-                      <ul
-                        data-testid="deploy-input-issues"
-                        role="alert"
-                        className="flex flex-col gap-0.5 rounded-md border border-danger/25 bg-danger-weak px-2.5 py-1.5"
-                      >
-                        {deployJsonlIssues.slice(0, 8).map((issue, issueIndex) => (
-                          <li key={`${issue.line}-${issue.field ?? issue.kind}-${issueIndex}`}>
-                            <span className="text-xs leading-[20px] text-danger-text">
-                              第 {issue.line} 行
-                              {issue.field ? <code className="mx-1 font-mono">{issue.field}</code> : null}· {issue.message}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : null}
+                    {deployIssuesBlock}
+                  </>
+                )}
                   </>
                 )}
               </div>
@@ -1380,9 +1492,11 @@ export function SubmitPage() {
             {[
               {
                 id: 'service', done: serviceReady, title: '服务配置',
-                detail: deployRunnerName === ''
-                  ? (serviceUrl.trim() ? '已有服务 · URL 已填写' : '已有服务 · URL 未填写')
-                  : (serviceReady ? `平台部署 ${deployRunnerObj?.name ?? ''}` : '部署描述尚未填写'),
+                detail: serviceViaRunner
+                  ? (serviceReady ? '已有服务 · 接入参数已填' : '已有服务 · url 未填写')
+                  : deployRunnerName === ''
+                    ? (serviceUrl.trim() ? '已有服务 · URL 已填写' : '已有服务 · URL 未填写')
+                    : (serviceReady ? `平台部署 ${deployRunnerObj?.name ?? ''}` : '部署描述尚未填写'),
               },
               {
                 id: 'runners', done: runnerReady, title: '测试输入',

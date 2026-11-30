@@ -269,21 +269,53 @@ const RUNNERS: RunnerWire[] = [
     clean_runner: 'genet-clean',
   }),
   runnerWire({
-    name: 'mock-deploy',
-    version: '1.1.2',
-    display_name: 'Mock 服务部署（内置）',
+    name: 'exist-deploy',
+    version: '1.0.0',
+    display_name: '已有服务接入（内置）',
     description:
-      '接入一个 OpenAI 兼容的 mock 服务，等它就绪即可；不做任何部署动作，与 Genet 无关。缺省接 chart 内置 mock-llm，不产生 clean 阶段。',
+      '接入一个已存在的 OpenAI 兼容服务：探 /models 校验可达与模型存在，导出四件套；不创建任何集群对象，无 clean 阶段。',
     role: 'deploy',
     on_failure: 'abort_task',
     exclusive: false,
     input_format: 'jsonl',
-    placeholder: '{"base_url":"http://mock-llm.argus.svc.cluster.local:18080/v1","model_name":"mock-llm"}',
+    placeholder: '{"url":"http://10.0.0.10:8000/v1","model_name":"Qwen3-32B","model_path":"/models/Qwen3-32B"}',
     parameters: [
-      { name: 'base_url', type: 'string', required: false, description: 'OpenAI 兼容基地址；缺省用 AG_MOCK_BASE_URL 的 default（chart 内置 mock-llm）' },
+      { name: 'url', type: 'string', required: true, description: 'OpenAI 兼容 base URL（scheme://host:port/v1）' },
+      { name: 'model_name', type: 'string', required: false, description: '服务端模型名；给了就校验在 /models 列表里，没给取列表首项' },
+      {
+        name: 'model_path',
+        type: 'string',
+        required: false,
+        enum_source: 'model_catalog',
+        description: '容器内模型权重路径；可从 /models 目录列举里选，也可自定义',
+      },
+      { name: 'ready_timeout_seconds', type: 'integer', required: false, description: '就绪探测窗口（秒），缺省 120' },
+    ],
+    exports: ['AG_SERVED_URL', 'AG_SERVED_MODEL_NAME', 'AG_MODEL_PATH', 'AG_DEPLOY_REF'],
+    consumes: [],
+  }),
+  runnerWire({
+    name: 'mock-deploy',
+    version: '1.2.0',
+    display_name: 'Mock 服务接入（内置）',
+    description:
+      'exist-deploy 的预设条目：同一镜像、同一实现，只是预填了平台内置 mock-llm 的地址与模型名——选中即零输入。',
+    role: 'deploy',
+    on_failure: 'abort_task',
+    exclusive: false,
+    input_format: 'jsonl',
+    placeholder: '{}',
+    parameters: [
+      { name: 'url', type: 'string', required: false, description: 'OpenAI 兼容基地址；缺省用 AG_ENDPOINT_URL（chart 内置 mock-llm）' },
       { name: 'model_name', type: 'string', required: false, description: '服务端模型名；缺省 mock-llm' },
-      { name: 'model_path', type: 'string', required: false, description: '容器内模型权重路径；mock 服务无权重，一般不填' },
-      { name: 'ready_timeout_seconds', type: 'integer', required: false, description: '就绪探测总窗口（秒），缺省 120；超窗 DEPLOY_BLOCKED(reason=timeout)' },
+      {
+        name: 'model_path',
+        type: 'string',
+        required: false,
+        enum_source: 'model_catalog',
+        description: '容器内模型权重路径；mock 服务无权重，一般不填',
+      },
+      { name: 'ready_timeout_seconds', type: 'integer', required: false, description: '就绪探测窗口（秒），缺省 120' },
     ],
     exports: ['AG_SERVED_URL', 'AG_SERVED_MODEL_NAME', 'AG_MODEL_PATH', 'AG_DEPLOY_REF'],
     consumes: [],
@@ -2618,7 +2650,16 @@ export const mockApi: Api = {
    */
   async listModels(profile: string): Promise<ModelListing> {
     await delay(120)
-    return { available: false, reason: 'probe_unavailable', message: 'mock 模式没有集群探针', profile }
+    return {
+      available: true,
+      source: 'local',
+      profile,
+      namespace: 'argus',
+      claim_name: 'argus-models',
+      mount_path: '/models',
+      models: ['Qwen3-32B', 'Qwen3-0.6B', 'Qwen2.5-7B-Instruct'],
+      probed_at: new Date().toISOString(),
+    }
   },
 
   async listAdminClusters(): Promise<AdminCluster[]> {

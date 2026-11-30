@@ -16,7 +16,7 @@ test('① 非法提交：摘要滚进视口 + issues 逐条 + trace_id 可复制
   await page.goto('/submit')
   await expect(page.getByTestId('deploy-runner')).toBeVisible({ timeout: 15_000 })
 
-  // 造一个前端会拦下的提交（D-78 后 name 不再必填）：切「已有服务」形态，服务 URL 留空
+  // 造一个前端会拦下的提交（D-78 后 name 不再必填）：切「已有服务」形态（D-79：exist-deploy 参数表单），url 留空
   await page.getByTestId('source-mode').getByRole('button', { name: '已有服务' }).click()
   await page.getByTestId('submit-task').click()
 
@@ -34,14 +34,14 @@ test('① 非法提交：摘要滚进视口 + issues 逐条 + trace_id 可复制
   })
   expect(inViewport, '错误摘要必须自动滚进视口').toBe(true)
 
-  // 3) 内容：前端校验也走同一套（path → message 逐条列出）
-  await expect(summary).toContainText('task.service.url')
-  await expect(summary).toContainText('服务 base URL 必填')
+  // 3) 内容：前端校验也走同一套（path → message 逐条列出）；exist-deploy 的输入走 task.deploy.input
+  await expect(summary).toContainText('task.deploy.input')
+  await expect(summary).toContainText('已有服务必须填 url')
 
-  // 5) 字段级：输入框 aria-invalid + 边框色真的变了
+  // 5) 字段级：url 输入框 aria-invalid + 边框色真的变了
   //    不按 R/G/B 通道算（不同平台/主题的色值不同，CI 上跑过假红）：
   //    只断言"错误态边框 ≠ 正常态边框"，并且错误态是 danger token 的颜色。
-  const urlInput = page.locator('input[aria-invalid="true"]').first()
+  const urlInput = page.getByTestId('deploy-input-url')
   await expect(urlInput).toHaveAttribute('aria-invalid', 'true')
   const { normal, invalid } = await urlInput.evaluate((el) => {
     const invalidColor = getComputedStyle(el).borderColor
@@ -55,9 +55,8 @@ test('① 非法提交：摘要滚进视口 + issues 逐条 + trace_id 可复制
   })
   expect(invalid, '错误态边框必须与正常态不同').not.toBe(normal)
 
-  // 6) 摘要里的「定位」能把焦点送回字段
-  //    服务 base URL 的输入框没有独立的 label 关联，用「错误态输入框拿到焦点」验证定位成功
-  await summary.locator('li', { hasText: 'task.service.url' }).getByTestId('jump-to-field').click()
+  // 6) 摘要里的「定位」能把焦点送回字段（exist-deploy 表单的 url 输入框注册在 task.deploy.input）
+  await summary.locator('li', { hasText: 'task.deploy.input' }).getByTestId('jump-to-field').click()
   await expect(urlInput).toBeFocused()
 })
 
