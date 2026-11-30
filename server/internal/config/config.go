@@ -157,6 +157,10 @@ type Config struct {
 	OIDCRedirectURL  string   // AG_OIDC_REDIRECT_URL，如 http://127.0.0.1:8080/auth/callback
 	OIDCScopes       []string // AG_OIDC_SCOPES，默认 openid profile email groups
 	OIDCRoleClaim    string   // AG_OIDC_ROLE_CLAIM，默认 groups
+	// AdminUsers 是用户名白名单（AG_ADMIN_USERS，逗号分隔，D-82）：命中直接 admin。
+	// 存在的理由：Genet 的 OIDC Provider 签发的 ID token 不含 groups，
+	// 纯 claims 映射会把所有人降成 viewer。
+	AdminUsers []string
 
 	// ---- 会话与 CSRF ----
 	SessionSecret []byte        // AG_SESSION_KEY（HMAC 密钥，≥32 字节）
@@ -217,6 +221,7 @@ func Load() (*Config, error) {
 		OIDCRedirectURL:      env("AG_OIDC_REDIRECT_URL", ""),
 		OIDCScopes:           splitList(env("AG_OIDC_SCOPES", "openid profile email groups")),
 		OIDCRoleClaim:        env("AG_OIDC_ROLE_CLAIM", "groups"),
+		AdminUsers:           splitList(env("AG_ADMIN_USERS", "")),
 		SessionSecret:        []byte(env("AG_SESSION_KEY", "")),
 		SessionCookie:        env("AG_SESSION_COOKIE", "ag_session"),
 		SessionTTL:           8 * time.Hour, // 下面按 AG_SESSION_TTL 覆盖

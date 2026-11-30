@@ -62,6 +62,7 @@ Chart 会在**渲染期**直接失败并给出中文原因，不会让你部署�
 | 条件 | 必填 |
 |---|---|
 | `config.authMode=oidc`（生产默认） | `oidc.issuer`、`oidc.clientID`、`oidc.redirectURL`、`oidc.clientSecretRef`、`session.secretRef`（HMAC ≥32 字节） |
+| `oidc.adminUsers` | 用户名白名单（逗号分隔，D-82）：命中直接 admin。Genet 的 ID token 不含 `groups`，没有它时所有人在 Argus 里都只能是 viewer；`oidc.roleMap` 命中更高角色时以映射为准 |
 | `config.authMode=dev`（仅本地） | `config.env` 必须是 `dev` 或 `local`（dev 模式下任何人都是 admin） |
 | `config.deployProvider=genet`（生产默认） | `genet.baseURL`、`genet.apiKeySecretRef` |
 | 任意 | `database.existingSecret`（DSN 含口令，只能走 Secret）、`image.tag` 或 `image.digest` 二选一 |

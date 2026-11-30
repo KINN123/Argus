@@ -215,3 +215,29 @@ func TestPKCEChallenge(t *testing.T) {
 		t.Fatalf("PKCEChallenge = %q, 期望 %q", got, want)
 	}
 }
+
+// D-82：Genet 的 ID token 不含 groups → AG_ADMIN_USERS 白名单兜底 admin。
+func TestRoleForSubjectAdminUsers(t *testing.T) {
+	m := RoleMapper{Claim: "groups", Map: map[string]string{
+		"tp-admins": RoleAdmin, "tp-ops": RoleOperator,
+	}}
+	admins := normalizeUsers([]string{" Alice ", "", "BOB"})
+
+	cases := []struct {
+		sub    string
+		groups []string
+		want   string
+	}{
+		{"alice", nil, RoleAdmin},                // 白名单命中（大小写 / 空白不敏感）
+		{"bob", []string{"other"}, RoleAdmin},    // claims 未命中 → 白名单兜底
+		{"carol", nil, RoleViewer},               // 都不命中 → viewer
+		{"alice", []string{"tp-ops"}, RoleAdmin}, // 映射 operator + 白名单 → 取更高
+		{"dave", []string{"tp-ops"}, RoleOperator},
+		{"", nil, RoleViewer}, // 空 sub 不会误命中
+	}
+	for _, c := range cases {
+		if got := m.RoleForSubject(c.sub, c.groups, admins); got != c.want {
+			t.Fatalf("RoleForSubject(%q, %v) = %q, 期望 %q", c.sub, c.groups, got, c.want)
+		}
+	}
+}

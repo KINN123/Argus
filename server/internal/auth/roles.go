@@ -1,8 +1,10 @@
 // Package auth 实现 07 §2 的鉴权：OIDC authorization code + PKCE（浏览器）、
 // JWKS 校验的 Bearer JWT（服务间）、签名会话 Cookie 与 CSRF 双提交、以及 RBAC 角色映射。
 //
-// 约束（D-51）：
-//   - TestPlane 是独立 OIDC client，与 Genet 共用企业身份源但**不共享会话**、不把 Genet 当 IdP；
+// 约束（D-51，D-82 修订）：
+//   - Argus 与 Genet 共用**同一账户体系**：`AG_OIDC_ISSUER` 指向 Genet 的 OIDC Provider，
+//     但**不共享会话**（各自 `ag_session`）；
+//   - Genet 的 ID token 不含 `groups` → 角色映射另加 `AG_ADMIN_USERS` 白名单兜底（D-82）；
 //   - 浏览器与机器调用最终落到**同一套 claims → 同一套 RBAC**，不设后门；
 //   - 不引第三方库：JWT 验签用 crypto/rsa + encoding/base64，JWKS 用 encoding/json + big.Int。
 package auth
@@ -59,6 +61,28 @@ func (m RoleMapper) RoleFor(groups []string) string {
 		return RoleViewer
 	}
 	return best
+}
+
+// RoleForSubject 在 claims 映射之上叠加**用户名白名单**（AG_ADMIN_USERS，D-82）：
+// 命中即 admin，否则回落到 claims 映射。存在的理由：Genet 的 OIDC Provider 签发的
+// ID token 不含 groups（见 D-82），没有白名单时所有人都只能是 viewer。
+func (m RoleMapper) RoleForSubject(sub string, groups []string, adminUsers map[string]bool) string {
+	role := m.RoleFor(groups)
+	if roleRank(role) < roleRank(RoleAdmin) && adminUsers[strings.ToLower(strings.TrimSpace(sub))] {
+		return RoleAdmin
+	}
+	return role
+}
+
+// normalizeUsers 把 AG_ADMIN_USERS 规范成集合（小写 + 去空白 + 丢空项）。
+func normalizeUsers(users []string) map[string]bool {
+	out := make(map[string]bool, len(users))
+	for _, u := range users {
+		if u = strings.ToLower(strings.TrimSpace(u)); u != "" {
+			out[u] = true
+		}
+	}
+	return out
 }
 
 // ErrUnauthenticated 表示凭据缺失/无效/过期（映射 401 UNAUTHENTICATED）。

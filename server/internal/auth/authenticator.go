@@ -22,6 +22,10 @@ type Config struct {
 	Scopes       []string
 	RoleClaim    string
 	RoleMap      map[string]string
+	// AdminUsers 是用户名白名单（AG_ADMIN_USERS，D-82）：命中则直接 admin。
+	// 存在的理由：Genet 的 OIDC Provider 签发的 ID token 不含 groups，
+	// 纯 claims 映射会把所有人降成 viewer。
+	AdminUsers []string
 
 	SessionSecret []byte
 	CookieName    string
@@ -39,6 +43,8 @@ type Authenticator struct {
 	provider *Provider
 	codec    SessionCodec
 	roles    RoleMapper
+	// adminUsers 是 AG_ADMIN_USERS 的规范化集合（小写、去空白），D-82。
+	adminUsers map[string]bool
 
 	CookieName string
 	Secure     bool
@@ -63,6 +69,7 @@ func New(cfg Config) (*Authenticator, error) {
 		cfg:        cfg,
 		codec:      SessionCodec{Secret: cfg.SessionSecret, Now: cfg.Now},
 		roles:      RoleMapper{Claim: cfg.RoleClaim, Map: cfg.RoleMap},
+		adminUsers: normalizeUsers(cfg.AdminUsers),
 		CookieName: cfg.CookieName,
 		Secure:     cfg.Secure,
 		TTL:        cfg.TTL,
@@ -144,7 +151,7 @@ func (a *Authenticator) Complete(ctx context.Context, r *http.Request, code, sta
 	}
 	sess := Session{
 		Sub: claims.Subject, Email: claims.Email,
-		Role: a.roles.RoleFor(groups), Groups: groups,
+		Role: a.roles.RoleForSubject(claims.Subject, groups, a.adminUsers), Groups: groups,
 		Exp: a.now().Add(a.TTL).Unix(),
 	}
 	sess.CSRF = a.codec.CSRFToken(sess)
@@ -209,7 +216,7 @@ func (a *Authenticator) FromRequest(r *http.Request) (*Identity, error) {
 		}
 		return &Identity{
 			User: claims.Subject, Email: claims.Email,
-			Role: a.roles.RoleFor(groups), Groups: groups, Via: "bearer",
+			Role: a.roles.RoleForSubject(claims.Subject, groups, a.adminUsers), Groups: groups, Via: "bearer",
 		}, nil
 	}
 	return nil, fmt.Errorf("%w: 缺少会话或承载令牌", ErrUnauthenticated)

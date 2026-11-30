@@ -297,3 +297,16 @@ func TestTaskStorageDir(t *testing.T) {
 		t.Errorf("TaskStorageDir = %q", got)
 	}
 }
+
+func TestLoad_AdminUsers(t *testing.T) {
+	clearArgusEnv(t)
+	t.Setenv("AG_DB_DSN", "postgres://u:p@localhost:5432/argus")
+	t.Setenv("AG_ADMIN_USERS", " Alice , bob ,, ")
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(c.AdminUsers) != 2 || c.AdminUsers[0] != "Alice" || c.AdminUsers[1] != "bob" {
+		t.Fatalf("AdminUsers = %v，期望 [Alice bob]（逗号/空白分隔，丢空项）", c.AdminUsers)
+	}
+}

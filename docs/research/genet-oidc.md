@@ -9,6 +9,8 @@
 
 Genet **没有服务到服务的 client-credentials / PAT 体系**：它的浏览器侧是「企业 OAuth（华为 uniportal）→ 自己的 session JWT Cookie」，它的机器侧**只有一条**正规通道——`Authorization: Bearer <Open API Key>` 打 `/api/open/*`，key 由管理员在管理页创建、服务端只存 SHA256、绑定唯一 namespace；而 `genet-api-key` 就是这种 managed API key，走的正是 `APIKeyAuthMiddleware`。**TestPlane 控制面必须用 Open API Key（写进 Secret 文件），不要试图复用 Genet 的 OIDC 或会话；TestPlane 的 Web 用户应复用企业统一身份源而非 Genet，因为 Genet 当前部署 `oidcProvider.enabled: false`，且它的 OIDC Provider 只有两个硬编码 client、没有 client_credentials、userinfo 只回 `sub`。**
 
+> **2026-11-30 复核（D-82）**：Genet 仓库 `origin/main` 的 Chart `appVersion` 已从 `0.4.55` 跳到 `0.6.17`，但**代码未变**——本文的「只认 `oidcProvider.kubernetesClientID` 与 `oauth.clientID` 两个 client」与「ID token 不含 `groups`」两条事实仍以仓库代码为准，**尚未对真机 0.6.17 复核**。D-82 因此先给 Argus 加了 `AG_ADMIN_USERS` 兜底（见 ARCHITECTURE §12.1 / views/07 §2.1）。接真机前按下面两条验证；若 0.6.17 已支持独立 client / groups 透传，则 Argus 只需改配置（`AG_OIDC_CLIENT_ID` / `AG_OIDC_ROLE_CLAIM`），不必依赖白名单。
+
 ---
 
 ## 事实清单（带 文件:行号）

@@ -82,7 +82,7 @@ config:
   # 代码新增了环境变量、chart 还没跟上时的出口（会覆盖同名默认值）
   extra: {}
 
-# ---- 统一认证（D-51：与 Genet 共用企业 IdP，但独立 client）----
+# ---- 统一认证（D-82：与 Genet 共用同一账户体系；`issuer` 指向 Genet 的 oidcProvider.issuerURL）----
 oidc:
   issuer: ""
   clientID: ""
@@ -94,6 +94,9 @@ oidc:
   roleClaim: groups
   # 形如 "tp-admins=admin,tp-ops=operator"；未映射到的一律 viewer
   roleMap: ""
+  # 用户名白名单（逗号分隔）：命中直接 admin。D-82 的兜底——Genet 的 ID token 不含 groups，
+  # 没有它时所有人在 Argus 里都只能是 viewer。
+  adminUsers: ""
   clientSecretRef:
     name: ""
     key: client-secret

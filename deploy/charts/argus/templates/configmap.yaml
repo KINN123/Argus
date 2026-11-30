@@ -50,6 +50,7 @@ data:
   AG_OIDC_ROLE_CLAIM: {{ .Values.oidc.roleClaim | quote }}
   AG_OIDC_CLIENT_AUTH: {{ .Values.oidc.clientAuth | quote }}
   AG_ROLE_MAP: {{ .Values.oidc.roleMap | quote }}
+  AG_ADMIN_USERS: {{ .Values.oidc.adminUsers | quote }}
   AG_SESSION_COOKIE: {{ .Values.session.cookie | quote }}
   AG_SESSION_TTL: {{ .Values.session.ttl | quote }}
   AG_SESSION_SECURE: {{ .Values.session.secure | quote }}

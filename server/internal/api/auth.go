@@ -22,6 +22,7 @@ func (s *Server) buildAuthenticator() *auth.Authenticator {
 		Scopes:        s.cfg.OIDCScopes,
 		RoleClaim:     s.cfg.OIDCRoleClaim,
 		RoleMap:       s.cfg.RoleMap,
+		AdminUsers:    s.cfg.AdminUsers,
 		SessionSecret: s.cfg.SessionSecret,
 		CookieName:    s.cfg.SessionCookie,
 		TTL:           s.cfg.SessionTTL,
