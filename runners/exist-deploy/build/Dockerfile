@@ -1,19 +1,17 @@
-# Argus 内置 Runner: mock-deploy —— mock 服务接入的镜像构建定义
+# Argus 内置 Runner: exist-deploy —— 已有服务接入的镜像构建定义（D-79）
 #
-# v1.1.0 起与 genet-deploy 分道（D-75）：独立 run.sh（只做 mock 服务就绪探测 +
-# 四件套导出，不调 Genet OpenAPI、不创建集群对象）。构建配方与 genet-deploy 相同
-# （alpine + bash/curl/jq，非 root）。
+# 同一镜像有两个用途（内网只需拉一个仓库）：
+#   1. 任务内接入已有服务：entry = /runner/run.sh（runner.yaml）
+#   2. 平台目录服务（D-81）的兜底探针：/runner/run.sh --list-models /mnt/probe
 #
 # 构建上下文 = Runner 目录（不是本文件所在目录）：
-#   cd runners/mock-deploy
-#   TAG=1.1.0
-#   docker build -f build/Dockerfile -t registry.dev.huawei.com/argus/mock-deploy:${TAG} .
-#   docker push registry.dev.huawei.com/argus/mock-deploy:${TAG}
-# 本地联调 tag：docker build -f build/Dockerfile -t argus-mock-deploy:dev .
+#   cd runners/exist-deploy
+#   TAG=0.4.0
+#   docker build -f build/Dockerfile -t ghcr.io/ucm-system/argus-runner-exist-deploy:${TAG} .
+# 本地联调 tag：docker build -f build/Dockerfile -t argus-exist-deploy:dev .
 #
 # APK_MIRROR 仅是网络环境旋钮（默认官方 CDN，等于不改源）：
 #   docker build --build-arg APK_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/alpine ...
-# CI（内网/镜像源可达时）无需传它。
 
 ARG APK_MIRROR=https://dl-cdn.alpinelinux.org/alpine
 FROM alpine:3.20

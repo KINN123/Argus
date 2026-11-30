@@ -234,6 +234,50 @@ func TestParseBuiltinAllowsDeployRole(t *testing.T) {
 	}
 }
 
+// D-79/D-80：exist-deploy 是「已有服务接入」的内置 deploy runner；mock-deploy 是它的预设条目。
+func TestExistDeployAndMockPreset(t *testing.T) {
+	root := filepath.Join("..", "..", "..", "runners")
+	read := func(name string) []byte {
+		raw, err := os.ReadFile(filepath.Join(root, name, "runner.yaml"))
+		if err != nil {
+			t.Skipf("%s/runner.yaml not available: %v", name, err)
+		}
+		return raw
+	}
+
+	exist, err := ParseBuiltin(read("exist-deploy"))
+	if err != nil {
+		t.Fatalf("ParseBuiltin(exist-deploy): %v", err)
+	}
+	if exist.Role != domain.RoleDeploy || exist.OnFailure != domain.OnFailureAbortTask {
+		t.Errorf("exist-deploy role/on_failure = %s/%s，期望 deploy/abort_task", exist.Role, exist.OnFailure)
+	}
+	if exist.CleanRunner != "" {
+		t.Errorf("exist-deploy 不创建集群对象，不得声明 clean_runner（D-79），实际 %q", exist.CleanRunner)
+	}
+	if exist.InputFormat != domain.InputFormatJSONL {
+		t.Errorf("exist-deploy input_format = %s，期望 jsonl", exist.InputFormat)
+	}
+	want := []string{"AG_SERVED_URL", "AG_SERVED_MODEL_NAME", "AG_MODEL_PATH", "AG_DEPLOY_REF"}
+	if strings.Join(exist.Exports, ",") != strings.Join(want, ",") {
+		t.Errorf("exist-deploy exports = %v，期望四件套 %v", exist.Exports, want)
+	}
+
+	mock, err := ParseBuiltin(read("mock-deploy"))
+	if err != nil {
+		t.Fatalf("ParseBuiltin(mock-deploy): %v", err)
+	}
+	if mock.Role != domain.RoleDeploy || mock.CleanRunner != "" {
+		t.Errorf("mock-deploy role/clean_runner = %s/%q，期望 deploy/空", mock.Role, mock.CleanRunner)
+	}
+	if mock.Image != exist.Image {
+		t.Errorf("mock-deploy 必须复用 exist-deploy 镜像（D-80）：%s != %s", mock.Image, exist.Image)
+	}
+	if _, ok := mock.Env["AG_ENDPOINT_URL"]; !ok {
+		t.Error("mock-deploy 必须预填 AG_ENDPOINT_URL（选中零输入，D-80）")
+	}
+}
+
 func TestParseAcceptsPathAndMountPathKeys(t *testing.T) {
 	m := strings.Replace(validManifest, "mounts: []",
 		"mounts:\n  - name: data\n    path: /data\n    read_only: true\n", 1)

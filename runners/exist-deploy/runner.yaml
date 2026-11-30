@@ -1,0 +1,81 @@
+name: exist-deploy
+version: 1.0.0
+display_name: 已有服务接入（内置）
+description: |
+  内置 deploy Runner（D-79）：「已有服务」的接入动作由它承载——不做任何部署，
+  只探 `{url}/models` 确认服务可达、校验/补全模型名，然后写 deploy-state（phase=ready）
+  并导出四件套。**不创建任何集群对象**，因此不声明 clean_runner（无 clean 阶段）。
+  可用性仍由 pre_check runner 判定（§9.1）。
+
+  提交页的「模型路径」下拉是**平台目录服务**（D-81），与本 Runner 无关：提交前就能用，
+  不依赖 Task 是否已提交。mock-deploy 是本 Runner 的预设条目（同镜像、预填地址、零输入，D-80）。
+
+role: deploy                    # 仅内置：用户目录声明 role: deploy 一律拒绝注册（§5.1）
+on_failure: abort_task          # 内置 deploy 必须声明（§7.3 / 注册校验强制）
+
+entry: ["/runner/run.sh"]       # exec form 数组；平台 exec 该数组、不经 shell、不追加 argv（§5.2）
+input_format: jsonl             # 接入参数以单行 JSON 传入
+
+# 镜像由 CI 构建产出（build/Dockerfile）；mock-deploy 复用同一镜像（D-80）。
+image: ghcr.io/ucm-system/argus-runner-exist-deploy:0.4.0
+
+resources:
+  cpu: "100m"                   # 只做一次 HTTP 探测，不消耗加速卡
+  memory: "64Mi"
+  gpu: { resource: nvidia.com/gpu, count: 0 }
+
+# 接入阶段被测服务已存在、由别的 Task 共享；独占语义只对声明它的 test runner 有意义（§6.7）。
+concurrency:
+  endpoint_exclusive: false
+
+mounts: []
+
+# 内置导出契约（§5.12）：deploy runner 必须导出四件套。
+exports: [AG_SERVED_URL, AG_SERVED_MODEL_NAME, AG_MODEL_PATH, AG_DEPLOY_REF]
+consumes: []
+
+parameters:
+  - name: url
+    type: string
+    required: true
+    description: "OpenAI 兼容 base URL（scheme://host:port/v1）；不带 /v1 由 Runner 自动补"
+  - name: model_name
+    type: string
+    required: false
+    description: "服务端模型名；给了就校验它出现在 /models 列表里，没给取列表首项"
+  - name: model_path
+    type: string
+    required: false
+    description: "容器内模型权重路径（不透明字符串，平台不改写）；一般指向 /models/<目录名>"
+  - name: ready_timeout_seconds
+    type: integer
+    required: false
+    description: "就绪探测窗口（秒），缺省 120；超窗 DEPLOY_BLOCKED(reason=timeout)"
+
+placeholder: '{"url":"http://10.0.0.10:8000/v1","model_name":"Qwen3-32B","model_path":"/models/Qwen3-32B"}'
+
+# 运行期读取的环境变量（§12.4）。这里是声明，不是绑定：值由平台注入
+# （Task 级 env / secrets > 上游 exports > 本声明 default）。
+env:
+  ENDPOINT_API_KEY:
+    required: false
+    secret: true
+    description: "服务鉴权 Bearer（可选）；由 Task 级 secrets 注入，Runner 只读不打印（§12.4）"
+  AG_ENDPOINT_URL:
+    required: false
+    secret: false
+    description: "`url` 参数的缺省值（mock-deploy 预设用它指向平台内置 mock 服务）；参数优先"
+  AG_ENDPOINT_MODEL:
+    required: false
+    secret: false
+    description: "`model_name` 参数的缺省值（mock-deploy 预设用）；参数优先"
+  AG_DEPLOY_READY_TIMEOUT:
+    required: false
+    secret: false
+    default: "120"
+    description: "`ready_timeout_seconds` 的缺省值（秒）"
+  AG_DEPLOY_POLL_INTERVAL:
+    required: false
+    secret: false
+    default: "2"
+    description: "就绪探测间隔（秒），缺省 2"

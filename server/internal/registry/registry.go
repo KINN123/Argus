@@ -77,33 +77,36 @@ const (
 	RunnerFileName = "runner.yaml"
 	// BuiltinDeployName 是内置 deploy runner（Genet/fake-genet 接入点）。
 	BuiltinDeployName = "genet-deploy"
-	// BuiltinMockDeployName 是 mock 薄壳（同 genet-deploy 脚本；AG_GENET_BASE_URL 的
-	// runner.yaml env default 指向 fake-genet，Task env 可覆盖——平台不再按 provider 特判）。
+	// BuiltinMockDeployName 是 mock 预设条目（与 exist-deploy 同镜像同实现，
+	// 只是 runner.yaml 的 env 预填平台常驻 mock 服务地址，选中零输入，D-80）。
 	BuiltinMockDeployName = "mock-deploy"
+	// BuiltinExistDeployName 是内置「已有服务接入」deploy runner（D-79）：
+	// 探 {url}/models、导出四件套，不创建集群对象，不声明 clean_runner。
+	BuiltinExistDeployName = "exist-deploy"
 	// BuiltinCleanName 是内置 clean runner（genet-deploy 的 clean_runner 配对）。
 	BuiltinCleanName = "genet-clean"
 	// BuiltinServiceDeployName / BuiltinServiceCleanName 是改名期的内置 deploy/clean runner
 	//（runners/service-*；与 genet-* 同一契约，迁移期两套名字并存）。
 	BuiltinServiceDeployName = "service-deploy"
 	BuiltinServiceCleanName  = "service-clean"
-	// existing-deploy 同为内置 deploy 变体（已有服务登记，不声明 clean_runner → 无 clean 阶段）。
 	// BuiltinPreCheckName 是内置探活 Runner（§5.1）。
 	BuiltinPreCheckName = "endpoint-probe"
 )
 
 // BuiltinRunnerNames 返回内置 Runner 名集合（随平台发版，§12.1）。
-// deploy 变体：genet-deploy、mock-deploy（薄壳）、service-deploy（改名期并存）与
-// existing-deploy（已有服务登记）；clean 变体：genet-clean、service-clean（由 deploy
-// runner 的 clean_runner 声明配对）。
+// deploy 变体：genet-deploy、exist-deploy（已有服务接入）、mock-deploy（exist-deploy 的预设）、
+// service-deploy（改名期并存）与历史名 existing-deploy；clean 变体：genet-clean、service-clean
+// （由 deploy runner 的 clean_runner 声明配对）。
 func BuiltinRunnerNames() map[string]bool {
 	return map[string]bool{
 		BuiltinDeployName:        true, // genet-deploy
+		BuiltinExistDeployName:   true, // exist-deploy
 		BuiltinMockDeployName:    true, // mock-deploy
 		BuiltinCleanName:         true, // genet-clean
 		BuiltinServiceDeployName: true, // service-deploy
 		BuiltinServiceCleanName:  true, // service-clean
 		BuiltinPreCheckName:      true,
-		"existing-deploy":        true,
+		"existing-deploy":        true, // 历史名（D-79 起统一为 exist-deploy）
 	}
 }
 

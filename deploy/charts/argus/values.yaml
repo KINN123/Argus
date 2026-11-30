@@ -290,12 +290,14 @@ sharedMountsDisabledProfiles: []
 #       accessModes: [ReadOnlyMany]
 #       resources: {requests: {storage: 100Gi}}
 extraObjects: []
-# ---- 内置 mock LLM 服务（tools/mock-llm，D-75）----
-# OpenAI 兼容假服务：给 mock-deploy runner、endpoint-probe 与本地 e2e 喂数据。
-# 生产必须关闭（被测服务永远是真的；mock 只属于联调环境）。
+# ---- 内置 mock LLM 服务（tools/mock-llm，D-80）----
+# OpenAI 兼容假服务：mock-deploy 的缺省接入点（选中 mock-deploy 零输入即可跑通）。
+# D-80 起升级为**平台常驻组件**：默认开启（此前是"联调组件、生产必关"）。
+# 关掉它不影响真实服务：把 mockLlm.enabled=false 后，mock-deploy 需自己填 url 或用
+# Task env AG_ENDPOINT_URL 指向别的 OpenAI 兼容服务。
 # Service 名固定 mock-llm（release namespace 内），mock-deploy 的 env default 按它探测。
 mockLlm:
-  enabled: false
+  enabled: true
   image:
     repository: registry.dev.huawei.com/argus/mock-llm
     tag: "0.1.0"
