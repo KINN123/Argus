@@ -44,23 +44,24 @@ export function AppShell() {
       <SidebarInset>
         <SiteHeader />
 
-        <main
-          id="main"
-          className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-y-auto p-7 max-[768px]:p-4 [&>*]:shrink-0"
-        >
-          <Suspense
-            fallback={
-              <div className="flex items-center justify-center rounded-xl border border-line bg-surface py-16 text-xs text-fg-3 shadow-xs">
-                页面加载中…
-              </div>
-            }
-          >
-            <Outlet />
-          </Suspense>
+        <main id="main" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+          {/* 内容封顶居中（对齐 design/prototype/shadcn-ux-reference 的 .container: 1380px）：
+              宽屏不再横向铺满，信息密度回到 shadcn dashboard 的舒适区 */}
+          <div className="mx-auto flex w-full max-w-[1380px] flex-col gap-5 p-7 max-[768px]:p-4 [&>*]:shrink-0">
+            <Suspense
+              fallback={
+                <div className="flex items-center justify-center rounded-xl border border-line bg-surface py-16 text-xs text-fg-3 shadow-xs">
+                  页面加载中…
+                </div>
+              }
+            >
+              <Outlet />
+            </Suspense>
 
-          {/* ≤1024px 时右栏被收成两列：页面把右栏内容 portal 到这里（主内容底部的可展开区块），
-              折叠 ≠ 隐藏 —— 事件流与边界说明仍然可达（C4）。当前 hasRail 恒 false，这段是保底。 */}
-          {hasRail ? <div id="rail-inline" data-testid="rail-inline" className="min-[1025px]:hidden" /> : null}
+            {/* ≤1024px 时右栏被收成两列：页面把右栏内容 portal 到这里（主内容底部的可展开区块），
+                折叠 ≠ 隐藏 —— 事件流与边界说明仍然可达（C4）。当前 hasRail 恒 false，这段是保底。 */}
+            {hasRail ? <div id="rail-inline" data-testid="rail-inline" className="min-[1025px]:hidden" /> : null}
+          </div>
         </main>
       </SidebarInset>
     </SidebarProvider>
