@@ -52,7 +52,7 @@ export function InputExample({
               data-testid={testIdPrefix ? `${testIdPrefix}-copy-example` : undefined}
               aria-label="复制输入示例"
               onClick={copy}
-              className="inline-flex h-6 items-center gap-1 rounded-sm px-2 text-2xs text-fg-3 transition-colors hover:bg-line-soft hover:text-fg"
+              className="inline-flex h-8 items-center gap-1 rounded-sm px-2 text-2xs text-fg-3 transition-colors hover:bg-line-soft hover:text-fg"
             >
               {copied ? (
                 <Check className="size-3 text-success" aria-hidden />
@@ -67,7 +67,7 @@ export function InputExample({
                 data-testid={testIdPrefix ? `${testIdPrefix}-fill-example` : undefined}
                 aria-label="把示例填进输入框"
                 onClick={onFill}
-                className="inline-flex h-6 items-center gap-1 rounded-sm px-2 text-2xs text-fg-3 transition-colors hover:bg-line-soft hover:text-fg"
+                className="inline-flex h-8 items-center gap-1 rounded-sm px-2 text-2xs text-fg-3 transition-colors hover:bg-line-soft hover:text-fg"
               >
                 <Wand2 className="size-3" aria-hidden />
                 填入输入框

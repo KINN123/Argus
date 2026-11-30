@@ -30,13 +30,13 @@ export function KpiCard({ label, value, hint, tone = 'muted', className }: KpiCa
   const Icon = ICONS[tone]
   return (
     <div className={cn('flex min-w-0 items-center gap-4 rounded-[10px] border border-line bg-surface px-5 py-4 shadow-xs', className)}>
-      <span className={cn('grid size-10 shrink-0 place-items-center rounded-[9px]', ICON_TONE[tone])} aria-hidden>
+      <span className={cn('grid size-10 shrink-0 place-items-center rounded-md', ICON_TONE[tone])} aria-hidden>
         <Icon className="size-[18px]" />
       </span>
       <div className="min-w-0">
         <div className="text-xs font-medium text-fg-3">{label}</div>
         <div className="mt-0.5 flex flex-wrap items-baseline gap-x-3">
-          <p className={cn('text-[26px] font-semibold leading-none tabular-nums tracking-tight', VALUE_TONE[tone])}>{value}</p>
+          <p className={cn('text-2xl font-semibold leading-none tabular-nums tracking-tight', VALUE_TONE[tone])}>{value}</p>
           {hint ? <p className="text-2xs leading-[18px] text-fg-3">{hint}</p> : null}
         </div>
       </div>

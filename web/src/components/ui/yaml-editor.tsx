@@ -295,7 +295,7 @@ export function YamlEditor({
           type="button"
           onClick={() => void copyValue()}
           aria-label={copied ? '已复制 YAML' : '复制 YAML'}
-          className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-fg-3 transition-colors hover:bg-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          className="inline-flex size-8 shrink-0 items-center justify-center rounded-sm text-fg-3 transition-colors hover:bg-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           {copied ? <Check className="size-3.5 text-success-text" aria-hidden /> : <Copy className="size-3.5" aria-hidden />}
         </button>

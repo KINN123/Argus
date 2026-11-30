@@ -214,7 +214,7 @@ function DeploySection({
 
         {deploy.input ? (
           <details className="rounded-md border border-line-soft bg-surface-2 px-3 py-2" open>
-            <summary className="flex h-6 cursor-pointer items-center text-2xs text-fg-2">
+            <summary className="flex h-8 cursor-pointer items-center text-2xs text-fg-2">
               部署描述原文
             </summary>
             <pre className="mt-2 overflow-x-auto font-mono text-2xs leading-[16px] text-fg-2">{deploy.input}</pre>
@@ -259,7 +259,7 @@ function DeploySection({
                             setSelectedPod(pod.name)
                             document.getElementById('deploy-logs')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
                           }}
-                          className="inline-flex h-6 items-center break-all text-left font-mono text-2xs text-primary-text hover:underline"
+                          className="inline-flex h-8 items-center break-all text-left font-mono text-2xs text-primary-text hover:underline"
                           title={`查看 ${pod.name} 的日志`}
                         >
                           {pod.name}
@@ -713,7 +713,7 @@ export function TaskDetailPage() {
                       type="button"
                       onClick={() => setAttemptNo(attempt.attempt_no)}
                       className={cn(
-                        'rounded-full border px-2.5 py-1 text-2xs transition-colors',
+                        'rounded-full border px-3 py-1.5 text-2xs transition-colors',
                         activeAttemptNo === attempt.attempt_no
                           ? 'border-primary bg-primary-weak text-primary-text'
                           : 'border-line-strong text-fg-2 hover:bg-surface-2',

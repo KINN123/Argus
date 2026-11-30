@@ -6,13 +6,14 @@
  * 把设计规格写成可执行的规则，逐条在真实渲染结果上量。
  *
  * 三条口径（票 #72 定的）：
- *   1. 排版：正文/次要/标题的字号只落在标尺上（11/12/14/16/18/20/24/30），
+ *   1. 排版：正文/次要/标题的字号只落在标尺上（11/12/13.5/14/16/18/20/24/30），
  *      禁止 13/15/17 这类"半档"字号；≥16px 的标题必须 tracking-tight（负字距）。
+ *      12 = --text-2xs、13.5 = --text-xs（index.css 刻意为之：中文小字号可读性），都不是半档。
  *   2. 颜色：业务组件源码里**不得出现裸 hex / rgb( / oklch(**，状态色只走语义 token；
  *      抽样算文本对比度，正文 ≥ 4.5:1，大字（≥24px 或 ≥18.66px 粗体）≥ 3:1。
  *   3. 细节：可点元素 ≥32px 高（兜底 ≥24px）、焦点环存在且统一、圆角只出现在 token 派生值上、
  *      阴影只有两级（shadow-xs / shadow-overlay）、间距 4 的倍数。
- *   4. 截图：概览/列表/详情/报告/提交/Tester/集群/管理台 × 1440/1024/390，全页存盘。
+ *   4. 截图：概览/详情/提交/Runner 目录/集群/管理台 × 1440/1024/390，全页存盘。
  *
  * 严重级别：
  *   P0 = 规范破坏（裸色、半档字号、对比度不足、无焦点环、圆角/阴影越界、可点元素 <24px）
@@ -46,12 +47,13 @@ const REPORT = join(
   PHASE === 'before' ? 'ui-audit-report-before.md' : 'ui-audit-report.md',
 )
 
-/** 设计标尺（token 派生，见 src/index.css 的 --text-*）。11 只给 2xs 元信息。 */
-const FONT_SCALE = [11, 12, 14, 16, 18, 20, 24, 30]
+/** 设计标尺（token 派生，见 src/index.css 的 --text-*）：11/12 = 2xs，13.5 = xs（中文可读性）。 */
+const FONT_SCALE = [11, 12, 13.5, 14, 16, 18, 20, 24, 30]
 /** ≥30px 视为展示级（404 插画那种大数字），不参与半档判定。 */
 const DISPLAY_MIN = 30
-/** 业务代码里禁止出现的颜色字面量（语义 token 之外的一切）。 */
-const COLOR_LITERAL = /(#[0-9a-fA-F]{3,8}\b|\brgba?\(|\boklch\()/
+/** 业务代码里禁止出现的颜色字面量（语义 token 之外的一切）。
+ *  hex 前置断言排除"纯数字"命中：`#116` / `#111` 是 issue 号不是色值（真色值几乎必含 a-f）。 */
+const COLOR_LITERAL = /(#(?![0-9]+\b)[0-9a-fA-F]{3,8}\b|\brgba?\(|\boklch\()/
 /** 允许例外：品牌 SVG 插画需要真实颜色；CodeMirror 主题在 JS 里必须给字面色。 */
 const COLOR_ALLOW_FILES = new Set([
   'src/components/app/Wordmark.tsx',
@@ -362,15 +364,19 @@ function measurePage() {
       })
     }
 
+    /* ---- ≤8px 的装饰点（状态呼吸点、对勾等）：是字形不是表面，不参与圆角/阴影规则 ---- */
+    const dotRect = el.getBoundingClientRect()
+    const decorative = Math.max(dotRect.width, dotRect.height) <= 8 && !el.firstChild
+
     /* ---- 细节：圆角 ---- */
     const radius = parseFloat(cs.borderTopLeftRadius)
     const hasSurface = cs.backgroundColor !== 'rgba(0, 0, 0, 0)' || parseFloat(cs.borderTopWidth) > 0
-    if (hasSurface && radius > 0) {
+    if (hasSurface && radius > 0 && !decorative) {
       result.radii.push({ radius: Math.round(radius * 10) / 10, tag, sel })
     }
 
     /* ---- 细节：阴影 ---- */
-    if (cs.boxShadow && cs.boxShadow !== 'none') {
+    if (cs.boxShadow && cs.boxShadow !== 'none' && !decorative) {
       result.shadows.push({ value: cs.boxShadow, tag, sel })
     }
 
@@ -411,12 +417,13 @@ function parseShadow(value) {
   return layers
     .filter((layer) => !TRANSPARENT.test(layer))
     .map((layer) => {
+      const inset = /\binset\b/i.test(layer) // Chrome 序列化时 inset 可能在层尾（`color x y b s inset`）
       const geometry = layer.replace(COLOR_FN, ' ')
       // 偏移量可以不带单位（`0 1px 2px 0`），所以 px 后缀可选
       const nums = geometry.match(/-?\d+(?:\.\d+)?(?:px)?/g) || []
       if (nums.length < 3) return null
       const [x, y, blur, spread = '0px'] = nums.slice(0, 4).map((n) => Math.round(parseFloat(n) * 10) / 10)
-      return `${x} ${y} ${blur} ${spread}`
+      return { sig: `${x} ${y} ${blur} ${spread}`, inset }
     })
     .filter(Boolean)
 }
@@ -440,22 +447,21 @@ async function main() {
     await page.waitForTimeout(400)
   }
 
-  /* ---------- 找出可用的 Run（详情/报告页要真 ID） ---------- */
-  await goto('/runs')
+  /* ---------- 找出可用的 Task（详情页要真 ID；v2 路由 /tasks/{id}） ---------- */
+  await goto('/')
   const runId = await page.evaluate(() => {
-    const link = [...document.querySelectorAll('a[href^="/runs/"]')].find(
-      (a) => /^\/runs\/[^/]+$/.test(a.getAttribute('href') || ''),
+    const link = [...document.querySelectorAll('a[href^="/tasks/"]')].find(
+      (a) => /^\/tasks\/[^/]+$/.test(a.getAttribute('href') || ''),
     )
     return link ? (link.getAttribute('href') || '').split('/')[2] : ''
   })
 
+  // v2 路由（D-73）：列表并入概览（D-62）、报告并入详情页签、/testers → /runners
   const PAGES = [
     { name: '概览', path: '/' },
-    { name: '列表', path: '/runs' },
-    { name: '详情', path: runId ? `/runs/${runId}` : '/' },
-    { name: '报告', path: runId ? `/runs/${runId}/report` : '/' },
+    { name: '详情', path: runId ? `/tasks/${runId}` : '/' },
     { name: '提交', path: '/submit' },
-    { name: 'Tester', path: '/testers' },
+    { name: 'Runner 目录', path: '/runners' },
     { name: '集群', path: '/clusters' },
     { name: '管理台', path: '/admin' },
   ]
@@ -595,14 +601,16 @@ async function main() {
     const allowedShadowSignatures = new Set()
     for (const token of [data.tokens.shadow.xs, data.tokens.shadow.overlay]) {
       if (!token) continue
-      for (const sig of parseShadow(token)) allowedShadowSignatures.add(sig)
+      for (const layer of parseShadow(token)) allowedShadowSignatures.add(layer.sig)
     }
     const badShadows = new Map()
     for (const item of data.shadows) {
-      const sigs = parseShadow(item.value)
-      const ok = sigs.length > 0 && sigs.every((sig) => allowedShadowSignatures.has(sig))
+      const layers = parseShadow(item.value)
+      if (layers.length === 0) continue // 全透明占位（Tailwind ring 变量拼的），没有视觉实体
+      if (layers.every((l) => l.inset)) continue // 纯 inset = 激活指示条（侧栏 active 的 3px 主色条），不是海拔
+      const ok = layers.every((l) => allowedShadowSignatures.has(l.sig))
       if (!ok) {
-        const key = sigs.join('|') || item.value
+        const key = layers.map((l) => l.sig).join('|') || item.value
         if (!badShadows.has(key)) badShadows.set(key, item)
       }
     }

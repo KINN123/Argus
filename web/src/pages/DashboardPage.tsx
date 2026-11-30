@@ -94,7 +94,7 @@ export function DashboardPage() {
           </span>
           <Link
             to="/clusters"
-            className="ml-auto inline-flex h-6 items-center gap-1 text-primary-text hover:underline"
+            className="ml-auto inline-flex h-8 items-center gap-1 text-primary-text hover:underline"
             data-testid="queue-link"
           >
             看队列

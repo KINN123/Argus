@@ -406,7 +406,7 @@ export function DeployLogsPanel({
               data-testid="deploy-log-pod-tab"
               onClick={() => switchPod(item.name)}
               className={cn(
-                'flex h-7 items-center gap-1.5 rounded-md px-2.5 font-mono text-xs transition-colors duration-150',
+                'flex h-8 items-center gap-1.5 rounded-md px-2.5 font-mono text-xs transition-colors duration-150',
                 selectedPod === item.name
                   ? 'bg-surface font-medium text-fg shadow-xs'
                   : 'text-fg-2 hover:bg-surface-2',
@@ -435,7 +435,7 @@ export function DeployLogsPanel({
                 data-testid="deploy-log-container-tab"
                 onClick={() => setContainer(name)}
                 className={cn(
-                  'h-7 rounded-md px-2 font-mono text-2xs transition-colors duration-150',
+                  'h-8 rounded-md px-2 font-mono text-2xs transition-colors duration-150',
                   selectedContainer === name
                     ? 'bg-primary-weak text-primary-text'
                     : 'text-fg-3 hover:bg-surface-2',

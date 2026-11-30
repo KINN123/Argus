@@ -256,7 +256,7 @@
   }
   ::-webkit-scrollbar-thumb {
     background: var(--color-line-strong);
-    border-radius: 999px;
+    border-radius: 50%;
     border: 2px solid transparent;
     background-clip: content-box;
   }

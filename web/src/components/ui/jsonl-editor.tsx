@@ -166,7 +166,7 @@ const JSONL_THEME = EditorView.theme({
   '.cm-jsonl-error-gutter': { width: '14px' },
   '.cm-jsonl-error-gutter .cm-gutterElement': { display: 'grid', placeItems: 'center', padding: 0 },
   '.cm-jsonl-error-dot': { color: 'var(--color-danger)', fontSize: '9px', lineHeight: '1.7' },
-  '.cm-jsonl-error-line': { backgroundColor: 'rgba(239, 68, 68, 0.08)' },
+  '.cm-jsonl-error-line': { backgroundColor: 'var(--color-danger-weak)' },
   '.cm-jsonl-error-mark': {
     textDecoration: 'underline wavy var(--color-danger)',
     textUnderlineOffset: '2px',
@@ -280,7 +280,7 @@ export function JsonlEditor({
           type="button"
           onClick={() => void copyValue()}
           aria-label={copied ? '已复制' : '复制'}
-          className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-fg-3 transition-colors hover:bg-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          className="inline-flex size-8 shrink-0 items-center justify-center rounded-sm text-fg-3 transition-colors hover:bg-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           {copied ? <Check className="size-3.5 text-success-text" aria-hidden /> : <Copy className="size-3.5" aria-hidden />}
         </button>

@@ -163,7 +163,7 @@ export function RunnersPage() {
                         <button
                           type="button"
                           data-testid="runner-version"
-                          className="inline-flex h-6 items-center rounded-sm font-mono text-2xs text-primary underline-offset-2 hover:underline"
+                          className="inline-flex h-8 items-center rounded-sm font-mono text-2xs text-primary underline-offset-2 hover:underline"
                           onClick={() => setOpenName(group.name)}
                         >
                           {runner.version}
