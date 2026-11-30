@@ -17,14 +17,14 @@ import { expect, test, type Page } from '@playwright/test'
 
 test.describe.configure({ mode: 'serial' })
 
-/** mock 种子数据 → 进度单元格的期望文案（口径见 lib/status.ts progressHeadline / resultSegments）。 */
+/** mock 种子数据 → 进度单元格的期望（2026-11-30 起：等宽 `已结束/总数`，状态语义归状态列）。 */
 const EXPECTED_PROGRESS: Record<string, { headline: string | RegExp }> = {
-  't-20261105-0006': { headline: '已结束 6 / 6' },
-  't-20261105-0003': { headline: '已结束 6 / 6' },
-  't-20261105-0001': { headline: '已结束 3 / 3' },
-  't-20261105-0004': { headline: '已结束 1 / 3 · 执行中' },
-  't-20261105-0005': { headline: /部署排队中 · 已等待/ },
-  't-20261105-0002': { headline: '已结束 5 / 5' },
+  't-20261105-0006': { headline: '6/6' },
+  't-20261105-0003': { headline: '6/6' },
+  't-20261105-0001': { headline: '3/3' },
+  't-20261105-0004': { headline: '1/3' },
+  't-20261105-0005': { headline: /排队 · \d+m/ },
+  't-20261105-0002': { headline: '5/5' },
 }
 
 async function openOverview(page: Page, role = 'operator'): Promise<void> {

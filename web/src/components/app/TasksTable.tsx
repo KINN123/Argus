@@ -14,8 +14,8 @@ import { Input } from '@/components/ui/input'
 import { PAGE_SIZES, Pagination } from '@/components/ui/pagination'
 import { TableSkeleton } from '@/components/ui/skeleton'
 import { EmptyState, ErrorState } from '@/components/ui/states'
-import { progressHeadline, taskStatusMeta } from '@/lib/status'
-import { formatDateTime, formatDuration, formatRelative, runDuration } from '@/lib/utils'
+import { taskStatusMeta } from '@/lib/status'
+import { cn, formatDateTime, formatDuration, formatRelative, runDuration } from '@/lib/utils'
 
 /**
  * 全量 Task 表（D-62：从运行列表搬到概览，与 KPI 同页共存）。
@@ -58,19 +58,38 @@ function pickPageSize(raw: string | null): number {
   return (PAGE_SIZES as readonly number[]).includes(value) ? value : DEFAULT_PAGE_SIZE
 }
 
-/** 进度与结论分列：条形图只表达完成比例（统一主色），成功/失败由状态列承载，不在这里重复染色。 */
+/**
+ * 进度与结论分列：这里只回答"runner 跑到哪了"——`已结束/总数` 的等宽数字 + 细条，
+ * 单行、无修饰；生命周期语义（执行中/成功/失败）归状态列，不在这里重复。
+ * 部署排队是例外：runner 还没开始跑，该阶段唯一有意义的信息是已等待时长。
+ */
 function ProgressCell({ task }: { task: Task }) {
-  const headline = progressHeadline({
-    status: task.status,
-    counts: task.runner_counts,
-    deployPhase: task.deploy?.phase ?? null,
-    deployWaitedSeconds: task.deploy?.waited_seconds ?? null,
-  })
   const counts = task.runner_counts
-  const ended = (counts?.succeeded ?? 0) + (counts?.failed ?? 0) + (counts?.skipped ?? 0) + (counts?.canceled ?? 0)
   const total = counts?.total ?? 0
+  const ended = (counts?.succeeded ?? 0) + (counts?.failed ?? 0) + (counts?.skipped ?? 0) + (counts?.canceled ?? 0)
   const percent = total > 0 ? Math.round((ended / total) * 100) : 0
-  // 进度条按状态语义染色（GPT 复核建议）：蓝=进行中、绿=成功、红=失败、琥珀=暂不可用、灰=取消/未开始
+  const deployQueued = task.status === 'running' && task.deploy?.phase === 'queued'
+
+  if (deployQueued) {
+    const waited = task.deploy?.waited_seconds != null ? formatDuration(task.deploy.waited_seconds) : '—'
+    return (
+      <span
+        className="whitespace-nowrap text-xs text-warn-text"
+        data-testid={`task-progress-${task.id}`}
+        title="部署排队中：Runner 尚未开始调度"
+      >
+        排队 · {waited}
+      </span>
+    )
+  }
+  if (total === 0) {
+    return (
+      <span className="text-xs text-fg-3" data-testid={`task-progress-${task.id}`}>
+        —
+      </span>
+    )
+  }
+  // 细条按状态语义染色：蓝=进行中、绿=成功、红=失败、琥珀=暂不可用、灰=取消
   const tone =
     task.status === 'succeeded'
       ? 'bg-success'
@@ -82,10 +101,12 @@ function ProgressCell({ task }: { task: Task }) {
             ? 'bg-fg-3'
             : 'bg-primary'
   return (
-    <div className="min-w-[8rem]" data-testid={`task-progress-${task.id}`}>
-      <span className="whitespace-nowrap text-xs font-medium text-fg">{headline}</span>
-      <div className="mt-2 h-1.5 w-24 overflow-hidden rounded-full bg-surface-3" aria-hidden>
-        <div className={`h-full rounded-full ${tone}`} style={{ width: `${percent}%` }} />
+    <div className="flex items-center gap-2" data-testid={`task-progress-${task.id}`}>
+      <span className="font-mono text-xs tabular-nums text-fg">
+        {ended}/{total}
+      </span>
+      <div className="h-1 w-16 overflow-hidden rounded-full bg-surface-3" aria-hidden>
+        <div className={cn('h-full rounded-full', tone)} style={{ width: `${percent}%` }} />
       </div>
     </div>
   )
