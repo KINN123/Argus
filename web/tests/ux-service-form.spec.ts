@@ -61,7 +61,7 @@ test('③ mock-deploy 预设：选中即零输入，不出现 JSONL 编辑器', 
   await page.getByTestId('deploy-runner').selectOption('mock-deploy')
 
   await expect(page.getByTestId('deploy-zero-input')).toBeVisible()
-  await expect(page.getByTestId('deploy-zero-input')).toContainText('无需填写任何参数')
+  await expect(page.getByTestId('deploy-zero-input')).toContainText('无需填写')
   await expect(page.getByTestId('deploy-jsonl-editor')).toHaveCount(0)
 
   await page.getByTestId('submit-task').click()

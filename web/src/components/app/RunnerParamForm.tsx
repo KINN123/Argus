@@ -1,6 +1,18 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Field, Input, Select } from '@/components/ui/input'
 import type { RunnerParameter } from '@/api/types'
+
+/** 单个参数的展示文案覆盖（D-81 表单的"清晰简洁"层）：不给就回退参数名 + description 首句。 */
+export interface ParamFieldCopy {
+  /** 中文标签；参数名会以 mono 小字跟在后面（对得上 runner.yaml / 抽屉里的 schema） */
+  label?: string
+  hint?: ReactNode
+  placeholder?: string
+  /** 在两列网格里占满整行（默认占一半） */
+  full?: boolean
+  /** 展示顺序（小的在前；缺省按 runner.yaml 声明顺序） */
+  order?: number
+}
 
 /**
  * jsonl 输入的**参数表单**（D-81 的 `enum_source` 扩展，2026-11-30）。
@@ -21,6 +33,7 @@ export function RunnerParamForm({
   testIdPrefix = 'param',
   invalid = false,
   anchorRef,
+  fields,
 }: {
   parameters: RunnerParameter[]
   value: string
@@ -33,7 +46,17 @@ export function RunnerParamForm({
   invalid?: boolean
   /** 错误定位锚点：优先挂到 `url` 参数（没有则第一个必填字段）的输入框上 */
   anchorRef?: (el: HTMLElement | null) => void
+  /** 字段文案覆盖（中文标签 / 精简 hint / placeholder / 占行 / 顺序） */
+  fields?: Record<string, ParamFieldCopy>
 }) {
+  // 按 copy.order 排序（缺省保持声明顺序）：让"整行字段"排到合适位置，两列网格不留空位
+  const ordered = useMemo(() => {
+    if (!fields) return parameters
+    return parameters
+      .map((p, index) => ({ p, order: fields[p.name]?.order ?? index }))
+      .sort((a, b) => a.order - b.order)
+      .map(({ p }) => p)
+  }, [parameters, fields])
   /** 原文里未声明的字段：表单不动它们，提交时原样带回 */
   const extras = useRef<Record<string, unknown>>({})
   const lastEmitted = useRef<string | null>(null)
@@ -96,10 +119,20 @@ export function RunnerParamForm({
   return (
     <div className="flex flex-col gap-3" data-testid={`${testIdPrefix}-form`}>
       <div className="grid gap-3 sm:grid-cols-2">
-        {parameters.map((p) => {
+        {ordered.map((p) => {
           const id = `${testIdPrefix}-${p.name}`
-          const label = `${p.name}${p.required ? ' *' : ''}`
-          const hint = p.description
+          const copy = fields?.[p.name]
+          // 有中文文案时，参数名以 mono 小字跟在后面（与 runner.yaml / 抽屉 schema 对得上）
+          const labelNode = (
+            <>
+              {copy?.label ?? p.name}
+              {copy?.label ? (
+                <code className="ml-1.5 font-mono text-2xs font-normal text-fg-3">{p.name}</code>
+              ) : null}
+            </>
+          )
+          const hint = copy?.hint ?? firstSentence(p.description)
+          const fieldClass = copy?.full ? 'sm:col-span-2' : undefined
 
           // model_catalog：下拉 + ☐ 自定义（没有可选值时不渲染复选框，直接手输）
           if (p.enum_source === 'model_catalog') {
@@ -107,8 +140,11 @@ export function RunnerParamForm({
             const custom = customModel[p.name] ?? false
             const current = values[p.name] ?? ''
             const inList = modelOptions.includes(current)
+            const modelHint =
+              copy?.hint ??
+              (hasOptions ? `来自 ${modelMountPath || '/models'} 挂载 · 缓存 5 分钟` : '暂时取不到 /models 列表，直接手填')
             return (
-              <Field key={p.name} label={label} hint={hint} htmlFor={id} className="sm:col-span-2">
+              <Field key={p.name} label={labelNode} hint={modelHint} htmlFor={id} className="sm:col-span-2">
                 <div className="flex flex-col gap-2">
                   {hasOptions ? (
                     <div className="flex flex-wrap items-center gap-2">
@@ -141,7 +177,7 @@ export function RunnerParamForm({
                           }}
                           className="size-3.5 rounded-sm border-line"
                         />
-                        自定义{p.name === 'model_path' ? '模型路径' : '值'}
+                        自定义{copy?.label ?? (p.name === 'model_path' ? '模型路径' : '值')}
                       </label>
                     </div>
                   ) : null}
@@ -153,17 +189,10 @@ export function RunnerParamForm({
                       ref={p.name === anchorName ? (anchorRef as never) : undefined}
                       value={current}
                       onChange={(e) => setField(p.name, e.target.value)}
-                      placeholder={p.type === 'string' ? '/models/Qwen3-32B' : p.type}
+                      placeholder={copy?.placeholder ?? '/models/Qwen3-32B'}
                       aria-label={p.name}
                     />
                   ) : null}
-                  {hasOptions ? (
-                    <span className="text-2xs text-fg-3">
-                      列表来自 {modelMountPath || '/models'}（探针/本地目录缓存 5 分钟）；没有合适的就勾「自定义」手填
-                    </span>
-                  ) : (
-                    <span className="text-2xs text-fg-3">暂时取不到 /models 列表，直接手填即可</span>
-                  )}
                 </div>
               </Field>
             )
@@ -171,7 +200,7 @@ export function RunnerParamForm({
 
           if (p.type === 'boolean') {
             return (
-              <Field key={p.name} label={label} hint={hint} htmlFor={id}>
+              <Field key={p.name} label={labelNode} hint={hint} htmlFor={id} className={fieldClass}>
                 <Select
                   id={id}
                   data-testid={`${testIdPrefix}-input-${p.name}`}
@@ -188,7 +217,7 @@ export function RunnerParamForm({
           }
 
           return (
-            <Field key={p.name} label={label} hint={hint} htmlFor={id}>
+            <Field key={p.name} label={labelNode} hint={hint} htmlFor={id} className={fieldClass}>
               <Input
                 id={id}
                 data-testid={`${testIdPrefix}-input-${p.name}`}
@@ -197,7 +226,7 @@ export function RunnerParamForm({
                 ref={p.name === anchorName ? anchorRef : undefined}
                 value={values[p.name] ?? ''}
                 onChange={(e) => setField(p.name, e.target.value)}
-                placeholder={p.type === 'integer' || p.type === 'number' ? String(p.default ?? '') : p.description ? '' : p.name}
+                placeholder={copy?.placeholder ?? (p.type === 'integer' || p.type === 'number' ? String(p.default ?? '') : '')}
               />
             </Field>
           )
@@ -233,4 +262,10 @@ function parseValues(raw: string, parameters: RunnerParameter[]): Record<string,
     if (v !== undefined) values[p.name] = v
   }
   return values
+}
+
+/** description 的第一句（按 ；/。切）：hint 只留一句，整段语义归抽屉里的「参数与详情」。 */
+function firstSentence(text?: string): string {
+  if (!text) return ''
+  return (text.split(/[；。]/)[0] ?? '').trim()
 }

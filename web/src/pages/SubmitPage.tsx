@@ -6,7 +6,7 @@ import { api, writeBlockedReason } from '@/api'
 import { toApiError } from '@/api/client'
 import type { ApiErrorBody, ModelListing, Runner, RunnerSpec, TaskManifest, ValidationIssue } from '@/api/types'
 import { RunnerDrawer } from '@/components/app/RunnerDrawer'
-import { RunnerParamForm } from '@/components/app/RunnerParamForm'
+import { RunnerParamForm, type ParamFieldCopy } from '@/components/app/RunnerParamForm'
 import { Badge, Tag } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
@@ -40,6 +40,29 @@ import { cn } from '@/lib/utils'
  * 回填进本页，可改后提交 → **生成新 Task（新 ID）**，原 Task 不动（历史 attempt 语义仍在 API 侧，§7.8）。
  */
 type PrecheckMode = 'auto' | 'off'
+
+/**
+ * 参数表单的中文文案（D-81「清晰简洁」层）：label 用中文、参数名以 mono 小字跟在后面，
+ * hint 只留一句——整段语义仍在 Runner 抽屉的「参数与详情」里。没映射的 runner 回退参数名。
+ */
+const DEPLOY_FIELD_COPY: Record<string, Record<string, ParamFieldCopy>> = {
+  'exist-deploy': {
+    url: {
+      label: '服务地址',
+      hint: 'OpenAI 兼容 base URL；不带 /v1 自动补',
+      placeholder: 'http://10.0.0.10:8000/v1',
+      full: true,
+      order: 1,
+    },
+    model_name: { label: '模型名', hint: '留空取服务端 /models 首项', placeholder: 'Qwen3-32B', order: 2 },
+    ready_timeout_seconds: { label: '就绪窗口（秒）', hint: '缺省 120', order: 3 },
+    model_path: {
+      label: '模型路径',
+      hint: '来自 /models 挂载 · 缓存 5 分钟；没有合适的就勾「自定义」',
+      order: 4,
+    },
+  },
+}
 
 /** runner 列表的一项草稿：**只有一个输入框**（placeholder 来自 runner.input_format 对应片段，D-67）。 */
 interface RunnerDraft {
@@ -897,27 +920,42 @@ export function SubmitPage() {
               <div className="flex flex-col gap-2">
                 <div>
                   {serviceViaRunner ? (
-                    // D-79：「已有服务」由内置 exist-deploy 承载——不是特殊表单，而是管道里一个真实的 runner
+                    // D-79：「已有服务」由内置 exist-deploy 承载——一行说明 + 动作，不重复"无 clean 阶段"
                     <div
                       data-testid="service-exist-runner"
                       className="flex flex-wrap items-center gap-2 rounded-md border border-line bg-surface-2 px-3 py-2 text-xs text-fg-2"
                     >
                       <Badge tone="muted">已有服务</Badge>
                       <span>
-                        由内置 <code className="font-mono">exist-deploy</code> 接入：探 <code className="font-mono">/models</code>{' '}
-                        校验服务可达与模型存在，导出四件套；<strong className="text-fg">不创建任何集群对象</strong>，因此没有 clean 阶段。
+                        由内置 <code className="font-mono">exist-deploy</code> 接入 · 探{' '}
+                        <code className="font-mono">/models</code> 校验服务与模型 · 无 clean 阶段
                       </span>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="ml-auto -my-1"
-                        data-testid="deploy-runner-detail"
-                        onClick={() => setDetailRunner(existDeployRunner?.name ?? '')}
-                      >
-                        参数与详情
-                      </Button>
+                      <span className="ml-auto flex items-center gap-1">
+                        {deployRunnerObj?.placeholder ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="-my-1"
+                            data-testid="deploy-fill-example"
+                            icon={<Wand2 className="size-3" aria-hidden />}
+                            onClick={fillDeployExample}
+                          >
+                            填入示例
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="-my-1"
+                          data-testid="deploy-runner-detail"
+                          onClick={() => setDetailRunner(existDeployRunner?.name ?? '')}
+                        >
+                          参数与详情
+                        </Button>
+                      </span>
                     </div>
                   ) : (
+                  <>
                   <Field label="部署 Runner" required htmlFor="deploy-runner-select" error={issueFor('task.deploy.runner')}>
                     <Select
                       id="deploy-runner-select"
@@ -935,7 +973,6 @@ export function SubmitPage() {
                       ))}
                     </Select>
                   </Field>
-                  )}
                   {deployRunnerObj ? (
                     <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-fg-3">
                       <span className="font-mono">{deployRunnerObj.input_format}</span><span aria-hidden>·</span>
@@ -943,6 +980,8 @@ export function SubmitPage() {
                       <Button size="sm" variant="ghost" className="ml-auto -my-1" data-testid="deploy-runner-detail" aria-label="查看服务来源的 Runner 详情" onClick={() => setDetailRunner(deployRunnerObj.name)}>参数与详情</Button>
                     </div>
                   ) : null}
+                  </>
+                  )}
                 </div>
 
                 {deployZeroInput ? (
@@ -950,18 +989,19 @@ export function SubmitPage() {
                     data-testid="deploy-zero-input"
                     className="rounded-md border border-line bg-surface-2 px-3 py-2 text-xs leading-[20px] text-fg-2"
                   >
-                    使用平台内置 <code className="font-mono">mock-llm</code> 服务（<code className="font-mono">mockLlm.enabled</code>）——
-                    <strong className="text-fg">无需填写任何参数</strong>。要指向别的 OpenAI 兼容服务，切到「平台部署」后填{' '}
-                    <code className="font-mono">url</code>，或设 Task env <code className="font-mono">AG_ENDPOINT_URL</code>。
+                    内置 <code className="font-mono">mock-llm</code> 已就绪，无需填写 · 指向别的服务？填{' '}
+                    <code className="font-mono">url</code> 或设 Task env <code className="font-mono">AG_ENDPOINT_URL</code>
                   </div>
                 ) : (
                   <>
+                {!serviceViaRunner ? (
                 <div className="mt-2 flex items-center gap-2">
                   <span className="text-xs font-medium text-fg-2">{deployIsYaml ? '部署描述 YAML' : deployParamForm ? '接入参数' : 'deploy 输入（JSONL）'} <span className="text-danger-text">*</span></span>
                   {deployRunnerObj?.placeholder ? (
                     <Button size="sm" variant="ghost" className="ml-auto -my-1" data-testid="deploy-fill-example" icon={<Wand2 className="size-3" aria-hidden />} onClick={fillDeployExample}>填入示例</Button>
                   ) : null}
                 </div>
+                ) : null}
                 {deployIsYaml ? (
                   <>
                     {/* CodeMirror 6：真语法高亮 + 行号 + 横向滚动；语法错误按行列标行 */}
@@ -998,6 +1038,7 @@ export function SubmitPage() {
                         modelOptions={modelOptionValues}
                         modelMountPath={modelMountPath}
                         testIdPrefix="deploy"
+                        fields={deployRunnerObj ? DEPLOY_FIELD_COPY[deployRunnerObj.name] : undefined}
                         invalid={Boolean(issueFor('task.deploy.input'))}
                         anchorRef={registerField('task.deploy.input')}
                       />
