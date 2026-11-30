@@ -1,7 +1,9 @@
-# aisbench-prefix：前缀缓存性能测量（并发阶梯 + 命中率）
+# aisbench-prefix：前缀缓存性能测量（**多组实验对比** / 并发阶梯 + 命中率）
 
 回答一个问题：**给定负载形态（输入/输出长度、前缀重复率、数据条数），这套服务在各并发下的
-TTFT / TPOT / E2E / 吞吐 / 前缀缓存命中率是多少？**
+TTFT / TPOT / E2E / 吞吐 / 前缀缓存命中率是多少？** 而且一次 Task 可以带**多组负载形态**
+（输入文件每行 = 一个实验组），结果聚合进同一份 CSV / HTML 对着看——典型用法：4 行分别给
+input_len=2k/8k/16k/128k、各配 [8,16,32]，一次跑出「输入长度对前缀缓存收益的影响」全表。
 
 - 角色 `test`，`on_failure: continue`：单个并发点抖动不影响其余点的结论
 - 入口 `/runner/run.sh`（exec form，§5.2）
@@ -10,6 +12,26 @@ TTFT / TPOT / E2E / 吞吐 / 前缀缓存命中率是多少？**
 - 契约：`design/ARCHITECTURE.md` §5.3、§5.4.1、§5.8、§6.7、§12.4、附录 A
 - 被测工具：**`aisbench_auto_tools_prefix`**（vendored 在 [`tool/`](tool/)，
   commit 与逐条本地改动见 [`tool/VENDORED.md`](tool/VENDORED.md)）
+
+## 多组实验（0.2.0 起，输入文件每行 = 一个实验组）
+
+JSONL 的每一行是一个**独立实验组**：各组有自己的负载口径与自己的 `concurrency` 阶梯，
+按组顺序执行。组内点目录是 `points/g<组>-c<并发>/`（跨组不碰撞），数据集按组分目录
+（`datasets/g<组>/…`），结果三观察面都带组维度：
+
+| 观察面 | 组维度 |
+|---|---|
+| `result.json` | metrics 的 `labels.group`（组序号）+ `labels.point`（`g<组>c<并发>`，键唯一不撞） |
+| `aisbench_result.csv` | 开头多一列 `group`；每行还携带该组自己的 input_len 等口径（上游列序不变） |
+| `result.html` | 每组一张阶梯表（标题自动取组间**有差异**的口径，如「输入长度=2048」）+ 跨组趋势图（同一指标每组一条折线） |
+
+组间重复的并发值是合法的（不同组 = 不同实验）；组内重复值仍会去重（同组共用点目录会串台）。
+某组/某点失败（数据集生成失败、超时、ais_bench 非零）**不再终止整轮**——记入失败清单继续跑，
+只要有一个点出数就 succeeded（失败点进 notes）；只有参数/配置错误（影响所有组）才立即终止。
+`seed_per_point` 下每点 seed = 输入 seed + 全局点序号（跨组不重号）。
+
+> 0.1.4 及更早的行为是「多行合并成一组」（数组累加、标量后行覆盖、点目录跨组碰撞），
+> 那是设计错误——多组输入会被吞成最后一组的结论。0.2.0 修正为每行一组。
 
 ## 目录结构
 
@@ -32,7 +54,7 @@ aisbench-prefix/
 │   ├── GSM8K.jsonl        #   题库（约 1300 行）
 │   └── VENDORED.md        #   来源 commit、blob 校验表、12 条本地改动
 ├── tests/
-│   ├── smoke.sh           # 离线冒烟（**唯一入口**，9 组断言 36 项）
+│   ├── smoke.sh           # 离线冒烟（**唯一入口**，11 组断言 64 项，含多组输入用例）
 │   ├── Dockerfile.stub    # 冒烟镜像（不进发布矩阵）
 │   ├── stub_aisbench.py   # 假 ais_bench（读模型配置、打印可解析的汇总表、推流量）
 │   ├── mock_endpoint.py   # 假服务端（/v1/models、/metrics 累计计数器、/__sim__/traffic）
@@ -130,7 +152,7 @@ seed = 0         ⇒  不播种，保留「每次都要新数据」的语义（�
 
 | 输入字段 | 工具参数 / env | 说明 |
 |---|---|---|
-| `concurrency`（整数数组） | `--concurrency`（逐点） | **必填**。多值 = 同一 Job 内按顺序逐点压；每点一个产物目录 `points/point-<c>/` |
+| `concurrency`（整数数组） | `--concurrency`（逐点） | **每组必填**。多值 = 组内按顺序逐点压；每点一个产物目录 `points/g<组>-c<并发>/` |
 | `input_len` / `output_len` / `data_num` | `--input_len` / `--output_len` / `--data_num` | 负载形态 |
 | `request_rate` | `--request_rate` | 0 = 不限速（测并发上限必须 0） |
 | `dataset_type` / `prefix_num` / `repeat_rate` / `dp` | 同名 `--…` | 前缀形态；`repeat_rate` 支持 `90%` 或 `0.9` |
@@ -302,14 +324,14 @@ python:3.10-slim-bookworm                    # 多架构官方基础镜像
 
 ```bash
 docker build -f runners/aisbench-prefix/build/Dockerfile \
-  -t ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.1.4 \
+  -t ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.0 \
   runners/aisbench-prefix
 
 # 多架构（= release.yml 的做法：amd64 腿跑 ubuntu-latest、arm64 腿跑 ubuntu-24.04-arm
 # 原生构建 + imagetools create 合清单；本机单机验证用 --platform --load 走 binfmt）
 docker buildx build --platform linux/amd64,linux/arm64 --push \
   -f runners/aisbench-prefix/build/Dockerfile \
-  -t ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.1.4 runners/aisbench-prefix
+  -t ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.0 runners/aisbench-prefix
 
 # 关键断言：镜像里真有 ais_bench，且跑在 uid 10001
 docker run --rm <img> bash -lc 'command -v ais_bench && ais_bench --help >/dev/null && id'
@@ -355,7 +377,7 @@ echo '{"concurrency":[16],"input_len":2048,"output_len":1024,"data_num":64,
 docker run --rm --add-host=host.docker.internal:host-gateway \
   -e AG_TASK_ID=local -v /tmp/prefix-out:/workspace/output \
   -v /tmp/params.jsonl:/workspace/input/params.jsonl:ro \
-  ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.1.4 \
+  ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.0 \
   /runner/run.sh --url http://host.docker.internal:8000/v1 \
     --model_name Qwen3-32B --model_path /models/Qwen3-32B
 ```
@@ -370,9 +392,9 @@ py -3.11 runners/aisbench-prefix/tests/test_summarize.py
 
 # 2) 容器里的全链路冒烟（唯一入口；同一条命令也能在任意装了 pandas/requests 的 Linux 里跑）
 docker build -f runners/aisbench-prefix/tests/Dockerfile.stub \
-  -t ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.1.4-stub runners/aisbench-prefix
+  -t ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.0-stub runners/aisbench-prefix
 docker run --rm --entrypoint bash \
-  ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.1.4-stub /runner/tests/smoke.sh
+  ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.0-stub /runner/tests/smoke.sh
 ```
 
 | 用例 | 构造 | 断言 |
@@ -430,7 +452,7 @@ bash runners/aisbench-prefix/tests/smoke.sh
 py -3.11 runners/aisbench-prefix/tests/validate_result_schema.py
 # 5) 发布镜像按发版 context 构建（双架构见上一节）
 docker build -f runners/aisbench-prefix/build/Dockerfile \
-  -t ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.1.4 runners/aisbench-prefix
+  -t ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.0 runners/aisbench-prefix
 ```
 
 ## 本机验证记录（2026-11-27）

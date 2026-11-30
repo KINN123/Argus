@@ -4,26 +4,26 @@
 
 定位（与另外两个观察面的分工）：
 
-* `result.html`（本模块产出）——**多组数据的横向对比报告**：并发阶梯总表 +
-  趋势图（内联 SVG，零外部依赖，离线/受限网络都能开）+ 命中率 + 负载口径；
-  浏览器直接开，不用 Excel。
-* `aisbench_result.csv` —— 上游列序的数据面（复制/二次处理用）；
+* `result.html`（本模块产出）——**多组实验的横向对比报告**：每组一张阶梯总表 +
+  跨组趋势图（同一指标、每组一条折线，输入长度 2k/8k/16k/128k 一眼看出随长度劣化）
+  + 命中率 + 负载口径；内联 SVG 零外部依赖，离线/受限网络都能开；
+* `aisbench_result.csv` —— 上游列序的数据面（group 列区分实验组，复制/二次处理用）；
 * `result.json` —— 平台契约（附录 A 长表），UI/报告管线吃它。
 
-自包含约束：Runner 产物会被下载到任意机器查看，所以**不引任何 CDN/JS/字体**，
-样式全部内联，图用内联 SVG 画。缺值的单元格渲染成「—」并把工具哨兵（99999/9999）
-当缺失处理（与 result.json 的口径一致，不编数）。
+多组语义（2026-11-30）：JSONL 每行 = 一个实验组（组 = 行序号），每组独立跑完整并发
+阶梯。报告按组出阶梯表，跨组出对比图；组标签自动取各组之间**有差异的口径**
+（如「输入长度=2048/8192/16384」），全部相同则退化为组序号。
+自包含约束：不引任何 CDN/JS/字体；工具哨兵（99999/9999）当缺失渲染成「—」，不编数。
 """
 from __future__ import annotations
 
 import html
 import os
 
-from summarize import SENTINELS, UPSTREAM_CSV_COLUMNS, hit_percent, point_index  # noqa: E402
+from summarize import SENTINELS, UPSTREAM_CSV_COLUMNS, hit_percent  # noqa: E402
 
-# 报告表格列（full 阶段逐点一行；prefix 阶段单独一张表）
 LADDER_COLUMNS = [
-    "point", "phase", "target_cc", "measured_cc", "requests",
+    "conc", "target_cc", "measured_cc", "requests",
     "ttft_avg", "ttft_p90", "tpot_avg", "tpot_p90", "e2el_avg", "e2el_p90",
     "output_throughput", "output_throughput_per_device", "total_token_throughput",
     "input_token_throughput", "prefill_token_throughput", "qps",
@@ -31,7 +31,7 @@ LADDER_COLUMNS = [
 ]
 
 _COLUMN_LABELS = {
-    "point": "并发点", "phase": "阶段", "target_cc": "目标并发", "measured_cc": "实测并发",
+    "conc": "并发", "target_cc": "目标并发", "measured_cc": "实测并发",
     "requests": "请求数", "ttft_avg": "TTFT avg (ms)", "ttft_p90": "TTFT P90 (ms)",
     "tpot_avg": "TPOT avg (ms)", "tpot_p90": "TPOT P90 (ms)",
     "e2el_avg": "E2EL avg (ms)", "e2el_p90": "E2EL P90 (ms)",
@@ -41,21 +41,32 @@ _COLUMN_LABELS = {
     "hit_rate_hbm": "命中率 HBM (%)", "hit_rate_external": "命中率 External (%)",
 }
 
-_CHART_SERIES = [
-    ("TTFT 延迟", "ms", [("ttft_avg", "avg", "#2563eb"), ("ttft_p90", "P90", "#dc2626")]),
-    ("TPOT 延迟", "ms", [("tpot_avg", "avg", "#2563eb"), ("tpot_p90", "P90", "#dc2626")]),
-    ("输出吞吐", "tok/s", [("output_throughput", "总吞吐", "#059669"),
-                           ("output_throughput_per_device", "单卡", "#d97706")]),
+# 跨组对比图：每个指标一张图，每组一条折线（full 阶段）
+_CHART_KEYS = [
+    ("ttft_avg", "TTFT avg (ms)"),
+    ("tpot_avg", "TPOT avg (ms)"),
+    ("output_throughput", "输出吞吐 (tok/s)"),
+    ("hit_rate_hbm", "命中率 HBM (%)"),
 ]
+_GROUP_COLORS = ["#2563eb", "#dc2626", "#059669", "#d97706",
+                 "#7c3aed", "#db2777", "#0891b2", "#65a30d"]
 
-WORKLOAD_LABELS = [
+_WORKLOAD_LABELS = [
     ("target", "被测服务"), ("model_name", "模型名"), ("model_path", "权重路径"),
     ("input_len", "输入长度"), ("output_len", "输出长度"), ("data_num", "数据条数"),
     ("request_rate", "请求速率"), ("dataset_type", "数据集形态"), ("repeat_rate", "前缀重复率"),
     ("prefix_num", "前缀种类"), ("dp", "dp 域"), ("prefix_test", "前缀预热"),
-    ("seed", "随机种子"), ("seed_per_point", "逐点换种子"), ("dataset", "现成数据集"),
-    ("dataset_path", "数据集目录"), ("summarizer", "汇总器"), ("test_type", "测试形态"),
-    ("npu_num", "卡数"), ("work_path", "aisbench 工作根"),
+    ("seed", "随机种子"), ("dataset", "现成数据集"),
+    ("summarizer", "汇总器"), ("test_type", "测试形态"), ("npu_num", "卡数"),
+]
+
+# 组标签候选键：各组之间**有差异**的口径才会出现在组名里。
+# 不放 seed——seed_per_point=true 时 config 事件里的 seed 是按全局序号派生的
+# （组 2 起始 seed = 输入 seed + 前面所有点数），把它当差异会误导（用户输入都是同一个 seed）。
+_GROUP_DIMS = [
+    ("input_len", "输入长度"), ("output_len", "输出长度"), ("data_num", "数据条数"),
+    ("repeat_rate", "重复率"), ("prefix_num", "前缀数"), ("dp", "dp"),
+    ("dataset_type", "形态"), ("dataset", "数据集"),
 ]
 
 
@@ -65,35 +76,59 @@ def _fmt(value):
         return "—"
     if isinstance(value, str):
         return html.escape(value) if value not in SENTINELS else "—"
+    if value in SENTINELS:
+        return "—"
     text = f"{value:,.2f}" if isinstance(value, float) else str(value)
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
 def _cell(value):
-    if value is None:
+    if value is None or (isinstance(value, str) and value in SENTINELS):
         return '<td class="missing">—</td>'
-    if isinstance(value, str) and value in SENTINELS:
+    if value in SENTINELS:
         return '<td class="missing">—</td>'
     return f"<td>{_fmt(value)}</td>"
 
 
-def _rows_by_phase(events, hits):
-    """→ {phase: [row, ...]}；row 是 LADDER_COLUMNS 的取值 dict（含命中率）。"""
-    by_phase: dict = {"prefix": [], "full": []}
-    for point, ev_rows in events:
+def _group_label(group, config, configs):
+    """组名：取各组之间**有差异**的口径（最多 3 个），全同则退化为组序号。
+
+    用户跑 2k/8k/16k/128k 四组时，组名直接就是「输入长度=2048/8192/…」——
+    对比图和表格的标题一眼可读，不用回查 JSONL。"""
+    if len(configs) <= 1:
+        return f"组 {group}"
+    dims = []
+    for key, label in _GROUP_DIMS:
+        values = {str(configs[g].get(key)) for g in configs if g in configs}
+        if len(values) > 1:
+            dims.append(f"{label}={_fmt(config.get(key))}")
+    if not dims:
+        return f"组 {group}"
+    return "组 %s（%s）" % (group, "、".join(dims[:3]))
+
+
+def _rows_by_group(events, hits):
+    """→ [(group, group_label, {phase: [rows]}), ...] 按 group 升序。
+
+    row 是 LADDER_COLUMNS 的取值 dict（含命中率与 conc）。"""
+    groups: dict = {}
+    configs: dict = {}
+    for group, conc, ev_rows in events:
+        if group not in configs:
+            configs[group] = next((r for r in ev_rows if r.get("kind") == "config"), {})
         for ev in ev_rows:
             if ev.get("kind") != "metrics":
                 continue
             phase = ev.get("phase") or "full"
             values = ev.get("values") or {}
-            hit = hits.get((point, phase))
+            hit = hits.get((group, conc, phase))
             hbm = ext = None
             if hit is not None:
                 hbm, _ = hit_percent(hit, "hbm")
                 ext, _ = hit_percent(hit, "external")
             target = values.get("max_cc")
             row = {
-                "point": point_index(point), "phase": phase,
+                "group": group, "conc": conc,
                 "target_cc": None if target in SENTINELS else target,
                 "measured_cc": values.get("cc"),
                 "requests": values.get("total_req"),
@@ -110,35 +145,42 @@ def _rows_by_phase(events, hits):
                 "hit_rate_external": None if ext is None else round(ext, 2),
             }
             row = {k: (None if v in SENTINELS else v) for k, v in row.items()}
-            by_phase.setdefault(phase, []).append(row)
-    for rows in by_phase.values():
-        rows.sort(key=lambda r: (str(r["point"]), r["phase"]))
-    return by_phase
+            groups.setdefault(group, {}).setdefault(phase, []).append(row)
+    result = []
+    for group in sorted(groups):
+        for phase in groups[group]:
+            rows = groups[group][phase]
+            rows.sort(key=lambda r: (r["conc"] if isinstance(r["conc"], (int, float)) else 0))
+        result.append((group, _group_label(group, configs.get(group, {}), configs),
+                       groups[group]))
+    return result
 
 
-def _svg_chart(title, unit, series, rows):
-    """单指标折线图（内联 SVG）。series: [(key, label, color)]；x = full 行序。"""
-    full = [r for r in rows if r["phase"] == "full"]
-    if len(full) < 2:
+def _svg_chart(title, unit, key, groups_rows):
+    """单指标折线图：**每组一条折线**（多组对比的核心视图）。
+
+    x = 组内点序（1..P），刻度取第一组的并发序列（各组阶梯不同时按序号对齐，
+    悬停里带各点自己的并发值）；y 自适应。单组时退化为原单线图。"""
+    full_by_group = [(label, phases.get("full", [])) for _g, label, phases in groups_rows]
+    flat = [(label, r) for label, rows in full_by_group for r in rows
+            if isinstance(r.get(key), (int, float))]
+    if len(flat) < 2:
         return ""
     width, height, margin = 720, 240, 56
     plot_w, plot_h = width - margin * 2, height - margin * 2
-    points_all = [(r[key], r) for r in full for key, _label, _color in series
-                  if isinstance(r.get(key), (int, float))]
-    if not points_all:
-        return ""
-    ymax = max(v for v, _r in points_all)
-    ymin = min(v for v, _r in points_all)
+    values = [r[key] for _label, r in flat]
+    ymax, ymin = max(values), min(values)
     span = (ymax - ymin) or (ymax or 1.0)
     ymax_p = ymax + span * 0.08
     ymin_p = max(0.0, ymin - span * 0.08) if ymin >= 0 else ymin - span * 0.08
     yspan = (ymax_p - ymin_p) or 1.0
 
     def xy(idx, value):
-        x = margin + (plot_w * idx / (len(full) - 1))
+        x = margin + (plot_w * idx / (max_points - 1))
         y = margin + plot_h * (1 - (value - ymin_p) / yspan)
         return f"{x:.1f},{y:.1f}"
 
+    max_points = max(len(rows) for _label, rows in full_by_group if rows) or 1
     parts = [f'<div class="chart"><h3>{html.escape(title)}'
              f'<span class="unit">（{html.escape(unit)}，full 阶段）</span></h3>']
     parts.append(f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{html.escape(title)}">')
@@ -147,22 +189,32 @@ def _svg_chart(title, unit, series, rows):
         val = ymax_p - yspan * i / 4
         parts.append(f'<line x1="{margin}" y1="{gy:.1f}" x2="{width - margin}" y2="{gy:.1f}" class="grid"/>')
         parts.append(f'<text x="{margin - 8}" y="{gy + 4:.1f}" class="tick" text-anchor="end">{_fmt(round(val, 2))}</text>')
-    for idx, r in enumerate(full):
-        cx = margin + plot_w * idx / (len(full) - 1)
+    # x 刻度：取第一组（或点最多的组）的并发序列
+    tick_rows = max(full_by_group, key=lambda p: len(p[1]))[1] if full_by_group else []
+    for idx, r in enumerate(tick_rows):
+        cx = margin + (plot_w * idx / (max_points - 1))
         parts.append(f'<text x="{cx:.1f}" y="{height - margin + 18}" class="tick" text-anchor="middle">'
                      f'c={html.escape(str(r["target_cc"]))}</text>')
-    for key, label, color in series:
-        pts = [xy(i, r[key]) for i, r in enumerate(full) if isinstance(r.get(key), (int, float))]
+    for gi, (label, rows) in enumerate(full_by_group):
+        color = _GROUP_COLORS[gi % len(_GROUP_COLORS)]
+        pts = [xy(i, r[key]) for i, r in enumerate(rows) if isinstance(r.get(key), (int, float))]
         if not pts:
             continue
         parts.append(f'<polyline points="{" ".join(pts)}" class="line" style="stroke:{color}"/>')
-        for i, r in enumerate(full):
+        for i, r in enumerate(rows):
             if isinstance(r.get(key), (int, float)):
                 px, py = xy(i, r[key]).split(",")
                 parts.append(f'<circle cx="{px}" cy="{py}" r="3.5" style="fill:{color}">'
-                             f'<title>{html.escape(label)} c={html.escape(str(r["target_cc"]))}: {_fmt(r[key])} {html.escape(unit)}</title></circle>')
-    legend = " · ".join(f'<tspan style="fill:{color}">■</tspan> {label}' for key, label, color in series)
-    parts.append(f'<text x="{margin}" y="18" class="legend">{legend}</text>')
+                             f'<title>{html.escape(label)}：{_fmt(r[key])} {html.escape(unit)}'
+                             f'（c={html.escape(str(r["target_cc"]))}）</title></circle>')
+    if len(full_by_group) > 1:
+        legend = " · ".join(
+            f'<tspan style="fill:{_GROUP_COLORS[gi % len(_GROUP_COLORS)]}">■</tspan> {html.escape(label)}'
+            for gi, (label, _rows) in enumerate(full_by_group))
+    else:
+        legend = ""
+    if legend:
+        parts.append(f'<text x="{margin}" y="18" class="legend">{legend}</text>')
     parts.append("</svg></div>")
     return "".join(parts)
 
@@ -182,18 +234,17 @@ def _table(rows, note):
 
 def write_result_html(out, events, hits, config, meta):
     """→ 写出的 result.html 路径；一条 metrics 事件都没有时返回 None（不产空报告）。"""
-    has_metrics = any(ev.get("kind") == "metrics" for _p, rows in events for ev in rows)
+    has_metrics = any(ev.get("kind") == "metrics" for _g, _c, rows in events for ev in rows)
     if not has_metrics:
         return None
-    by_phase = _rows_by_phase(events, hits)
-    full_rows = by_phase.get("full", [])
-    prefix_rows = by_phase.get("prefix", [])
+    groups_rows = _rows_by_group(events, hits)
 
     status = html.escape(str(meta.get("status") or "unknown"))
     status_cls = "ok" if status == "succeeded" else "bad"
+    config = meta.get("config") or {}
     workload_rows = "".join(
-        f"<tr><th>{html.escape(label)}</th><td>{_fmt(meta.get('config', {}).get(key))}</td></tr>"
-        for key, label in WORKLOAD_LABELS)
+        f"<tr><th>{html.escape(label)}</th><td>{_fmt(config.get(key))}</td></tr>"
+        for key, label in _WORKLOAD_LABELS)
 
     parts = ["""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -235,33 +286,48 @@ footer{margin-top:30px;color:var(--muted);font-size:12px;border-top:1px solid va
                  f'runner v{html.escape(str(meta.get("runner_version") or "?"))} · '
                  f'tool {html.escape(str(meta.get("tool_version") or "?"))} · '
                  f'ais_bench {html.escape(str(meta.get("aisbench_version") or "?"))} · '
-                 f'耗时 {_fmt(meta.get("duration_ms"))} ms</span></p>')
+                 f'耗时 {_fmt(meta.get("duration_ms"))} ms · '
+                 f'{len(groups_rows)} 组实验</span></p>')
 
-    parts.append('<h2>负载口径</h2><div class="tablewrap"><table class="workload">'
+    parts.append('<h2>负载口径（各组共有部分）</h2><div class="tablewrap"><table class="workload">'
                  f"<tbody>{workload_rows}</tbody></table></div>")
+    if len(groups_rows) > 1:
+        parts.append('<p class="table-note">组间差异见各阶梯表标题（自动取有差异的口径）；'
+                     '每组的完整口径在 <code>result.json</code> 与 '
+                     '<a href="aisbench_result.csv">aisbench_result.csv</a> 的行里。</p>')
 
-    parts.append('<h2>并发阶梯（全量数据集 · full）</h2>')
-    if full_rows:
+    parts.append('<h2>各实验组阶梯（全量数据集 · full）</h2>')
+    any_full = False
+    for _group, label, phases in groups_rows:
+        full_rows = phases.get("full", [])
+        if not full_rows:
+            continue
+        any_full = True
+        parts.append(f"<h3>{html.escape(label)}</h3>")
         parts.append(_table(full_rows, "一行 = 一个并发点的全量数据集测量；— = 工具没解析到（哨兵值），不是 0。"))
-    else:
+    if not any_full:
         parts.append('<p class="table-note">没有 full 阶段数据（压测未执行或失败）。</p>')
 
-    if prefix_rows:
+    prefix_any = [(label, phases.get("prefix", [])) for _g, label, phases in groups_rows
+                  if phases.get("prefix")]
+    if prefix_any:
         parts.append('<h2>前缀预热（prefix 阶段，仅作证据）</h2>')
-        parts.append(_table(prefix_rows, "预热阶段的统计：并发 = dp（dp=1 时 = prefix_num）；TPOT 对纯 prefill 无意义，缺失属预期。"))
+        for label, rows in prefix_any:
+            parts.append(f"<h3>{html.escape(label)}</h3>")
+            parts.append(_table(rows, "预热阶段的统计：并发 = dp（dp=1 时 = prefix_num）；TPOT 对纯 prefill 无意义，缺失属预期。"))
 
-    parts.append("<h2>趋势图</h2>")
+    parts.append("<h2>跨组趋势对比</h2>")
     chart_any = False
-    for title, unit, series in _CHART_SERIES:
-        chart = _svg_chart(title, unit, series, full_rows)
+    for key, title in _CHART_KEYS:
+        chart = _svg_chart(title, title.split("(")[-1].rstrip(")"), key, groups_rows)
         if chart:
             chart_any = True
             parts.append(chart)
     if not chart_any:
-        parts.append('<p class="table-note">不足 2 个 full 数据点，画不出趋势图（阶梯至少给两个并发值）。</p>')
-    if full_rows:
+        parts.append('<p class="table-note">full 数据点不足 2 个，画不出趋势图（每组阶梯至少给两个并发值）。</p>')
+    if any_full:
         parts.append('<p class="table-note">同一份明细的数据面：<a href="aisbench_result.csv">aisbench_result.csv</a>'
-                     '（上游列序）；平台消费面：<code>result.json</code>。</p>')
+                     '（上游列序，group 列区分实验组）；平台消费面：<code>result.json</code>。</p>')
 
     notes = meta.get("notes") or []
     missing = meta.get("missing") or []
@@ -273,7 +339,7 @@ footer{margin-top:30px;color:var(--muted);font-size:12px;border-top:1px solid va
             parts.append(f'<li class="muted">未写入的指标：{html.escape(str(item))}</li>')
         parts.append("</ul>")
 
-    parts.append('<footer>数据来源：工具 sidecar 事件（prefix_out/points/point-*/events.jsonl），'
+    parts.append('<footer>数据来源：工具 sidecar 事件（prefix_out/points/g<组>-c<并发>/events.jsonl），'
                  '由 summarize.py 汇出；本报告为自包含 HTML（无外部依赖），可直接归档或分享。</footer>')
     parts.append("</main></body></html>")
 

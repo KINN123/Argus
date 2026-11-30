@@ -71,8 +71,9 @@ HIT_EVENT_HBM_ONLY = {
 }
 
 
-def write_events(root, point, events):
-    directory = os.path.join(root, "prefix_out", "points", "point-%s" % point)
+def write_events(root, point, events, group=1):
+    """写一组点目录（g<组>-c<并发>，与 run.sh 的多组目录约定一致）。"""
+    directory = os.path.join(root, "prefix_out", "points", "g%d-c%s" % (group, point))
     os.makedirs(directory, exist_ok=True)
     with open(os.path.join(directory, "events.jsonl"), "w", encoding="utf-8") as handle:
         for event in events:
@@ -328,7 +329,7 @@ class SummarizeTests(unittest.TestCase):
         self.assertNotIn("url(", doc.replace("url（", ""))   # css @import/url() 也不允许
         self.assertNotIn("<script", doc)
         # 阶梯表 3 行（full）+ 图 2 张（TTFT/TPOT/吞吐 3 张里，TPOT full 行有值 → 也该有）
-        self.assertEqual(len(re.findall(r'<h2>并发阶梯', doc)), 1)
+        self.assertEqual(len(re.findall(r'<h2>各实验组阶梯', doc)), 1)
         self.assertGreaterEqual(len(re.findall(r'<svg ', doc)), 3)
         # full 行的目标并发都在
         for conc in ("2", "4", "8"):
@@ -355,8 +356,8 @@ class SummarizeTests(unittest.TestCase):
         directory = write_events(self.root, "8", [dict(CONFIG_EVENT)])
         data = run_summarize(self.root)
         paths = {item["path"] for item in data["artifacts"]}
-        self.assertIn("prefix_out/points/point-8/events.jsonl", paths)
-        self.assertIn("prefix_out/points/point-8/aisbench.log", paths)
+        self.assertIn("prefix_out/points/g1-c8/events.jsonl", paths)
+        self.assertIn("prefix_out/points/g1-c8/aisbench.log", paths)
         for item in data["artifacts"]:
             self.assertFalse(os.path.isabs(item["path"]))
             self.assertEqual(len(item["sha256"]), 64)

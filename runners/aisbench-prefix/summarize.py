@@ -8,7 +8,7 @@
 
 输入（由 run.sh 准备好）：
 
-* `$AG_OUTPUT_DIR/prefix_out/points/point-<c>/events.jsonl` —— vendored 工具
+* `$AG_OUTPUT_DIR/prefix_out/points/g<组>-c<并发>/events.jsonl` —— vendored 工具
   `prefix_env.emit()` 写出的结构化事件（`config` / `metrics` / `hit` / `aisbench`）；
 * 环境变量 `AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` / `AG_RUNNER_IMAGE` /
   `AG_STARTED` / `AG_START_EPOCH` / `AG_STATUS` / `AG_CODE` / `AG_REASON` / `AG_RC` /
@@ -27,10 +27,11 @@ import glob
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 
-import report
+
 
 MAX_ARTIFACT_BYTES = 50 * 1024 * 1024      # 单产物上限：超了保留末尾（日志尾部才是现场）
 MAX_ARTIFACT_COUNT = 300                   # 产物条数上限：长上下文一轮能出上千个小文件
@@ -75,9 +76,18 @@ def as_number(value):
 
 
 def read_events(points_root):
-    """→ [(point_dir, [event, ...])]，按 point 序号升序。"""
+    """→ [(group, conc, [event, ...])]，按 (组, 并发) 升序。
+
+    点目录名 `g<组>-c<并发>`（2026-11-30 多组重构）：组 = JSONL 行序号，
+    并发 = 该组阶梯里的一个并发点；两者都从目录名解析，events.jsonl 自身不必携带。"""
     found = []
-    for path in glob.glob(os.path.join(points_root, "point-*", "events.jsonl")):
+    for path in glob.glob(os.path.join(points_root, "g*-c*", "events.jsonl")):
+        dirname = os.path.basename(os.path.dirname(path))
+        match = re.match(r"^g(\d+)-c(\d+)$", dirname)
+        if not match:
+            print(f"[summarize] 警告：无法解析点目录名 {dirname}（期望 g<组>-c<并发>）", file=sys.stderr)
+            continue
+        group, conc = int(match.group(1)), int(match.group(2))
         rows = []
         try:
             with open(path, "r", encoding="utf-8") as handle:
@@ -91,23 +101,27 @@ def read_events(points_root):
                         rows.append({"kind": "broken", "raw": line[:200]})
         except OSError as exc:
             print(f"[summarize] 警告：读不到 {path}: {exc}", file=sys.stderr)
-        point = os.path.basename(os.path.dirname(path))
-        order = int(point.split("-")[-1]) if point.split("-")[-1].isdigit() else 10 ** 9
-        found.append((order, point, rows))
-    found.sort(key=lambda item: item[0])
-    return [(point, rows) for _order, point, rows in found]
+        found.append((group, conc, rows))
+    found.sort(key=lambda item: (item[0], item[1]))
+    return found
 
 
 def hit_events(events):
-    """→ {(point, phase): event}：同一 (点, 阶段) 后写的覆盖先写的。
+    """→ {(group, conc, phase): event}：同一 (组, 点, 阶段) 后写的覆盖先写的。
 
     metrics 的 result.json 只用 phase=full 的命中率；CSV 观察表 prefix/full 都要。"""
     picked = {}
-    for point, rows in events:
+    for group, conc, rows in events:
         for event in rows:
             if event.get("kind") == "hit":
-                picked[(point, event.get("phase") or "full")] = event
+                picked[(group, conc, event.get("phase") or "full")] = event
     return picked
+
+
+def point_label(group, conc):
+    """→ 'g1c8'：result.json 里 name+statistic+labels 唯一性所依赖的点位标识
+    （多组输入下 c=8 会出现在多个组里，只靠并发数撞键——kind/用户实测都踩过）。"""
+    return f"g{group}c{conc}"
 
 
 def hit_percent(event, scope):
@@ -154,13 +168,17 @@ def add_metric(metrics, seen, entry, dropped):
 
 
 def build_metrics(events):
-    """sidecar → metrics[]，返回 (metrics, missing_notes, point_summaries)。"""
+    """sidecar → metrics[]，返回 (metrics, missing_notes, point_summaries)。
+
+    events 结构（多组）：[(group, conc, rows)]；labels.point = g<组>c<并发>、
+    labels.group = 组序号——多组输入下不同组的同名并发点必须靠这两个维度区分，
+    否则平台判 RESULT_INVALID（附录 A 的 name+statistic+labels 唯一性）。"""
     metrics = []
     missing = []
     points = []
     seen = set()
     missing_duplicates = []
-    for point, rows in events:
+    for group, conc, rows in events:
         config = next((r for r in rows if r.get("kind") == "config"), {})
         for row in rows:
             if row.get("kind") != "metrics":
@@ -168,9 +186,11 @@ def build_metrics(events):
             phase = row.get("phase") or "full"
             values = row.get("values") or {}
             concurrency = row.get("concurrency")
-            # labels.point 是**必需的维度**：两点阶梯的预热阶段并发相同（都= prefix_num 或 dp），
-            # 少了它平台就判「metrics[i] 与前面重复」→ 整个 Task RESULT_INVALID（kind 实测）。
-            labels = {"concurrency": concurrency, "phase": phase, "point": point_index(point)}
+            # labels.point / labels.group 是**必需的维度**：多组输入下不同组的
+            # 同名并发点（甚至同组预热阶段的并发）都会撞键——少了它们平台就判
+            # 「metrics[i] 与前面重复」→ 整个 Task RESULT_INVALID（kind 实测）。
+            labels = {"concurrency": concurrency, "phase": phase,
+                      "point": point_label(group, conc), "group": group}
             if labels.get("concurrency") is None:
                 labels["concurrency"] = "unknown"
             added = 0
@@ -189,28 +209,30 @@ def build_metrics(events):
                     entry["sample_size"] = int(sample)
                 if add_metric(metrics, seen, entry, missing_duplicates):
                     added += 1
-            points.append({"point": point, "phase": phase, "concurrency": concurrency,
+            points.append({"group": group, "point": f"g{group}c{conc}",
+                           "phase": phase, "concurrency": concurrency,
                            "metrics": added,
                            "exp_folder": row.get("exp_folder") or ""})
             if added == 0:
                 missing.append(
-                    f"{point}/{phase}：aisbench.log 里没解析到任何性能统计量"
+                    f"g{group}c{conc}/{phase}：aisbench.log 里没解析到任何性能统计量"
                     f"（ais_bench 可能没跑完，见该点的 aisbench.log）")
             elif absent:
                 # 哨兵值（99999/9999）= 工具没从汇总表里抠到这个数。宁可写明「缺哪项」，
                 # 也不把哨兵当测量值写进 metrics。
-                missing.append("%s/%s 未解析到：%s" % (point, phase, ", ".join(absent)))
+                missing.append("g%dc%d/%s 未解析到：%s" % (group, conc, phase, ", ".join(absent)))
     # 命中率：**每个并发点都要有自己的命中率**（只取最后一点会把阶梯里其余点的证据丢掉）
-    picks = {key: ev for key, ev in hit_events(events).items() if key[1] == "full"}
+    picks = {key: ev for key, ev in hit_events(events).items() if key[2] == "full"}
     if not picks:
         missing.append("hit_rate（工具没算出命中率快照：--prefix_test 关闭，"
                        "或目标服务 /metrics 没有 vllm:prefix_cache_* 计数器）")
-    for (point, _phase), event in sorted(picks.items()):
+    for (group, conc, _phase), event in sorted(picks.items()):
+        plabel = point_label(group, conc)
         reason = event.get("reason") or ""
-        labels_base = {"concurrency": event.get("concurrency", point),
-                       "phase": "full", "point": point_index(point)}
+        labels_base = {"concurrency": event.get("concurrency", conc),
+                       "phase": "full", "point": plabel, "group": group}
         if next((r for r in event.get("rows") or [] if r.get("scope") == "ALL_PODS"), None) is None:
-            missing.append("hit_rate@%s（无可用快照：%s）" % (point, reason or "没有 ALL_PODS 行"))
+            missing.append("hit_rate@%s（无可用快照：%s）" % (plabel, reason or "没有 ALL_PODS 行"))
             continue
         for scope in ("hbm", "external"):
             percent, queries = hit_percent(event, scope)
@@ -218,9 +240,9 @@ def build_metrics(events):
                 if scope == "external":
                     # vLLM 默认不暴露 external_prefix_cache_*：没有计数器 ≠ 命中率 0%
                     missing.append("hit_rate[external]@%s（目标服务没有 external_prefix_cache_* "
-                                   "计数器，未上报而不是记 0）" % point)
+                                   "计数器，未上报而不是记 0）" % plabel)
                 else:
-                    missing.append("hit_rate[hbm]@%s（queries=0，命中率无定义）" % point)
+                    missing.append("hit_rate[hbm]@%s（queries=0，命中率无定义）" % plabel)
                 continue
             add_metric(metrics, seen, {
                 "name": "hit_rate",
@@ -261,12 +283,12 @@ def collect_artifacts(out):
     patterns = [
         "aisbench_result.csv",
         "result.html",
-        "prefix_out/points/point-*/events.jsonl",
-        "prefix_out/points/point-*/aisbench.log",
-        "prefix_out/points/point-*/aisbench_all.log",
-        "prefix_out/points/point-*/aisbench_result.csv",
-        "prefix_out/points/point-*/temp_api.py",
-        "prefix_out/points/point-*/work/**",
+        "prefix_out/points/g*-c*/events.jsonl",
+        "prefix_out/points/g*-c*/aisbench.log",
+        "prefix_out/points/g*-c*/aisbench_all.log",
+        "prefix_out/points/g*-c*/aisbench_result.csv",
+        "prefix_out/points/g*-c*/temp_api.py",
+        "prefix_out/points/g*-c*/work/**",
         "prefix_out/run.log",
     ]
     candidates, seen = [], set()
@@ -318,32 +340,33 @@ UPSTREAM_CSV_COLUMNS = [
 
 
 def write_result_csv(out, events, hits, config):
-    """把阶梯里所有 (点 × 阶段) 汇成**一份**上游格式的 CSV（输出根目录）。
+    """把**所有组**的 (组 × 点 × 阶段) 汇成**一份**上游格式的 CSV（输出根目录）。
 
     为什么要有它：result.json 是给平台消费的（附录 A 长表、UI/报告吃它），
-    但人观察阶梯全貌最顺手的还是上游那份宽表 CSV。上游自己只往 CWD 追加
+    但人观察多组对比最顺手的还是上游那份宽表 CSV。上游自己只往 CWD 追加
     （每点一份、混在 points 目录里），这里聚合到输出根目录：
-    列序与上游 aisbench_result.csv 完全一致，行 = 一个并发点的一个阶段
-    （prefix=预热 / full=全量）。哨兵值（99999/9999 = 工具没解析到）写**空格**
-    而不是照抄——照抄会让人把哨兵当测量值。
+    列序与上游 aisbench_result.csv 完全一致，行 = 组 g 的一个并发点的一个阶段
+    （prefix=预热 / full=全量）。多组输入靠开头的 group 列区分——组的 input_len
+    等口径本身就在上游列里（每行携带自己那组的值），横向对比直接排序即可。
+    哨兵值（99999/9999 = 工具没解析到）写**空**而不是照抄——照抄会让人把哨兵当测量值。
     """
     rows = []
     # 上游 save_csv 的规则：model_name = MODEL_PATH 的最后一段（model_name 字段不在
     # get_data 的 dict 里，是 save_csv 自己拼的），这里照抄
     model_name = str(config.get("model_path") or "").rstrip("/\\").split("/")[-1] \
         or str(config.get("model_name") or "")
-    for point, ev_rows in events:
+    for group, conc, ev_rows in events:
         for ev in ev_rows:
             if ev.get("kind") != "metrics":
                 continue
             phase = ev.get("phase") or "full"
             values = ev.get("values") or {}
-            row = {"point": point_index(point), "phase": phase}
+            row = {"group": group, "point": conc, "phase": phase}
             for col in UPSTREAM_CSV_COLUMNS:
                 raw = values.get(col)
                 row[col] = "" if raw in SENTINELS else raw
             row["model_name"] = model_name or row.get("model_name", "")
-            hit = hits.get((point, phase))
+            hit = hits.get((group, conc, phase))
             if hit is None:
                 row["hit_rate_hbm"] = row["hit_rate_external"] = ""
             else:
@@ -357,7 +380,7 @@ def write_result_csv(out, events, hits, config):
     path = os.path.join(out, "aisbench_result.csv")
     with open(path, "w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(
-            handle, fieldnames=["point", "phase"] + UPSTREAM_CSV_COLUMNS +
+            handle, fieldnames=["group", "point", "phase"] + UPSTREAM_CSV_COLUMNS +
             ["hit_rate_hbm", "hit_rate_external"])
         writer.writeheader()
         writer.writerows(rows)
@@ -395,7 +418,7 @@ def main(argv=None):
     retryable = env("AG_RETRYABLE", "false").strip() == "true"
     tool_rc = env("AG_RC").strip()
 
-    configs = [r for _p, rows in events for r in rows if r.get("kind") == "config"]
+    configs = [r for _g, _c, rows in events for r in rows if r.get("kind") == "config"]
     config = configs[0] if configs else {}
 
     metrics, missing, point_rows = build_metrics(events)
@@ -406,17 +429,18 @@ def main(argv=None):
         reason = reason or "工具退出码 0 但没汇出任何指标（sidecar 里没有 metrics 事件）"
 
     # 三个观察面：result.json（平台长表）/ aisbench_result.csv（上游数据面）/ result.html（对比报告）
+    # report.py 反向 import summarize（复用哨兵/命中率差分），这里必须**延迟导入**避免循环。
+    import report
     duration_ms = max(0, int((time.time() - (env_float("AG_START_EPOCH") or time.time())) * 1000))
     csv_path = write_result_csv(out, events, hit_events(events), config)
     html_path = report.write_result_html(
         out, events, hit_events(events), config,
         {"status": status, "task_id": env("AG_TASK_ID", "local"),
-         "runner_version": env("AG_RUNNER_VERSION", "0.1.4"), "tool_version": env("AG_TOOL_VERSION", "0.1.4"),
+         "runner_version": env("AG_RUNNER_VERSION", "0.2.0"), "tool_version": env("AG_TOOL_VERSION", "0.2.0"),
          "aisbench_version": env("AG_AISBENCH_VERSION", "unknown"),
          "duration_ms": duration_ms, "config": config})
 
     artifacts, truncated, skipped = collect_artifacts(out)
-
     notes = [item for item in (reason, extra_note) if item]
     if configs:
         notes.append("口径：target=%s model=%s input_len=%s output_len=%s data_num=%s "
@@ -486,7 +510,7 @@ def main(argv=None):
             "detail": {
                 "tool_exit_code": int(tool_rc) if tool_rc.lstrip("-").isdigit() else tool_rc,
                 "points": point_rows,
-                "sidecar": "prefix_out/points/point-*/events.jsonl",
+                "sidecar": "prefix_out/points/g*-c*/events.jsonl",
             },
             "retryable": retryable,
         }

@@ -1,14 +1,19 @@
 name: aisbench-prefix
-version: 0.1.4
+version: 0.2.0
 display_name: AISBench 前缀缓存性能测量
 description: |
   用 AISBench（ais_bench）压被测推理服务，量**前缀缓存场景**下的延迟与吞吐，并按目标服务
   /metrics 的 vllm:prefix_cache_* 计数器差分给出命中率。封装外部仓库
   aisbench_auto_tools_prefix（vendored 在 tool/，来源 commit 与逐条本地改动见 tool/VENDORED.md）。
 
-  一次调用 = 一个负载形态（输入/输出长度、前缀重复率、数据条数、seed）× 一组并发点。
-  `concurrency` 给多个值时在同一 Job 内**按顺序**逐点压（点与点之间不重新部署服务），
-  默认每点换 seed（seed+i）并各自预热前缀，因此各点的前缀互不相同、命中率可比。
+  输入文件（JSONL）的语义是**每行 = 一个独立实验组**（0.2.0 起）：每组有自己的负载口径
+  （输入/输出长度、前缀重复率、数据条数、seed）与自己的 `concurrency` 阶梯，在同一 Job 内
+  按组顺序执行——比如 4 行分别给 input_len=2k/8k/16k/128k、各配 [8,16,32]，一次 Task 就得到
+  「输入长度对前缀缓存收益的影响」全表。组内逐点压（点与点之间不重新部署服务），默认每点换
+  seed（seed+全局序号）并各自预热前缀，因此各点的前缀互不相同、命中率可比。
+  结果**按组聚合进同一份产物**：aisbench_result.csv 带 group 列（一行 = 组 × 并发 × 阶段）、
+  result.html 出跨组趋势对比（每组一条折线，组名自动取组间有差异的口径如「输入长度=2048」）、
+  result.json 的 metrics 用 labels.group + labels.point 区分组。
   本 Runner 只回答「这个负载形态下，各并发的 TTFT/TPOT/E2E/吞吐/命中率是多少」，
   不判定达标与否——是否合格由下游消费指标。
 
@@ -57,7 +62,7 @@ input_format: jsonl
 # 直接 FROM 它过不了 release.yml 的双架构清单校验，所以这里按上游 docker/ubuntu/Dockerfile 的思路
 # 自己打：python:3.10-slim（多架构）+ `pip install ais-bench-benchmark==3.1.20260630`。
 # 本 Runner 只用 ais_bench 的 API 压测路径（HTTP 打被测服务），不需要镜像里的 NPU/CANN 栈。
-image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.3.0
+image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.0
 
 resources:
   cpu: "2"
@@ -82,17 +87,25 @@ exports: []
 #   AG_SERVED_URL / AG_SERVED_MODEL_NAME（外接模式来自 Manifest service 块，部署模式来自 deploy 导出）
 consumes: [AG_SERVED_URL, AG_SERVED_MODEL_NAME]
 
-# placeholder 必须与 input_format 同格式（D-67）：jsonl = 单行完整 JSON 对象。
-placeholder: '{"concurrency":[8,16,32],"input_len":2048,"output_len":1024,"data_num":128,"request_rate":0,"dataset_type":"prefix_cache","repeat_rate":"90%","prefix_num":1,"dp":1,"prefix_test":true,"seed":1,"seed_per_point":true,"work_path":"/tmp/prefix-ws"}'
+# placeholder 必须与 input_format 同格式（D-67）：jsonl = 每行一个完整 JSON 对象。
+# **每行 = 一个实验组**（0.2.0 起）：各组独立跑完整并发阶梯，结果按组聚合。
+# 块标量（|）保留换行——单引号多行标量会被 YAML 折叠成一行，4 组就粘连成非法 JSONL。
+placeholder: |
+  {"concurrency":[8,16,32],"input_len":2048,"output_len":512,"data_num":128,"request_rate":0,"dataset_type":"prefix_cache","repeat_rate":"90%","prefix_num":1,"dp":1,"prefix_test":true,"seed":1,"seed_per_point":true,"work_path":"/tmp/prefix-ws"}
+  {"concurrency":[8,16,32],"input_len":8192,"output_len":512,"data_num":128,"request_rate":0,"dataset_type":"prefix_cache","repeat_rate":"90%","prefix_num":1,"dp":1,"prefix_test":true,"seed":1,"seed_per_point":true,"work_path":"/tmp/prefix-ws"}
+  {"concurrency":[8,16,32],"input_len":16384,"output_len":512,"data_num":128,"request_rate":0,"dataset_type":"prefix_cache","repeat_rate":"90%","prefix_num":1,"dp":1,"prefix_test":true,"seed":1,"seed_per_point":true,"work_path":"/tmp/prefix-ws"}
+  {"concurrency":[8,16,32],"input_len":131072,"output_len":512,"data_num":128,"request_rate":0,"dataset_type":"prefix_cache","repeat_rate":"90%","prefix_num":1,"dp":1,"prefix_test":true,"seed":1,"seed_per_point":true,"work_path":"/tmp/prefix-ws"}
 
 parameters:
   - name: concurrency
     type: array
     required: true
     description: |
-      目标并发（写进 ais_bench 模型配置的 batch_size）。**必填**，JSONL 里给整数数组
+      目标并发（写进 ais_bench 模型配置的 batch_size）。**每组必填**，JSONL 里给整数数组
       （推荐，Runner 在同一 Job 内按顺序逐点压）；单个点也写成数组，如 `[8]`。
       多值是阶梯：`[8,16,32]` 会跑三个点，共用同一份数据集生成逻辑但默认每点换 seed。
+      **每行（实验组）各自给自己的阶梯**：跨组重复的并发值是合法的（不同组 = 不同实验），
+      结果靠 labels.group + labels.point 区分；组内重复值会被去重（同组共用点目录会串台）。
       想让每个并发点是**独立执行行**（各自的日志/状态），就只写一个点、在 manifest 里
       排多个 runner 条目——但那样每点都要重新部署/重新预热，命中率不可比。
       要压出真实并发上限，配合 `request_rate: 0`（不限速）与 `data_num >= 4 × 最大并发`。

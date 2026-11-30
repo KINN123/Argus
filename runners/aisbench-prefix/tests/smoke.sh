@@ -182,9 +182,9 @@ if [ -f "${RESULT}" ]; then
     if [ -f "${CASE_OUT}/aisbench_result.csv" ]; then
         ok "聚合 CSV 在输出根目录"
         head1=$(head -n 1 "${CASE_OUT}/aisbench_result.csv")
-        case "${head1}" in point,phase,*) ok "列头以 point,phase 开头（+ 上游原列序）" ;; *) bad "列头不对：${head1}" ;; esac
+        case "${head1}" in group,point,phase,*) ok "列头以 group,point,phase 开头（+ 上游原列序）" ;; *) bad "列头不对：${head1}" ;; esac
         rows=$(( $(wc -l < "${CASE_OUT}/aisbench_result.csv") - 1 ))
-        [ "${rows}" -ge 4 ] && ok "聚合 CSV ${rows} 行（2 点 × 2 阶段）" || bad "聚合 CSV 只有 ${rows} 行"
+        [ "${rows}" -ge 4 ] && ok "聚合 CSV ${rows} 行（2 点 × 2 阶段，单组）" || bad "聚合 CSV 只有 ${rows} 行"
         grep -q hit_rate_hbm "${CASE_OUT}/aisbench_result.csv" \
             && ok "命中率列在 CSV 里" || bad "缺命中率列"
         grep -q '"path": *"aisbench_result.csv"' "${RESULT}" \
@@ -195,7 +195,7 @@ if [ -f "${RESULT}" ]; then
     # 观察面 2：result.html 对比报告（自包含，阶梯表 + 内联 SVG）
     if [ -f "${CASE_OUT}/result.html" ]; then
         ok "result.html 报告在输出根目录"
-        grep -q '并发阶梯' "${CASE_OUT}/result.html" && ok "阶梯表在" || bad "缺阶梯表"
+        grep -q '各实验组阶梯' "${CASE_OUT}/result.html" && ok "阶梯表在" || bad "缺阶梯表"
         # HTML 是单行文件，必须 grep -o 数出现次数（grep -c 数的是行数）
         n_svg=$(grep -o '<svg ' "${CASE_OUT}/result.html" | wc -l)
         [ "${n_svg}" -ge 3 ] && ok "趋势图 ${n_svg} 张" || bad "趋势图只有 ${n_svg} 张"
@@ -207,8 +207,8 @@ if [ -f "${RESULT}" ]; then
         bad "缺 result.html"
     fi
     # 观察面 3：每点的上游原始 CSV 仍在
-    [ -f "${CASE_OUT}/prefix_out/points/point-4/aisbench_result.csv" ] \
-        && ok "每点的上游原始 CSV 保留" || bad "缺每点 aisbench_result.csv"
+    [ -f "${CASE_OUT}/prefix_out/points/g1-c4/aisbench_result.csv" ] \
+        && ok "每点的上游原始 CSV 保留" || bad "缺每点 aisbench_result.csv（g1-c4）"
     # 平台硬规则：name+statistic+labels 必须唯一，否则 Task 直接 RESULT_INVALID（kind 实测）
     dup=$("${PYTHON}" - "${RESULT}" <<'PYDUP'
 import json, sys
@@ -233,10 +233,58 @@ PYHITS
     [ "$(jqa "${RESULT}" metrics[].labels[].phase)" != "" ] && ok "metrics 带 labels"
     n_art=$(jlen "${RESULT}" artifacts)
     [ "${n_art}" -ge 4 ] && ok "artifacts ${n_art} 项" || bad "artifacts 太少（${n_art}）"
-    [ -f "${CASE_OUT}/prefix_out/points/point-4/aisbench_result.csv" ] && ok "上游 CSV 落产物目录" || bad "缺 aisbench_result.csv"
-    ls "${CASE_OUT}/prefix_out/datasets/c2" >/dev/null 2>&1 && ok "每点独立数据集目录" || bad "缺 datasets/c2"
+    [ -f "${CASE_OUT}/prefix_out/points/g1-c4/aisbench_result.csv" ] && ok "上游 CSV 落产物目录" || bad "缺 aisbench_result.csv"
+    ls "${CASE_OUT}/prefix_out/datasets/g1/c2" >/dev/null 2>&1 && ok "每点独立数据集目录（g1/c2）" || bad "缺 datasets/g1/c2"
 else
     bad "没有 result.json"
+fi
+
+echo
+echo "== A1 多组输入（JSONL 每行 = 一个实验组，2026-11-30 重构的核心场景）=="
+# 两组不同 input_len、各自完整阶梯 [2,4]。旧实现的三个 bug 必须都不在：
+#   1) 并发数组跨行累加 → 全局去重成一份阶梯（组的维度被吞）
+#   2) 点目录 point-<c> 跨组碰撞 → 后一组覆盖前一组（只剩最后一组的结论）
+#   3) 标量后行覆盖 → 组间口径串台
+MG_PARAMS='{"input_len":128,"output_len":4,"data_num":8,"request_rate":0,"concurrency":[2,4],"seed":1,"repeat_rate":"75%","prefix_num":1,"dp":1,"dataset_type":"prefix_cache","prefix_test":true,"work_path":"'"${WORK_PATH}"'","aisbench_cmd":"'"${PYTHON}"' '"${STUB}"'"}
+{"input_len":256,"output_len":4,"data_num":8,"request_rate":0,"concurrency":[2,4],"seed":1,"repeat_rate":"75%","prefix_num":1,"dp":1,"dataset_type":"prefix_cache","prefix_test":true,"work_path":"'"${WORK_PATH}"'","aisbench_cmd":"'"${PYTHON}"' '"${STUB}"'"}'
+run_prefix_multi() {
+    local name="$1" params="$2"; shift 2
+    local out="${WORK}/${name}"
+    mkdir -p "${out}"
+    printf '%s\n' "${params}" > "${out}/params.jsonl"
+    ( cd "${out}" && env PYTHON="${PYTHON}" \
+        AG_OUTPUT_DIR="${out}" \
+        AG_PARAMS_FILE="${out}/params.jsonl" \
+        AG_SERVED_URL="http://127.0.0.1:${PORT}/v1" \
+        AG_SERVED_MODEL_NAME="${MODEL}" \
+        AG_MODEL_PATH="${WORK}/model_weights" \
+        ENDPOINT_API_KEY="${SECRET}" \
+        "$@" bash "${RUN}" ) >"${out}/stdout.log" 2>&1
+    CASE_RC=$?
+    CASE_OUT="${out}"
+}
+run_prefix_multi "multi-group" "${MG_PARAMS}"
+[ "${CASE_RC}" -eq 0 ] && ok "多组输入 → exit 0（2 组 × 2 点全过）" || { bad "exit ${CASE_RC}（期望 0）"; tail -25 "${CASE_OUT}/stdout.log"; }
+RESULT="${CASE_OUT}/result.json"
+if [ -f "${RESULT}" ]; then
+    [ "$(jqa "${RESULT}" status)" = "succeeded" ] && ok "status=succeeded" || bad "status=$(jqa "${RESULT}" status)"
+    n_groups=$(grep -o '"group": [0-9]*' "${RESULT}" | sort -u | wc -l)
+    [ "${n_groups}" = "2" ] && ok "labels.group 覆盖 2 个组" || bad "labels.group 只有 ${n_groups} 个组"
+    n_pts=$(grep -o '"point": "g[0-9]*c[0-9]*"' "${RESULT}" | sort -u | wc -l)
+    [ "${n_pts}" = "4" ] && ok "labels.point 有 4 个唯一点位（g1c2/g1c4/g2c2/g2c4，键不撞）" || bad "labels.point 只有 ${n_pts} 个（期望 4）"
+    has_metric "${RESULT}" ttft group=2 concurrency=2 phase=full && ok "组 2 的 c=2 也有 ttft（组间同并发不撞键）" || bad "缺组 2 的 ttft(c=2)"
+    ls "${CASE_OUT}/prefix_out/points/g1-c2" >/dev/null 2>&1 && ls "${CASE_OUT}/prefix_out/points/g2-c2" >/dev/null 2>&1 \
+        && ok "组目录 g1-c2 与 g2-c2 并存（不互相覆盖）" || bad "组目录缺失（跨组碰撞回归）"
+    csv_groups=$(tail -n +2 "${CASE_OUT}/aisbench_result.csv" | cut -d, -f1 | sort -u | grep -c . || true)
+    [ "${csv_groups}" = "2" ] && ok "聚合 CSV 的 group 列有 2 个组" || bad "聚合 CSV group 列只有 ${csv_groups} 个组"
+    csv_rows=$(tail -n +2 "${CASE_OUT}/aisbench_result.csv" | grep -c . || true)
+    [ "${csv_rows}" = "8" ] && ok "聚合 CSV 8 行（2 组 × 2 点 × 2 阶段，都在一份里）" || bad "聚合 CSV ${csv_rows} 行（期望 8）"
+    grep -q "组 1（输入长度=128）" "${CASE_OUT}/result.html" && grep -q "组 2（输入长度=256）" "${CASE_OUT}/result.html" \
+        && ok "HTML 两组标题带口径（输入长度自动入组名）" || bad "HTML 组标题没有口径区分"
+    html_groups=$(grep -o '<h3>组 [0-9]' "${CASE_OUT}/result.html" | sort -u | wc -l)
+    [ "${html_groups}" -ge 2 ] && ok "HTML 有 ${html_groups} 张分组阶梯表" || bad "HTML 只有 ${html_groups} 张阶梯表"
+else
+    bad "多组输入没有 result.json"
 fi
 
 echo
@@ -273,11 +321,11 @@ echo
 echo "== B 可复现（同参数同 seed 两次 → 数据集逐字节相同）=="
 run_prefix "repro-a" "$(base_params 5)"
 run_prefix "repro-b" "$(base_params 5)"
-hash_a=$(find "${WORK}/repro-a/prefix_out/datasets/c2" -name 'GSM8K-in128-*' -exec sha256sum {} \; | awk '{print $1}' | sort -u)
-hash_b=$(find "${WORK}/repro-b/prefix_out/datasets/c2" -name 'GSM8K-in128-*' -exec sha256sum {} \; | awk '{print $1}' | sort -u)
+hash_a=$(find "${WORK}/repro-a/prefix_out/datasets/g1/c2" -name 'GSM8K-in128-*' -exec sha256sum {} \; | awk '{print $1}' | sort -u)
+hash_b=$(find "${WORK}/repro-b/prefix_out/datasets/g1/c2" -name 'GSM8K-in128-*' -exec sha256sum {} \; | awk '{print $1}' | sort -u)
 if [ -n "${hash_a}" ] && [ "${hash_a}" = "${hash_b}" ]; then ok "两次数据集 sha256 一致 (${hash_a:0:12}…)"; else bad "同 seed 数据集不同：${hash_a:0:12}… vs ${hash_b:0:12}…"; fi
 run_prefix "repro-c" "$(base_params 6)"
-hash_c=$(find "${WORK}/repro-c/prefix_out/datasets/c2" -name 'GSM8K-in128-*' -exec sha256sum {} \; | awk '{print $1}' | sort -u)
+hash_c=$(find "${WORK}/repro-c/prefix_out/datasets/g1/c2" -name 'GSM8K-in128-*' -exec sha256sum {} \; | awk '{print $1}' | sort -u)
 [ -n "${hash_c}" ] && [ "${hash_c}" != "${hash_a}" ] && ok "换 seed 数据集变了" || bad "换 seed 数据集没变（seed 没生效）"
 
 echo
@@ -299,7 +347,7 @@ fill_state
 # 所以这里必须走参数文件而不是 env——env 会被 run.sh 按参数覆盖。
 run_prefix "pick-keep" "$(base_params 1 '"keep_pick_state":true')" AGP_STATE_DIR="${STATE_DIR}"
 if [ "${CASE_RC}" -eq 1 ]; then ok "保留记录且题库被标满 → 失败且退出码 1（不是 0）"; else bad "退出码 ${CASE_RC}（期望 1：上游在这里是 exit 0 的坑）"; fi
-grep -q "生成数据集失败" "${CASE_OUT}/stdout.log" && ok "日志写清原因" || bad "日志里没有「生成数据集失败」"
+grep -q "数据集生成失败" "${CASE_OUT}/stdout.log" && ok "日志写清原因" || bad "日志里没有「数据集生成失败」"
 [ "$(jqa "${CASE_OUT}/result.json" error.code)" = "RUNNER_NONZERO_EXIT" ] && ok "error.code=RUNNER_NONZERO_EXIT" || bad "error.code=$(jqa "${CASE_OUT}/result.json" error.code 2>/dev/null)"
 rm -rf "${STATE_DIR}"
 
@@ -341,7 +389,7 @@ if grep -rq "${SECRET}" "${WORK}" 2>/dev/null; then
 else
     ok "全部产物目录 grep 不到 ${SECRET}（key 只在环境变量里）"
 fi
-grep -q 'api_key=_API_KEY' "${WORK}/repro-a/prefix_out/points/point-4/temp_api.py" 2>/dev/null \
+grep -q 'api_key=_API_KEY' "${WORK}/repro-a/prefix_out/points/g1-c4/temp_api.py" 2>/dev/null \
     && ok "模型配置写的是读 env 的表达式" || bad "temp_api.py 里没有 api_key=_API_KEY"
 grep -q -- "--api-key ${SECRET}" "${WORK}"/*/stdout.log 2>/dev/null \
     && bad "argv 里出现明文 key" || ok "argv 里没有明文 key"
