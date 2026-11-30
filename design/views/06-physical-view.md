@@ -50,7 +50,7 @@ flowchart LR
 | Service | `argus` | `ClusterIP`、`8080 → http` | 三个角色共用一个端口 |
 | Ingress | `argus` | `proxy-buffering: "off"`、`proxy-read-timeout: "3600"`、`proxy-send-timeout: "3600"`、`proxy-body-size: 8m`、`proxy-http-version: 1.1` | **SSE 必须关缓冲**，否则事件被攒住；72h 部署窗口与超时无关（见 §1 末行） |
 | ConfigMap | `argus-config` | 非敏感 env（并发、超时、保留期、SSE、日志分段）、`checksum/config` 注解 | 变更触发滚动；敏感项一律不进 ConfigMap |
-| Secret | `argus-db` / `-oidc` / `-genet` / `-clusters` / `-session` | `existingSecret` 引用 | chart **不生成明文**；kubeconfig 以文件挂到 `/etc/argus/clusters`（K-4）；Genet Open API Key 以 Task 级 secret 注入 service-deploy / service-clean（§12.4） |
+| Secret | `argus-db` / `-oidc` / `-genet` / `-clusters` / `-session` | `existingSecret` 引用 | chart **不生成明文**；kubeconfig 以文件挂到 `/etc/argus/clusters`（K-4）；Genet Open API Key 以 Task 级 secret 注入 deploy / clean runner（§12.4） |
 | ServiceAccount | `argus` | `automountServiceAccountToken: true` | 只有控制面需要；Runner Pod 一律 `false`——runner 不绑 ServiceAccount（§12.2、D-72） |
 | Role / RoleBinding | `argus` | `jobs`、`pods`、`pods/log`、`persistentvolumeclaims`、`events`、`leases`（动词见 W-9） | namespace 级；**不授予 `secrets`**、不授予 `pods/exec`（见 §4.4） |
 | ClusterRole（只读） | `argus-view` | `nodes` | 看板节点状态；`insufficient_resources` 判定的数据源 |
@@ -60,7 +60,7 @@ flowchart LR
 | PDB | `argusd` | `minAvailable: 1` | 单副本下会阻塞 drain，见 §7.1 |
 | Lease | `argus-controller` / `argus-collector-leader` / `argus-log-<hash>` | TTL 15s / 续约 5s；日志 Lease 30s / 10s | 选主与"同文件单写者"（E-7.3） |
 | Job（运行时） | `argus-<task_id>-<attempt>-<seq>` | `backoffLimit: 0`、`restartPolicy: Never`、`activeDeadlineSeconds = timeout+60`、`automountServiceAccountToken: false`、labels `argus.io/task|attempt|runner-seq` | 平台渲染，**不在 chart 里**（E-2.2、附录 B 2.0） |
-| Job（模型探针） | `argus-model-probe-<hash8>` | `ttlSecondsAfterFinished: 120`、RO 挂共享挂载 claim、**不带** `argus.io/managed`（GC 不碰，靠 TTL 自清） | `GET /models` 按需现起，列 `/models` 目录（07 §5.3，2026-11-27） |
+| Job（模型探针） | `argus-model-probe-<hash8>` | `ttlSecondsAfterFinished: 120`、RO 挂共享挂载 claim、镜像取内置 `exist-deploy`（D-81，不再用外网 `alpine`）、**不带** `argus.io/managed`（GC 不碰，靠 TTL 自清） | `GET /models` 的**兜底**数据源：argusd 本地目录（`AG_MODEL_CATALOG_DIR`）未配置时才现起（07 §5.3、D-81） |
 | Job（hook） | `argusd-migrate` | `pre-install,pre-upgrade`、`hook-delete-policy: before-hook-creation` | 迁移唯一入口，见 §6.2 |
 
 ### 2.1 排队与可观测数据源
@@ -156,7 +156,7 @@ Helm release 存量和它自己的 OpenAPI 控制态冲突（启动 FATAL），�
 
 | namespace | 归属 | 里面放什么 | 谁创建 |
 |---|---|---|---|
-| `argus` | Argus 平台 | 控制面 Deployment、Runner Job、产物 PVC | 平台清单/kustomize |
+| `argus` | Argus 平台 | 控制面 Deployment、Runner Job、产物 PVC、**内置 mock 服务**（`mockLlm.enabled`，默认开启，Service 名固定 `mock-llm`，D-80） | 平台清单/kustomize |
 | `argus-mock` | 本地联调 | 假 Genet 装的 mock 服务、跨 ns 网络策略 | 平台清单（仅 dev/kind） |
 | `argus-svc` | 真 Genet 部署 | **被 Genet 拉起的服务**（Helm release 的实际落地 ns） | **Genet**（API Key 绑定，必须事先不存在） |
 | `genet` | Genet 自身 | `genet-backend` 等 Genet 控制面组件 | Genet 的 Helm chart |

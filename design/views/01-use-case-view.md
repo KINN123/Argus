@@ -61,7 +61,7 @@
 | # | 用例 | 参与者 | 前置条件 | 主成功场景（一句话） | 涉及 API | 涉及表 | 验收（§14.1） |
 |---|---|---|---|---|---|---|---|
 | UC-01 | 提交 Task（部署模式） | operator / 流水线 | Runner、Profile 已登记；`precheck: auto` 时注册表恰有一个 `pre_check`；`deploy` XOR `service` | dry-run（含 exports/consumes 闭合与输入结构校验）通过后落库，Task 进 `running` 由 service-deploy 拉起管道 | `POST /tasks?dry_run` → `POST /tasks` | `tasks` `task_runners` `state_events` `audit_log` | #1 #2 |
-| UC-02 | 提交 Task（外接模式） | operator / 流水线 | `service` 块有值且与 `deploy` 互斥 | 静态 service 作为"序号 0 的导出"注入全部 runner，管道从 pre_check（或首个 test runner）直接开始 | `POST /tasks` | `tasks` `task_runners` `state_events` | #1 #7 |
+| UC-02 | 提交 Task（外接模式） | operator / 流水线 | `deploy` 指向内置 `exist-deploy`（D-79；旧写法：`service` 块有值且与 `deploy` 互斥） | 平台注入 exist-deploy（探 `{url}/models`、导出四件套）后管道继续；兼容路径下静态 service 作为"序号 0 的导出"注入全部 runner，管道从 pre_check（或首个 test runner）直接开始 | `POST /tasks` | `tasks` `task_runners` `state_events` | #1 #7 |
 | UC-03 | 部署排队等待与排队中取消 | operator | Task 在 `running` 且 service-deploy 持续改写 `deploy-state.json`（`phase=queued`） | 展示水位/原因与已等待时长（**无位次**，D-46）；取消则终止当前 runner，已创建资源由 service-clean finally 幂等拆除 | `GET /tasks/{id}/deploy-state`、`GET /tasks/{id}/events`、`POST /tasks/{id}/cancel` | `task_runners` `state_events` `audit_log` | #2 #17 |
 | UC-04 | 部署 `blocked` / 窗口耗尽 | operator（观察） | `deploy-state.json` 归类 `blocked`，或部署窗口（默认 72h）内未 `ready` | service-deploy 以 `DEPLOY_BLOCKED` 失败退出，Task 落 `service_unavailable`，未执行 runner `skipped` | `GET /tasks/{id}`、`GET /tasks/{id}/deploy-state` | `task_runners.error` | #2 |
 | UC-05 | pre_check 通过、管道串行推进 | 平台（controller） | service-deploy 已成功且 exports 四件套收割落档 | 后续 runner 按 seq 严格串行执行（`seq+1` 以 `seq` 终态为前提），失败按 `on_failure` 传播 | `GET /tasks/{id}/runners` | `task_runners` `state_events` | #5 #10 |

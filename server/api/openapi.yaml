@@ -275,8 +275,9 @@ paths:
               task:
                 name: qwen3-32b-daily
                 deploy:
-                  provider: genet
-                  spec: |
+                  runner: genet-deploy
+                  version: 1.0.1
+                  input: |
                     model: Qwen3-32B
                     replicas: 1
                     resources: { gpu: 8 }
@@ -620,9 +621,9 @@ paths:
 
         前置条件（不满足 → 409 `CONFLICT`，`detail.reason` 区分）：
 
-        - 目标 attempt **含部署**（存在 service-deploy runner 且导出了 `AG_DEPLOY_REF`）；
-          外接模式（无部署）→ `no_deploy`；`deploy.provider=existing`（已有服务登记，无可拆除
-          对象，clean 未注入）→ `nothing_to_clean`；
+        - 目标 attempt **含部署**（存在 deploy runner 且导出了 `AG_DEPLOY_REF`）；
+          外接模式（无部署）→ `no_deploy`；`deploy.runner=exist-deploy` / `mock-deploy` 或静态 `service`
+          （无自有资源，clean 未注入）→ `nothing_to_clean`；
         - 该 attempt **无成功的 clean 记录**（service-clean 未 `succeeded`）；
           已有成功记录且未显式 `force=true` → `clean_already_verified`；
         - Task **非终态**（仍在执行）→ `task_running`（避免与管道内的正常 clean 竞争）；
@@ -2116,9 +2117,11 @@ paths:
       operationId: listModels
       summary: 列出 /models 共享挂载下的已有模型（viewer+）
       description: |
-        07 §5.3：提交页"模型路径"下拉框的数据源。数据来自挂到 `/models`（或其别名）的
-        统一共享挂载 PVC；平台不登记模型，目录列举用一次性探针 Job 在
-        `profile.namespace` 里现做（RO 挂 claim，读完即删；结果缓存 5m）。
+        07 §5.3：提交页"模型路径"下拉框的数据源，**平台目录服务**（D-81）。数据来自挂到
+        `/models`（或其别名）的统一共享挂载 PVC；平台不登记模型。列举有两级数据源：
+        ① argusd 本地目录（`AG_MODEL_CATALOG_DIR`，运维把同一 PVC 挂进控制面时零 Pod）；
+        ② 未配置、或该挂载是运行时新增时，回退一次性探针 Job（镜像取内置 `exist-deploy`，
+        在 `profile.namespace` 里 RO 挂 claim，读完即删）。结果按 (namespace, claim) 缓存 5m。
 
         `available:false` **不是错误**：没有挂载点（`model_dir_not_mounted`）、探针未接线
         （`probe_unavailable`）或探针失败（`probe_failed`）都返回 200——下拉框是增强，
@@ -3173,7 +3176,7 @@ components:
       type: string
       description: |
         `runners.role`（03 §3.2）：`test` 正式测试；`pre_check` 前置门；`deploy` / `clean` **仅内置**
-        （service-deploy / service-clean，用户注册直接拒绝，§5.1、D-70）。
+        （`genet-deploy` / `exist-deploy` / `mock-deploy` / `genet-clean` 等，用户注册直接拒绝，§5.1、D-70）。
       enum: [test, pre_check, deploy, clean]
 
     OnFailure:
@@ -3193,8 +3196,11 @@ components:
 
     EndpointSource:
       type: string
-      description: '`tasks.endpoint.source`（03 §4.3）：`genet` 来自 deploy exports 收割，`service` 来自 Manifest 静态直填（视为"序号 0 的导出"）'
-      enum: [genet, service]
+      description: |
+        `tasks.endpoint.source`（03 §4.3）：产出该端点的 **deploy runner 名**（2026-11-30 澄清，D-79）——
+        正常为 `genet-deploy` / `exist-deploy` / `mock-deploy` 等注册名；历史行可能只有 `genet` / `deploy`。
+        静态 `service` 三元组注入时为 `service`。平台不按该字段做分支判定，仅展示与追溯。
+      example: exist-deploy
 
     DeployState:
       type: string
@@ -3649,23 +3655,23 @@ components:
         `tasks.deploy`（03 §4.4，D-70）：提交冻结的部署描述 + `deploy-state.json` 副本摘要的合成。
         `phase` / 排队水位 / Pod 拓扑都来自 service-deploy runner 周期写入、平台按 attempt 归档的
         `deploy-state.json`（`attempts/<n>/deploy-state.json`）；平台不直连 Genet。
-      required: [provider, release_name]
+      required: [runner]
       additionalProperties: true
       properties:
-        provider:
+        runner:
           type: string
-          description: 部署提供方；恒 `genet`
-          example: genet
-        spec:
+          description: 冻结的 deploy runner 名（`genet-deploy` / `exist-deploy` / `mock-deploy`…；历史行可能是 `genet`）
+          example: exist-deploy
+        version:
           type: [string, 'null']
-          description: 提交冻结的 Genet 部署描述原文（`deploy.spec`，平台不解析语义）；service-deploy 的输入
+          description: 冻结的 deploy runner 版本（注册表 `name@version`）
+          example: 1.0.0
+        input:
+          type: [string, 'null']
+          description: 提交冻结的输入原文（`deploy.input`，平台不解析语义；落档 `attempts/<n>/input/1/`）
         spec_digest:
           type: [string, 'null']
-          description: 部署描述的摘要（`sha256`），用于事后比对
-        package_type:
-          type: string
-          enum: [stack, pd]
-          description: Genet 包类型；`stack` 是本地/CI 唯一可测形态（`pd` 还需 kthena router，D-53）
+          description: 输入原文的摘要（`sha256`），用于事后比对
         namespace:
           type: [string, 'null']
           description: release 落地的 namespace——**由 Genet API Key 绑定**，请求体不能指定（D-44/D-52）
@@ -4156,33 +4162,38 @@ components:
     DeployManifest:
       type: object
       description: |
-        `deploy`：交给内置 service-deploy runner 的参数（D-70）。`spec` 是 Genet 部署描述原文
-        （YAML 语义，平台不解析，§10.1）；与顶层 `service` 互斥（D-27）。
-        v2 provider 组合化：`genet`/`mock` → genet-deploy（mock 接入点指向 fake-genet，
-        `AG_MOCK_GENET_BASE_URL`）；`existing` → existing-deploy（已有服务登记，读 `service`
-        三元组原样导出，无 clean 阶段）。
-      required: [provider]
+        `deploy`：部署模式的提交——**deploy runner 引用**（D-70；2026-11-30 与实现对齐）。
+        平台按 `runner` + `version` 从注册表解析 `role: deploy` 的 Runner，注入为 seq=1；
+        clean 是否注入由该 Runner 的 `clean_runner` 声明决定，提交体不出现 clean。
+        内置候选：`genet-deploy`（Genet Helm release）、`exist-deploy`（已有服务接入，D-79）、
+        `mock-deploy`（exist-deploy 的预设，选中零输入，D-80）。与顶层 `service` 互斥（D-27）。
+      required: [runner, version]
       additionalProperties: true
       properties:
-        provider:
+        runner:
           type: string
-          description: 部署提供方：`genet`（真 Genet）| `mock`（fake-genet 联调）| `existing`（已有服务登记）；缺省 genet
-          example: genet
-        spec:
+          description: role=deploy 的内置 Runner 名（平台不感知具体名字，按注册表解析）
+          example: genet-deploy
+        version:
           type: string
-          description: Genet 部署描述原文（service-deploy 的输入文件内容，平台不解析语义）；genet / mock 形态用
+          description: 该 Runner 的语义化版本（必须命中已注册的 name@version）
+          example: 1.0.1
+        input:
+          type: string
+          description: |
+            该 Runner 的输入原文（YAML / JSONL 按 `runner.yaml.input_format`）：平台只做语法 / 结构校验，
+            语义归 Runner。`genet-deploy` 用 YAML（Genet 部署描述）；`exist-deploy` / `mock-deploy` 用单行
+            JSONL（`url` / `model_name` / `model_path` / `ready_timeout_seconds`，mock 可整行留空）。
           example: |
             model: Qwen3-32B
             replicas: 1
-            resources: { gpu: 8 }
-        service:
-          $ref: '#/components/schemas/ServiceManifest'
 
     ServiceManifest:
       type: object
       description: |
-        `service`：外接模式，不部署，直接给出已有服务（§10.3）。平台把它当作静态导出（"序号 0 的导出"）
-        注入全部 runner 环境变量（`AG_SERVED_URL` 等）。`url` 必填；`model_name` / `model_path` 是否必填
+        `service`：外接模式的**兼容路径**（D-79；2026-11-30 起新提交推荐用 `deploy` + `exist-deploy`）。
+        平台不部署，直接给出已有服务，并把它当作静态导出（"序号 0 的导出"）注入全部 runner 环境变量
+        （`AG_SERVED_URL` 等）。与 `deploy` 互斥（D-27）。`url` 必填；`model_name` / `model_path` 是否必填
         由 Runner 的 env 声明（§12.4）与 consumes 组合期校验（§5.12）决定。
       required: [url]
       additionalProperties: true
@@ -4775,7 +4786,7 @@ components:
           type: string
           description: |
             deploy 角色声明的配对 clean runner 名（runner.yaml `clean_runner`，D-70 声明式配对）；
-            未声明 / null = 无 clean 阶段（如 existing-deploy / mock-deploy）。平台不感知具体名字，
+            未声明 / null = 无 clean 阶段（如 exist-deploy / mock-deploy，D-79/D-80）。平台不感知具体名字，
             提交体不出现 clean —— assemble 期按本声明注入。
 
     Runner:
@@ -4837,6 +4848,14 @@ components:
           description: 文档语义默认值（平台不注入；由 Runner 自行处理缺省）
         minimum:
           description: 文档语义（范围归 Runner，平台不校验）
+        enum_source:
+          type: string
+          enum: [model_catalog]
+          description: |
+            可选的 UI 数据源提示（D-81）：`model_catalog` 表示该参数的下拉数据来自 `GET /models`
+            （`/models` 共享挂载下的模型目录名），前端据此渲染"下拉 + 自定义路径"控件。
+            它**只影响控件**：平台仍只校验 `type` 与 `required`，也不改写输入原文（D-67）。
+          example: model_catalog
         description:
           type: string
           example: 数据集在容器内的绝对路径；由挂载提供，Runner 自己校验存在性
@@ -5652,9 +5671,10 @@ components:
     ModelListing:
       type: object
       description: |
-        `GET /models` 的应答：共享挂载 PVC 里 `/models` 目录下的模型目录名。
-        **`available:false` 不是错误**——没有挂载点、探针未接线或探针失败都返回它，
-        前端据此回退为手输框（下拉框是增强，不是依赖）。
+        `GET /models` 的应答：共享挂载 PVC 里 `/models` 目录下的模型目录名。**平台目录服务**（D-81）：
+        数据源两级——argusd 本地目录（`AG_MODEL_CATALOG_DIR`）优先，未配置或挂载为运行时新增时回退一次性
+        探针 Job（镜像取内置 `exist-deploy`）。**`available:false` 不是错误**——没有挂载点、探针未接线或
+        探针失败都返回它，前端据此回退为手输框（下拉框是增强，不是依赖）。
       required: [available]
       additionalProperties: true
       properties:

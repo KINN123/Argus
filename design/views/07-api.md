@@ -37,15 +37,22 @@
 
 无匿名端点（`/healthz`、`/metrics` 除外，按部署要求限制）。
 
-**与 Genet 的边界（D-48，2026-11-05 调研结论）**：Genet 只有两类身份——浏览器侧的企业 OAuth 会话 Cookie，与机器侧的 `Authorization: Bearer <Open API Key>`（打 `/api/open/*`，key 绑定唯一 namespace）。它**没有** client-credentials / PAT，其 OIDC Provider 默认 `enabled:false` 且只有两个硬编码 client。因此：
+**与 Genet 的边界（D-48，2026-11-05 调研结论；2026-11-30 修订见下）**：Genet 只有两类身份——浏览器侧的企业 OAuth 会话 Cookie，与机器侧的 `Authorization: Bearer <Open API Key>`（打 `/api/open/*`，key 绑定唯一 namespace）。它**没有** client-credentials / PAT。因此：
 
-- **Argus 的 Web 用户**复用团队统一身份源，Argus 自建 OIDC client 与 `ag_session` / CSRF（上表形态不变），**不复用 Genet 会话、不把 Genet 当 IdP**；
-- **Argus → Genet 的机器调用**不发生在控制面：部署与拆除由内置 service-deploy / service-clean **runner** 执行（D-70），Genet Open API Key 以 Task 级 secret 注入这两个 runner（`AG_GENET_API_KEY`，存 Secret），平台控制面自身不直连 Genet，key 也不进日志；
+- **Argus → Genet 的机器调用**不发生在控制面：部署与拆除由内置 deploy / clean **runner** 执行（D-70），Genet Open API Key 以 Task 级 secret 注入这两个 runner（`AG_GENET_API_KEY`，存 Secret），平台控制面自身不直连 Genet，key 也不进日志；
 - Genet 的 API Key 与 namespace 1:1（同 namespace 同时只允许一个活跃写 key），因此一个 Argus 实例需要**独占一组 namespace 或独占一把 key**，这一点必须在部署文档里写明。
 
-**部署形态与身份（D-51，2026-11-05 用户确认）**：Argus **纯内网部署**，与 Genet 共用**同一个企业统一身份源**。边界是「同一 IdP，不同 client」：
+**身份源与 Genet 对齐（D-82，2026-11-30 修订 D-51）**：Argus 与 Genet **共用同一账户体系**——`AG_OIDC_ISSUER` 指向 Genet 的 `oidcProvider.issuerURL`（Genet 作为 OIDC Provider 代理企业统一身份源）。仍然**不共享 Genet 的浏览器会话**（Argus 用自己的 `ag_session` + CSRF），只是 IdP 由 Genet 承担。Genet 侧的两个硬约束：
 
-- Argus 是该 IdP 的**独立 OIDC client**（自己的 `client_id`/回调/scope），**不是** Genet 的 client，也不共享 Genet 的会话；
+| 约束 | 事实 | Argus 侧对策 |
+|---|---|---|
+| client 白名单 | 只接受 `oidcProvider.kubernetesClientID` 与 `oauth.clientID`，`client_secret` 必须严格匹配 | 复用其中之一（需运维同步密钥），或推动 Genet 增加 `oidcProvider.clients[]`；Argus 侧只改 `AG_OIDC_CLIENT_ID` / `AG_OIDC_CLIENT_SECRET` |
+| 无 `groups` claim | ID token 只有 `iss/sub/aud/email/email_verified/preferred_username/name` | 新增 `AG_ADMIN_USERS`（用户名白名单）兜底 admin；`AG_OIDC_ROLE_CLAIM`（默认 `groups`）命中时仍优先 |
+
+`AG_OIDC_CLIENT_AUTH` 支持 `basic` / `post`，Genet 两种都接受；`AG_OIDC_SCOPES` 取 `openid profile email`。
+
+**部署形态与身份（D-51，2026-11-05 用户确认；2026-11-30 由 D-82 修订）**：Argus **纯内网部署**，与 Genet 共用**同一个企业统一身份源**。D-51 的原口径是「同一 IdP，不同 client」（Argus 自建独立 OIDC client）；D-82 改为**由 Genet 的 OIDC Provider 承载**（`AG_OIDC_ISSUER` 指向 Genet），原因是 Genet 侧只接受两个内置 client、且两边要完全一致的账户体系。仍然成立的边界：**不共享 Genet 的浏览器会话**（不共享 `genet_session` Cookie），Argus 的 `ag_session` + CSRF 自持。
+
 - Web：authorization code + PKCE → `ag_session`（`HttpOnly; Secure; SameSite=Lax`）+ `X-CSRF-Token` 双提交；
 - 服务间（Jenkins / Agent / `argus` CLI / MCP）：用**同一个身份源签发的 JWT**，平台用 JWKS 校验（`aud == clientId`、`exp/nbf` 容差 60s），RBAC 与人类用户同一套，不设后门；
 - 本地开发仍用 `AG_AUTH_MODE=dev`（默认角色 `admin`、`Authorization: Bearer <subject>` 即身份），生产镜像必须显式切 `oidc` 并在 `/healthz` 打警告（`impl/control-plane.md §C-10`）。
@@ -57,7 +64,7 @@
 | 会话 Cookie | `ag_session`；`HttpOnly; Secure; SameSite=Lax; Path=/`（纯内网 http 部署可用 `AG_SESSION_SECURE=false` 关 Secure） |
 | 会话值 | **HMAC-SHA256 签名令牌**（`base64url(payload).base64url(sig)`，密钥 `AG_SESSION_SECRET` ≥32B）。payload = `{sub, email, role, groups, csrf, exp}`；不做 JWT、不用库 |
 | 会话 TTL | `AG_SESSION_TTL`（默认 `8h`）；过期或签名不符 → 401 `UNAUTHENTICATED`，前端跳 `/auth/login` |
-| 角色 | claims 的 `groups` 经 `AG_ROLE_MAP`（`ag-admins=admin,ag-ops=operator`）映射，取**最高**命中；未命中 → `viewer`；`sub` 为空 → 401 |
+| 角色 | claims 的 `groups` 经 `AG_ROLE_MAP`（`ag-admins=admin,ag-ops=operator`）映射，取**最高**命中；`AG_ADMIN_USERS`（用户名白名单）命中则 admin——D-82 兜底：Genet 的 ID token 不含 `groups`；都未命中 → `viewer`；`sub` 为空 → 401 |
 | 登录中间态 | `ag_auth_tx`：`{state, nonce, code_verifier, return_to, exp}` 的签名 Cookie，`Path=/auth`、10 分钟；服务端不存任何会话态（多副本天然一致） |
 | CSRF | 双提交：`X-CSRF-Token` 必须等于 `GET /me` 返回的 `csrf_token`（由 `HMAC(secret, "csrf|sub|exp")` 派生，与会话绑定）。**只对 Cookie 会话的写操作生效**；Bearer 调用方不需要该头 |
 | 缺 CSRF | 403 `FORBIDDEN`（不是 401——身份是有效的，缺的是防伪令牌） |
@@ -218,9 +225,7 @@ task:
 
 ### 4.3 外接模式与部署模式
 
-同一提交端点、同一 `task:` 结构，差异只在 `deploy` XOR `service` 二选一：部署模式平台自动前置
-service-deploy、追加 service-clean（用户不手动添加，不可注册，D-70）；外接模式不拉服务，三个公共参数写在
-`service` 里，由平台注入环境变量。两者都走 `POST /tasks`，没有独立的"独立提交"端点。
+同一提交端点、同一 `task:` 结构，差异只在 `deploy` XOR `service` 二选一：部署模式平台自动前置 deploy runner、按其 `clean_runner` 声明追加 clean（用户不手动添加，不可注册，D-70）；外接模式**推荐**走内置 `exist-deploy`（D-79：探 `{url}/models`、校验模型存在、导出四件套，因此管道里有真实的 runner 行与日志），`service` 三元组保留为兼容路径（不拉 runner，三个公共参数由平台静态注入）。两者都走 `POST /tasks`，没有独立的"独立提交"端点。
 
 > **重试形态**（§7.8）：`POST /tasks/{id}/retry` 产生**同一 Task 内的新 attempt**（`attempt_no + 1`，全量重跑含
 > fresh deploy）；不是新 Task。跨 Task 续跑（`retry_of` 关联、复用未失败 runner）是 P1 能力，仅限外接模式（§7.7）。
@@ -325,7 +330,7 @@ X-Log-Coverage: 2026-11-10T01:00:00Z/2026-11-10T01:32:10Z
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/runners` | 目录（`role` 过滤；**默认每个 name 只回最新版本**，`include_retired=true` 回全部版本；条目带 `latest` / `retired`，`orphaned` 为旧别名）。条目含 `entry`（exec form 数组）、`input_format`（jsonl/yaml/text）、`parameters`（jsonl 结构校验 schema：类型 + required，平台校验，D-67）、`exports[]` / `consumes[]`（§5.12 组合期校验依据） |
+| `GET` | `/runners` | 目录（`role` 过滤；**默认每个 name 只回最新版本**，`include_retired=true` 回全部版本；条目带 `latest` / `retired`，`orphaned` 为旧别名）。条目含 `entry`（exec form 数组）、`input_format`（jsonl/yaml/text）、`parameters`（jsonl 结构校验 schema：类型 + required，平台校验，D-67；每项可带 `enum_source: model_catalog`——UI 下拉数据源，D-81）、`exports[]` / `consumes[]`（§5.12 组合期校验依据） |
 | `GET` | `/runners/{name}` | 该 name 的最新版本（带 `latest` / `retired`） |
 | `GET` | `/runners/{name}/versions/{version}` | 指定版本（含 parameters/env 声明；退役版本仍可按 `name@version` 精确读取） |
 | `GET` | `/profiles` | Execution Profile + 挂载能力 |
@@ -333,7 +338,7 @@ X-Log-Coverage: 2026-11-10T01:00:00Z/2026-11-10T01:32:10Z
 | `GET` | `/secrets` | Secret 名称与说明（operator） |
 | `GET` | `/queue-status` | 平台槽位 + Volcano 等待原因 |
 | `GET` | `/shared-mounts` | 平台级统一共享挂载的只读视图（viewer+；只回启用中的，回答"这次 Task 会挂什么"，D-65） |
-| `GET` | `/models?profile=` | `/models` 共享挂载下的模型目录名（viewer+；探针 Job 现做，缓存 5m；`available:false` 不是错误，见下） |
+| `GET` | `/models?profile=` | `/models` 共享挂载下的模型目录名（viewer+；**平台目录服务**：argusd 本地目录优先、探针兜底，缓存 5m；`available:false` 不是错误，见下，D-81） |
 | `GET` | `/meta` | `{version, api_version, features}` |
 
 **`/queue-status` 的语义（D-49）**：`slots` 是平台自身的槽位（endpoint 独占 / 全局并发）；`waiting` 是平台侧排队（按 `waiting_reason` 分组）；`volcano` 是**集群调度器视角**的队列快照，直接读 CRD，**不经 Genet**。三者必须分开展示，不能相加成"一个排队数"。`volcano.available=false` 时 `detail` 取四态之一（`crd_missing`/`rbac_forbidden`/`scheduler_unavailable`/`disabled`），且 **不可达不等于 0 排队**；多集群时 `queues[].name` 用 `"<cluster>/<queue>"`。`volcano.queues[].pending_jobs` 是该队列下 `phase=Pending` 的 PodGroup 计数（不是 `queue.status.pending`），`longest_wait_seconds` 取 `now - min(podgroup.creationTimestamp)`（phase ∈ Pending/Inqueue）。
@@ -372,12 +377,18 @@ volumeMount**，不是多条 volume（与 §6.8 output/input 复用同一卷声�
 `mount_path=/models` + `alias_paths=["/mnt/model"]` → `/mnt/model` 映射到 `/models`。
 别名与 `mount_path` 同 claim、同读写权限；冲突规则（绝对路径、非保留路径、全局唯一）与 `mount_path` 一致。
 
-**`GET /models` 的语义（2026-11-27）**：提交页"模型路径"下拉框的数据源。`?profile=` 必填——
-`claim_name` 是 namespace 作用域对象，探针要在 runner Job 的同一 namespace（profile.namespace）里跑才能看到
-同一个 PVC。列举由一次性探针 Job 完成（RO 挂 claim，`ls` 一把读日志，读完即删；不带 `argus.io/managed` label，
-GC 不碰它；TTL 缓存 5m，镜像 `AG_MODEL_PROBE_IMAGE` 缺省 `alpine:3.20`）。平台**不登记模型**、不解释模型格式
-（§10.4：路径是不透明字符串）。`available:false`（`model_dir_not_mounted` / `probe_unavailable` / `probe_failed`）
-都返回 200：下拉框是**增强**，前端拿不到列表就回退手输框，绝不挡提交。
+**`GET /models` 的语义（2026-11-27 起；2026-11-30 升级为平台目录服务，D-81）**：提交页"模型路径"下拉框的
+数据源。`?profile=` 必填——`claim_name` 是 namespace 作用域对象，列举要在 runner Job 的同一 namespace
+（profile.namespace）里做才能看到同一个 PVC。数据源**两级**：
+
+1. **argusd 本地目录**（`AG_MODEL_CATALOG_DIR`）：运维把同一 PVC 挂进控制面时直接 `readdir`，零额外 Pod；
+2. **一次性探针 Job**：本地目录未配置、或该挂载是运行时新增（本地目录追不上，D-65）时回退——RO 挂 claim，
+   `ls` 一把读日志，读完即删；不带 `argus.io/managed` label，GC 不碰它。镜像取**内置 `exist-deploy` 镜像**
+   （D-79，不再是外网 `alpine`），`AG_MODEL_PROBE_IMAGE` 仅在需要覆盖时使用。
+
+结果按 `(namespace, claim)` 做 TTL 缓存 5m + 单飞。平台**不登记模型**、不解释模型格式（§10.4：路径是不透明
+字符串）。`available:false`（`model_dir_not_mounted` / `probe_unavailable` / `probe_failed`）都返回 200：
+下拉框是**增强**，前端拿不到列表就回退手输框，绝不挡提交。
 
 > Runner 注册**没有**运行时管理端点：目录自动发现（扫描 `runners/*/runner.yaml`），`deploy` / `clean` 角色仅内置、
 > 用户注册拒绝（§5.1）；版本退役靠目录比对标 `orphaned`（`registry.Store.MarkRunnerOrphaned`，D-60）。

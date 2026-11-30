@@ -363,8 +363,10 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
 
 | 主体 | 职责 | 明确不做 |
 |---|---|---|
-| service-deploy（`runners/service-deploy/`，role: deploy，仅内置） | 读 `params.yaml`（Genet 部署描述）；调 Genet 安装 release；轮询状态并**周期改写 `deploy-state.json`**；ready 后导出四件套 | 不做 Helm 渲染；不解析部署描述语义；不直连 K8s API（一切经 Genet，§12.2） |
-| service-clean（`runners/service-clean/`，role: clean，仅内置） | 消费 `AG_DEPLOY_REF` + deploy-state 副本；调 Genet 卸载；判干净；幂等 | 同上；不改变 Task 终态（失败只打 `cleanup_failed`） |
+| genet-deploy（`runners/genet-deploy/`，role: deploy，仅内置；历史名 service-deploy） | 读 `params.yaml`（Genet 部署描述）；调 Genet 安装 release；轮询状态并**周期改写 `deploy-state.json`**；ready 后导出四件套 | 不做 Helm 渲染；不解析部署描述语义；不直连 K8s API（一切经 Genet，§12.2） |
+| exist-deploy（`runners/exist-deploy/`，role: deploy，仅内置，D-79） | 读 `params.jsonl`（`url` / `model_name` / `model_path` / `ready_timeout`；鉴权走 Task secret `ENDPOINT_API_KEY`）；探 `{url}/models` 校验可达与模型存在；写 deploy-state（`phase=ready`，`pods` 空）；导出四件套 | 不创建任何集群对象；不判服务"好用"（可用性归 pre_check）；不声明 `clean_runner` |
+| mock-deploy（`runners/mock-deploy/`，role: deploy，仅内置，D-80） | 与 exist-deploy **同镜像同实现**的预设条目：env 预填平台常驻 mock 地址、`placeholder` 为空（选中零输入） | 同上；mock 服务是平台组件，不属 Task 拓扑 |
+| genet-clean（`runners/genet-clean/`，role: clean，仅内置；历史名 service-clean） | 消费 `AG_DEPLOY_REF` + deploy-state 副本；调 Genet 卸载；判干净；幂等 | 同上；不改变 Task 终态（失败只打 `cleanup_failed`） |
 | 平台（controller / `internal/deploystate`） | 读 runner 输出目录的 deploy-state.json → 结构校验 → 归档 `attempts/<n>/deploy-state.json` → UI 投影与 `deploy.state_changed` 事件 | 不发 Genet HTTP；不解释 `genet_status` 原值；不重试部署（fresh-deploy 只经整 Task 重试，§7.8） |
 | genet-local（假 Genet） | 本地联调后端：实现与真实 Genet 相同形状的 OpenAPI（install/get/pods/uninstall/queue） | 不模拟排队时长之外的故障注入细节（E2E 用 httptest 注入 401/5xx） |
 
@@ -414,6 +416,27 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
 6. **失败**：`failure = {code: DEPLOY_FAILED | DEPLOY_BLOCKED, reason, message}` 写进 deploy-state，退出 **1**（blocked / 不可用类）或 **2**（参数/凭据类错误）；平台按 §7.5 映射 Task 终态（`DEPLOY_FAILED` → `failed`；`DEPLOY_BLOCKED` → `service_unavailable`）。
 
 **超窗**：runner 自己不再判超时——部署窗口是 runner 的执行时限（`AG_DEPLOY_TIMEOUT` 默认 72h），由平台 watchdog 终止（`RUNNER_TIMEOUT`）并按 deploy-state 最近快照归类 `DEPLOY_BLOCKED(detail.reason=timeout)`（C-5.3）。
+
+### 9.3.1 exist-deploy 行为契约（外接服务接入，D-79）
+
+**输入**：`/workspace/input/params.jsonl`（单行 JSON，`input_format: jsonl`）；env：`AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` / `AG_OUTPUT_DIR` + `secret_env`（`ENDPOINT_API_KEY`，§12.4）。
+
+| 参数 | 必填 | 说明 |
+|---|---|---|
+| `url` | ✅ | OpenAI 兼容 base URL（`scheme://host:port/v1`）；不带 `/v1` 由 runner 自动补 |
+| `model_name` | ❌ | 服务端模型名；给了就校验它出现在 `/models` 列表里，没给取列表首项 |
+| `model_path` | ❌ | 容器内权重路径（不透明字符串，平台不改写，§10.4） |
+| `ready_timeout_seconds` | ❌ | 就绪探测窗口，缺省 120；超窗 `DEPLOY_BLOCKED(reason=timeout)` |
+
+**行为序列**：
+
+1. 预检：`url` 缺失或不可解析 → 退出 **2**（`DEPLOY_FAILED`，detail 记原因）；
+2. 就绪探测：`GET {url}/models`（有 key 则带 `Authorization: Bearer`），2xx 视为可达；**401/403 立即失败**（`DEPLOY_FAILED`，不重试，与 §5.11 第 3 条同口径）；连接拒绝 / 5xx 在窗口内按退避重试；
+3. `model_name` 给定则校验在列表中（缺失 → 退出 2，detail 列可用模型名）；未给定取列表首项写回；
+4. 写 `deploy-state.json`：`phase=ready`、`release_name` / `namespace` 留空、`pods: []`、`exports` 四件套（`AG_DEPLOY_REF = "service:<host:port>"`），同时写 `exports.env`；
+5. 退出 **0**。
+
+**边界**：不创建任何集群对象 → **不声明 `clean_runner`**（与 mock-deploy 同理，D-75）；不判"服务好用"——可用性归 pre_check（§9.1 Endpoint 语义）。`mock-deploy` 与本契约**完全同源**（同镜像、同脚本），差异只在 `runner.yaml` 的 env 预填与空 `placeholder`（D-80）。
 
 ### 9.4 service-clean 行为契约（finally 语义，§7.6 / §9.1）
 

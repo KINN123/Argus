@@ -7,6 +7,8 @@
 # 59 个设计端点全部在 openapi 实现，allow-missing 白名单保持为空。
 # 2026-11-27：+2（GET /admin/clusters、GET /models?profile=，均已在 openapi 实现），
 # 白名单保持为空。
+# 2026-11-30：D-79~D-82 只改语义描述（exist-deploy / mock 预设 / 平台目录服务 / OIDC 对齐），
+# 端点集合不变（61），白名单保持为空。
 
 design_endpoints=61
 sha256=52597dc0ba247f02952453751feb34f54bf8e03bec80a0d6f593107669a304c3

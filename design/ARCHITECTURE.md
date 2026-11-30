@@ -74,6 +74,7 @@ Argus 是**对内工具**，以下事项已由团队裁决，本文按结论描�
 | **2.0.3** | 2026-11-13 | **D-77：runners 可为 0**——「只验证服务能否启动」（deploy + precheck 探活 + clean）不再要求至少 1 个测试 runner；`deploy` XOR `service` 仍必填其一，上限 200 不变。提交页删除「至少需要 1 个 runner」置灰，空列表给中性说明。另：界面去噪音两轮（规格引用灰字清除、按钮变体约束）、重试回填尾随换行误报修复、编辑器随内容自动长高 |
 | **2.0.6** | 2026-11-26 | **文件预览回归 Task 上下文**：`/tasks/:id/file?path=&attempt=&seq=` 从孤立整页改为覆盖 Task 详情的桌面大弹窗；保留可分享 URL、通用扩展名预览、鉴权下载和关闭返回。所有现有 `/file` 入口共用，不引入 Runner 专属解析 |
 | **2.0.5** | 2026-11-26 | **D-78：提交名称可选**——`task.name` 与 `runners[].name` 均改为可选：Task 名缺省取 Task ID；未命名 runner 的执行行名按解析出的注册表 Runner 名派生（重名追加 `-2`、`-3`…序号，避开用户显式名与 `precheck` 等注入行保留名）。派生名只进执行行（`task_runners` / `tasks.resolved`），`tasks.manifest` 保持提交原文。提交页两个名称输入框去必填（placeholder 提示"留空自动生成"），显式给名时的唯一性 / 保留名 / ≤200 字符（D-58）约束不变 |
+| **2.0.7** | 2026-11-30 | **外接服务回归 runner 化 + 模型目录服务（D-79～D-82）**：① 复活内置 `exist-deploy`（`role: deploy`）——「已有服务」由 runner 承载（探 `/v1/models`、校验模型、导出四件套），`service` 三元组降级为兼容路径（D-79）；② mock 服务升级为**平台常驻组件**，`mock-deploy` 成为 `exist-deploy` 的预设条目（同镜像、预填地址、选中零输入，D-80）；③ `GET /models` 升级为平台目录服务——argusd 本地目录优先、未配置时用 `exist-deploy` 镜像探针兜底（取消 alpine 默认），`runner.yaml.parameters[]` 新增 `enum_source: model_catalog` 供 UI 渲染下拉（D-81）；④ Argus OIDC 配置对齐 Genet OIDC Provider（同一账户体系），新增 `AG_ADMIN_USERS` 兜底无 `groups` 的身份源（D-82） |
 
 ---
 
@@ -327,6 +328,7 @@ AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH / AG_TASK_ID / AG_RUNNER_SE
 - `parameters` 中未声明的 JSONL 字段：平台**放行**；是否允许由 Runner 自行决定。
 - 无业务参数时 `parameters: []`（不得省略），平台只做"是对象"校验。
 - `input_format: yaml / text` 时 `parameters` 必须为 `[]`。
+- `parameters[]` 可带 `enum_source`（2026-11-30，D-81）：唯一取值 `model_catalog`。它**只影响 UI 控件**（下拉数据源来自 `GET /models`），不改变校验深度、不改变输入原文（D-66/D-67 不变）。
 
 `runner.yaml.parameters` 的完整 schema 见附录 C。`placeholder` 必须与 `input_format` 同格式（JSONL 片段 / YAML 片段），UI 用作输入框占位。
 
@@ -950,9 +952,9 @@ Task 报告只做**组织与索引**，不对不同 runner 的指标做加减乘
 
 > **裁决（v2，取代"平台 Deploy/Cleanup 阶段"）：** 与 Genet 的全部交互由**内置 service-deploy / service-clean runner** 执行；平台不再直接调用 Genet，只读取 runner 产出的 `deploy-state.json` 与 exports。
 
-Genet 是服务部署与拆除的唯一职责方，其部署单元是 **Helm release**（D-44 沿用：定位符 = namespace + releaseName；`releaseName = "arg-" + sha256(task_id:attempt_no)[:12]`，必须 `noWait=true`）。内置 runner 的行为契约：
+Genet 是**部署模式**下服务部署与拆除的唯一职责方，其部署单元是 **Helm release**（D-44 沿用：定位符 = namespace + releaseName；`releaseName = "arg-" + sha256(task_id:attempt_no)[:12]`，必须 `noWait=true`）。**外接模式**改由内置 `exist-deploy` 接入一个已存在的服务（不创建任何集群对象，D-79）。三种内置 deploy runner 共用同一套产物契约（`deploy-state.json` + exports 四件套），平台只读产物、不感知具体 runner 名：
 
-**service-deploy（role: deploy）**
+**service-deploy（role: deploy，注册名 `genet-deploy`）**
 
 1. 读取 `/workspace/input/params.yaml`（Genet 部署描述，`input_format: yaml`，平台不解析语义）；
 2. 调 Genet OpenAPI 创建 release（`POST /api/open/helm/uc-packages/{stack|pd}/releases`，D-53）；
@@ -960,14 +962,22 @@ Genet 是服务部署与拆除的唯一职责方，其部署单元是 **Helm rel
 4. 服务 ready → 导出 `AG_SERVED_URL` / `AG_SERVED_MODEL_NAME` / `AG_MODEL_PATH` / `AG_DEPLOY_REF`（releaseName 等），退出 0；
 5. 失败 → 在 `deploy-state.json` 写明归类（`genet_call_failed` → `DEPLOY_FAILED`；`blocked/timeout` → `DEPLOY_BLOCKED`），退出 1 或 2。平台据此映射 Task 终态（§7.5）。
 
-**service-clean（role: clean）**
+**exist-deploy（role: deploy，外接服务接入，D-79）**
+
+1. 读取 `/workspace/input/params.jsonl`（`input_format: jsonl`）：`url`（必填）/ `model_name` / `model_path` / `ready_timeout_seconds`；服务鉴权走 Task 级 secret（`ENDPOINT_API_KEY`，`secret: true`），**不进参数文件**（§12.4）；
+2. 探 `GET {url}/models`（OpenAI 兼容）：2xx 视为服务可达；给了 `model_name` 就校验它出现在列表里（缺失 → 退出 2 参数错误），没给则取列表首项并写回 exports；
+3. 写 `deploy-state.json`（`phase=ready`；`pods` 为空——本 Runner **不创建任何集群对象**）并导出四件套，`AG_DEPLOY_REF` 取 `service:<host:port>` 形态；
+4. 不声明 `clean_runner`（无自有资源，与 mock-deploy 同理，D-75）；超窗未就绪收口 `DEPLOY_BLOCKED(reason=timeout)`；
+5. 提交页的"模型路径"下拉与它**无关**：那是平台目录服务（D-81），提交前就能用，不依赖 Task 是否已提交。
+
+**service-clean（role: clean，注册名 `genet-clean`）**
 
 1. 消费 `AG_DEPLOY_REF` 与 `deploy-state.json` 副本；
 2. 调 `DELETE /api/open/helm/releases/{name}`（**只能**走 Genet OpenAPI，直接 `helm uninstall` 会被 admission webhook 拒绝，D-54）；
 3. 判干净 = `GET 404` + pods 空（D-50/D-54）；幂等：已不存在 = 成功；
 4. finally 语义执行（§7.6）；失败记 `cleanup_failed` + `CLEANUP_FAILED`，不改变 Task 终态，进入 §9.3 重放清单。
 
-**Endpoint 语义**（v1 §9.1 沿用，载体变化）：服务的描述（地址、协议、端口、模型名）只来自两处——service-deploy 的 exports，或提交时静态 `service` 块。它只有两个消费方：pre_check 判服务可用、公共参数投影。不落文件、不跨 Task 传递、不下发给 Runner（Runner 只见 `AG_SERVED_*`）。
+**Endpoint 语义**（v1 §9.1 沿用，载体变化）：服务的描述（地址、协议、端口、模型名）只来自两处——deploy runner（`genet-deploy` / `exist-deploy` / `mock-deploy`）的 exports，或提交时静态 `service` 块（兼容路径，D-79）。它只有两个消费方：pre_check 判服务可用、公共参数投影。不落文件、不跨 Task 传递、不下发给 Runner（Runner 只见 `AG_SERVED_*`）。`endpoint.source` 记**产出它的 deploy runner 名**（历史行可能为 `genet` / `deploy`；静态注入为 `service`）。
 
 ### 9.2 部署 Pod 日志与状态采集
 
@@ -1000,8 +1010,8 @@ Manifest 只描述评测意图、输入和执行环境。**不允许在 Manifest
 | 字段 | 说明 |
 |---|---|
 | `task.name` | 可选（D-78）：Task 名称，用于展示，不参与复用判定；上限 200 字符（D-58）；缺省由平台取 Task ID 作为名称（`tasks.manifest` 保持提交原文） |
-| `deploy` | 与 `service` 二选一；**runner 引用**（`runner`/`version`/`input`，与 `runners[]` 同构）：role=deploy 的内置 Runner 任选（genet-deploy / mock-deploy…，平台不感知具体名字）；`input` 为该 Runner 的输入原文（YAML / JSONL 按 `input_format`，平台不解析）；clean 是否注入由该 Runner 的 `clean_runner` 声明决定（D-70/D-75）。UI 的「已有服务」走 `service` 三元组（2.0.2 起 existing-deploy 退役） |
-| `service` | 与 `deploy` 二选一；外接模式直接给出 `url` / `model_name` / `model_path`，平台作为静态导出注入全部 runner |
+| `deploy` | 与 `service` 二选一；**runner 引用**（`runner`/`version`/`input`，与 `runners[]` 同构）：role=deploy 的内置 Runner 任选（genet-deploy / exist-deploy / mock-deploy…，平台不感知具体名字）；`input` 为该 Runner 的输入原文（YAML / JSONL 按 `input_format`，平台不解析）；clean 是否注入由该 Runner 的 `clean_runner` 声明决定（D-70/D-75）。UI 的「已有服务」走内置 `exist-deploy`（D-79，2026-11-30 起），`service` 三元组仅作兼容路径 |
+| `service` | 与 `deploy` 二选一；**兼容路径**（D-79）：外接模式直接给出 `url` / `model_name` / `model_path`，平台作为静态导出注入全部 runner。新提交的「已有服务」由 `exist-deploy` 承载（它把同样的三元组变成一次真实的接入与校验），本字段只为历史 Task 与"不想多一个 runner 行"的轻量场景保留 |
 | `precheck` | `auto`（默认）/ `off` / 显式对象。`auto`：平台取注册表里**唯一**一个 `role: pre_check` 的 Runner（0 个或多个都拒绝提交），插入测试类 runner 最前面；execution profile 复用首个 test runner 的 profile |
 | `env` | Task 级环境变量，明文，注入该 Task 全部 runner（§12.4） |
 | `secrets` | Task 级敏感值，**只填 Secret 引用**，由平台取值注入，不回显（§12.4） |
@@ -1095,6 +1105,7 @@ task:
 - 路径如何可达由 Runner 决定：镜像内置、Profile 提供的挂载点、或 Runner 自行下载。
 - **统一共享挂载是平台级配置（D-63/D-65 沿用）**：`shared_mounts` 表是运行时真源，executor 渲染所有 runner Job 时读"启用中的行"；管理面端点（列表/维护）+ viewer 只读端点；平台不创建 PV/PVC；与 `runner.yaml.mounts` 或平台保留路径（`/workspace/output`、`/workspace/input`、`/tmp`、`/runner`）同路径 → 提交期 400。
 - **一卷多挂载点（alias_paths，2026-11-27）**：部分存储后端（NFS）同一卷不允许挂两次，一条挂载记录可用 `alias_paths` 声明 Pod 内别名挂载点——渲染层对**同一条 volume** 生成多条 volumeMount（与 §6.8 output/input 复用同一卷声明的先例一致），冲突规则与 `mount_path` 一致。
+- **`/models` 是平台目录服务，不是 Task 能力（D-81，2026-11-30）**：`GET /models` 只读列举"挂到 `/models`（或其别名）的那条共享挂载"下的子目录名，数据源两级——argusd 本地目录（`AG_MODEL_CATALOG_DIR`，运维把同一 PVC 挂进控制面时零 Pod）优先；未配置、或该挂载是运行时新增（本地目录追不上）时，回退一次性探针 Job（镜像 = 内置 `exist-deploy` 镜像，RO 挂 claim，读完即删，不带 `argus.io/managed`）。平台仍不登记模型、不解释格式；`available:false` 时前端回退手输，绝不挡提交。
 - Runner 额外挂载在 `runner.yaml.mounts` 声明：`name` / `mount_path` / `read_only` / `source`（PVC 名，缺省用平台 storage PVC）；挂载失败是运行期事实（`MOUNT_UNAVAILABLE`）。
 - 平台不得为"帮你找数据集"而引入资源登记与解析逻辑。
 
@@ -1180,6 +1191,7 @@ Argus 是对内工具，但**对内部网络与生产主机拥有执行能力**�
 - 每个写操作都要记录操作者（写入 `events.jsonl` 与审计表），**禁止匿名提交**。
 - 服务间调用（Jenkins、Agent）使用统一身份源签发的 JWT + JWKS 校验；控制面 / CLI 调 Genet 的 Open API Key 由 admin 管理（D-48/D-51/D-53 沿用）。
 - 内置 Runner 的变更（service-deploy / service-clean / endpoint-probe）随平台发版走代码评审，不接受运行时上传。
+- **身份源与 Genet 对齐（D-82，2026-11-30）**：Argus 与 Genet 共用同一账户体系——`AG_OIDC_ISSUER` 指向 Genet 的 `oidcProvider.issuerURL`（Genet 作为 OIDC Provider 代理企业统一身份源），不再单独对接企业 IdP。Genet 侧的两个限制决定了 Argus 的兜底：① 它只接受 `oidcProvider.kubernetesClientID` 与 `oauth.clientID` 两个 client（secret 必须严格匹配），独立 client 需 Genet 侧加 `clients[]`；② ID token **不含 `groups`**，因此 Argus 增加 `AG_ADMIN_USERS`（用户名白名单）兜底 admin，角色映射仍优先 `AG_OIDC_ROLE_CLAIM`（默认 `groups`）。Genet 补齐 client 列表与 groups 透传后，Argus 只改配置、不改代码。
 
 ### 12.2 网络与执行边界
 
@@ -1554,6 +1566,11 @@ parameters:
     default: 512
     minimum: 1
     description: "输入长度（tokens）"
+  - name: model_path
+    type: string
+    required: false
+    enum_source: model_catalog   # 可选：UI 下拉数据源（D-81），不改变校验与输入原文
+    description: "容器内模型权重路径；取值可来自 /models 目录列举，也可手填"
 
 env:                          # 运行期环境变量声明（§12.4）
   ENDPOINT_API_KEY:
@@ -1580,7 +1597,7 @@ placeholder: |
 | `mounts` | 否 | 额外挂载声明：`name` / `mount_path` / `read_only` / `source`（PVC 名）；`MOUNT_UNAVAILABLE` 是运行期观测（D-60） |
 | `exports` / `consumes` | 否 | 导出/消费声明（§5.12）；组合期校验闭合与唯一性 |
 | `k8s` | 否 | 受限 K8s 需求，白名单字段。**禁止**完整清单、`privileged`、`hostPath`、`hostNetwork`、自定义 `image` / `command`（§6.8） |
-| `parameters` | 是 | 业务参数 schema（仅 jsonl）：平台校验**类型**与 **required 存在性**，其余归 Runner（§5.4）；`yaml` / `text` 时必须 `[]` |
+| `parameters` | 是 | 业务参数 schema（仅 jsonl）：平台校验**类型**与 **required 存在性**，其余归 Runner（§5.4）；`yaml` / `text` 时必须 `[]`；每项可带 `enum_source: model_catalog`（只影响 UI 下拉控件，D-81） |
 | `env` | 否 | 声明本 Runner **读取**哪些环境变量（§12.4） |
 | `placeholder` | 推荐 | 与 `input_format` 同格式的合法片段，UI 作输入框占位（§5.4） |
 | `outputs` | 禁止 | **不设此字段**。产物契约全局统一：三选一（`result.json` / `result.html` / `result.csv` 至少其一，test/pre_check，不强求 result.json）+ `exports.env` + `raw/`、`logs/` 自由区（§5.3、§5.9） |
@@ -1690,7 +1707,7 @@ placeholder: |
 | D-48 | Genet 身份两类：控制面用 Open API Key，Web 用统一身份源 OIDC | §12.1、§12.2 |
 | D-49 | Volcano 队列直接读 CRD，不经 Genet；轮询 + 15s TTL | §6.9 |
 | D-50 | Genet 取消/卸载：先落意图、后置删除、对账补偿 | §7.6、§9.1 |
-| D-51 | 纯内网部署 + 共用企业统一身份源（Argus 独立 OIDC client） | §12.1 |
+| D-51 | 纯内网部署 + 共用企业统一身份源（Argus 独立 OIDC client）。**v2.0.7 修订：改由 Genet 的 OIDC Provider 承载同一账户体系，见 D-82** | §12.1 |
 | D-52 | Genet 独占池语义是部署前提（Argus 独占自己的 namespace） | §9.1、views/06 |
 | D-53 | Genet openAPI 统一走 `/api/open/*`（Bearer Open API Key） | §9.1 |
 | D-54 | 终态后的卸载只走 Genet OpenAPI DELETE；判干净 = GET 404 + pods 空。**v2 修订：卸载动作由 service-clean runner 执行（见 D-70）** | §7.6、§9.1 |
@@ -1724,8 +1741,12 @@ placeholder: |
 
 | ID | 决策 | 影响段落 |
 |---|---|---|
-| **D-75** | **mock 提供方与 Genet 完全解耦**：mock-deploy 从「genet-deploy 薄壳（env default 指向 fake-genet）」改为独立内置 deploy runner——不做任何部署动作，只探测一个已存在的 OpenAI 兼容 mock 服务（联调环境为 chart 内置 `mock-llm` 组件，`mockLlm.enabled`，tools/mock-llm）并导出四件套；`base_url` 参数可指向任何 OpenAI 兼容端点；超窗收口 `DEPLOY_BLOCKED(reason=timeout)`；不声明 `clean_runner`（常驻共享服务，无可拆除物，与 existing-deploy 同理）。mock-llm 属联调环境组件，生产关闭 | §9.1、§10.1 |
+| **D-75** | **mock 提供方与 Genet 完全解耦**：mock-deploy 从「genet-deploy 薄壳（env default 指向 fake-genet）」改为独立内置 deploy runner——不做任何部署动作，只探测一个已存在的 OpenAI 兼容 mock 服务（联调环境为 chart 内置 `mock-llm` 组件，`mockLlm.enabled`，tools/mock-llm）并导出四件套；`base_url` 参数可指向任何 OpenAI 兼容端点；超窗收口 `DEPLOY_BLOCKED(reason=timeout)`；不声明 `clean_runner`（常驻共享服务，无可拆除物，与 existing-deploy 同理）。mock-llm 属联调环境组件，生产关闭。**v2.0.7 修订：mock-llm 升级为平台常驻组件、mock-deploy 成为 exist-deploy 的预设条目，见 D-80** | §9.1、§10.1 |
 | **D-76** | **UI 重试 = 带参重新提交**：详情页「重试」跳转 `/submit?retry=<task_id>`，用 `GET /tasks/{id}/manifest` 的提交原文回填表单（可修改），提交生成**新 Task（新 ID）**，原 Task 保留不动；attempt 级重放（§7.8）仍保留在 API/CLI（`POST /tasks/{id}/retry`），UI 不再暴露。配套：详情页取消「报告」页签（report.json 只是产物之一，D-74），终态默认「结果」视图（结论 + runner 明细 + 三选一内联渲染 + 产物下载），「事件」并入「执行细节」；`runners.clean_runner` 落库并在 `GET /runners` 回显 | views/07、openapi.yaml |
 | **D-77** | **runners 可为 0**：「测试服务能否启动」（deploy 拉起 + precheck 探活 + 按声明 clean，无任何测试 runner）是常用操作，`runners[]` 下限从 1（D-57）改为 0；`deploy` XOR `service` 必填其一不变（管道永远非空），`maxItems: 200` 不变。提交页允许空 runner 列表直接提交 | openapi.yaml、impl/control-plane.md 提交校验表 |
 | **D-78** | **提交名称可选，缺省自动生成**：`task.name` 与 `runners[].name` 从必填改为可选——Task 名缺省取 Task ID；未命名 runner 的执行行名按解析出的注册表 Runner 名派生（`aisbench-acc`、`aisbench-acc-2`…重名追加序号），派生集合避开用户显式名与注入行保留名（`precheck` / deploy / clean runner 名），显式名永远不被改写。派生名只进执行行（`task_runners` / `tasks.resolved`），`tasks.manifest` 保持提交原文不回填；显式给名时的唯一性、保留名、D-58 上限约束不变。提交页两个名称输入框去必填并提示"留空自动生成" | §10.1、views/07、views/03、openapi.yaml |
+| **D-79** | **「已有服务」回归 deploy runner（`exist-deploy`）**：新增内置 `exist-deploy`（`role: deploy`，`input_format: jsonl`，参数 `url` / `model_name` / `model_path` / `ready_timeout_seconds`；服务鉴权走 Task 级 secret `ENDPOINT_API_KEY`）——探 `{url}/models` 校验服务可达与模型存在，写 `deploy-state.json`（`phase=ready`，`pods` 为空）、导出四件套、不声明 `clean_runner`（不创建任何集群对象）。`service` 三元组降级为**兼容路径**（历史 Task 与"不想多一个 runner 行"的轻量场景保留，语义仍是"序号 0 的静态导出"）。理由：已有服务与平台部署在管道里同形（同一套 runner 行、日志、取消/重试、拓扑），且提交期就能发现 URL 不可达 / 模型不存在。`endpoint.source` 语义同步为"产出该端点的 deploy runner 名"（历史行可能为 `genet` / `deploy`，静态注入为 `service`） | §9.1、§10.1、views/02、views/07、openapi.yaml |
+| **D-80** | **mock 服务升级为平台常驻组件，mock-deploy 成为 exist-deploy 的预设**：`mock-llm` 从"联调组件、生产必关"改为**平台安装即带的常驻服务**（chart 默认开启、Service 名固定）；`mock-deploy` 与 `exist-deploy` **共用同一镜像与同一实现**，只是 `runner.yaml` 预填地址、`placeholder` 为空——选 mock 不需要填任何输入。注册表仍是两个条目（平台不感知具体名字，D-70 不变）。mock 服务不属任何 Task 的拓扑：Task 私有服务与 fresh deploy（D-69）只约束被测服务 | §9.1、§10.1、06 |
+| **D-81** | **`/models` 升级为平台目录服务 + `parameters[].enum_source` 扩展**：`GET /models` 是平台能力、不是 Task 内 runner——数据源两级：argusd 本地目录（`AG_MODEL_CATALOG_DIR`，运维把同一 PVC 挂进控制面时零 Pod）优先；未配置、或该挂载是运行时新增（本地目录追不上，D-65）时回退一次性探针 Job（镜像 = 内置 `exist-deploy` 镜像，**取消 `alpine:3.20` 默认**，内网只需一个镜像仓库）。`runner.yaml.parameters[]` 新增可选 `enum_source`（唯一取值 `model_catalog`）：注册校验只认该值，UI 据此渲染"下拉 + 自定义路径"控件；平台仍不解析参数语义、不改输入原文（D-66/D-67 不变）。`available:false` 时前端自动回退手输，绝不挡提交 | §5.4、§10.4、附录 C、views/07、openapi.yaml |
+| **D-82** | **Argus OIDC 配置对齐 Genet（同一账户体系）**：`AG_OIDC_ISSUER` 指向 Genet 的 `oidcProvider.issuerURL`（Genet 作为 OIDC Provider 代理企业统一身份源），取代 D-51"独立对接企业 IdP"的口径。Genet 侧硬约束决定 Argus 兜底：① 只接受 `oidcProvider.kubernetesClientID` 与 `oauth.clientID` 两个 client（secret 严格匹配），独立 client 需 Genet 侧加 `clients[]`；② ID token **不含 `groups`**，故新增 `AG_ADMIN_USERS` 用户名白名单兜底 admin，角色映射仍优先 `AG_OIDC_ROLE_CLAIM`（默认 `groups`）。Genet 补齐后 Argus 只改配置、不改代码 | §12.1、views/07、06 §6.1 |
 

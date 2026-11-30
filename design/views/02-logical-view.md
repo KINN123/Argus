@@ -51,7 +51,8 @@ erDiagram
 
 | 概念 | 归属 | 平台只做什么 |
 |---|---|---|
-| Genet Deployment | Genet | 由**内置 service-deploy / service-clean runner** 调用；平台不直连 Genet，只读取 runner 产出的 `deploy-state.json` 与 exports；不解释拓扑、不自行判定就绪（§9.1、D-70） |
+| Genet Deployment | Genet | 由**内置 deploy / clean runner**（`genet-deploy` / `genet-clean`）调用；平台不直连 Genet，只读取 runner 产出的 `deploy-state.json` 与 exports；不解释拓扑、不自行判定就绪（§9.1、D-70） |
+| 已有服务（外接） | 服务提供方 | 由内置 `exist-deploy`（D-79）接入：探 `{url}/models` 校验可达与模型存在、导出四件套、**不创建任何集群对象**；`service` 三元组是它的兼容替代（静态注入，无 runner 行） |
 | K8s Job / Pod | K8s | 渲染、创建、观测、删除；不把 Job 当状态源 |
 | Runner 镜像与测试算法 | Runner 维护者 | 按 `runner.yaml.entry`（exec form）启动，argv 恒空；不拼装命令、不解析参数与指标 |
 
@@ -416,7 +417,8 @@ type RunnerCatalog interface {
 |---|---|---|---|
 | Runner | 输入文件（`AG_PARAMS_FILE`）、env（元信息 + `AG_SERVED_*` 公共参数 + exports 注入 + secrets）、`/workspace/output` | 退出码 + 三选一产物（`result.json` / `result.html` / `result.csv` 至少其一，D-74）+ `exports.env` | 不解析参数语义、不校验指标、不判达标、不拼装命令（argv 恒空） |
 | Executor | Job Spec 2.0（附录 B：`args` 恒空、mounts 含 input） | Job/Pod 事实 + 日志流 | 不做业务状态判断 |
-| Genet | 部署描述 / `AG_DEPLOY_REF`（经内置 service-deploy / service-clean runner） | `deploy-state.json` + exports 四件套 | 平台不直连；不解释拓扑、不自行判定就绪 |
+| Genet | 部署描述 / `AG_DEPLOY_REF`（经内置 deploy / clean runner） | `deploy-state.json` + exports 四件套 | 平台不直连；不解释拓扑、不自行判定就绪 |
+| 已有服务 | `url` / `model_name` / `model_path`（经内置 `exist-deploy`；鉴权走 Task secret `ENDPOINT_API_KEY`） | `deploy-state.json`（`phase=ready`，`pods` 空）+ exports 四件套 | 不创建集群对象、不判服务"好用"（可用性归 pre_check） |
 | K8s/Volcano | Job/Pod/Queue | 调度事实 | 不写回调度器、不插队 |
 | 下游 | Task id | report / artifact / events | 不做 Gate 判定、不做 BI |
 
@@ -430,4 +432,6 @@ type RunnerCatalog interface {
 | 新错误码 | 附录 D + 迁移；`error.code` 是自由字符串但只允许枚举值 | 无结构变更 |
 | 新状态 | 追加转移表 + CHECK + 前端映射 | 属契约变更，走 §15 |
 | Matrix 展开 | 提交前的纯函数（输入矩阵 → 多个 runner 的 `input`） | 不改状态机 |
+| 外接服务 runner 化 | 内置 `exist-deploy`（D-79）：探 `/v1/models` + 导出四件套；`service` 三元组保留为兼容路径 | 不改状态机，只多一个内置 deploy runner |
+| 新 deploy 形态（如 Genet Deployment） | 再加一个内置 `role: deploy` runner（D-70 的平台不感知原则不变） | 不改状态机 |
 | 指标入 MongoDB | 报告生成时写一份到 Mongo（P1） | 不改 Task/runner 模型 |
