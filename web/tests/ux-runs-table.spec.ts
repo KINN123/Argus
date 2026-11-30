@@ -61,8 +61,16 @@ test('① 分页栏：共 N 条 / 每页条数 / 页码 / 下一页都进 URL', 
   await page.getByTestId('page-size').selectOption('10')
   await expect(page).toHaveURL(/page_size=10/)
   await expect(page).not.toHaveURL(/\bpage=/)
-  const callsAfterSize = await runsCalls(page)
-  expect(callsAfterSize.at(-1)).toMatchObject({ page: 1, page_size: 10 })
+  // 请求是异步的（URL 先变），CI 负载下要等一拍——直接读数组会拿到 undefined（曾两次在 CI 抖红）
+  await expect
+    .poll(
+      async () => {
+        const last = (await runsCalls(page)).at(-1)
+        return last ? `${last.page}/${last.page_size}` : ''
+      },
+      { message: '切每页条数应请求 page=1, page_size=10' },
+    )
+    .toBe('1/10')
 
   // 行数 = 每页 10 条
   await expect(page.locator('tbody tr')).toHaveCount(10)
@@ -75,7 +83,15 @@ test('① 分页栏：共 N 条 / 每页条数 / 页码 / 下一页都进 URL', 
   await expect
     .poll(async () => page.locator('tbody tr td a').first().innerText(), { message: '第 2 页首行应该换人' })
     .not.toBe(firstRowBefore)
-  expect((await runsCalls(page)).at(-1)).toMatchObject({ page: 2, page_size: 10 })
+  await expect
+    .poll(
+      async () => {
+        const last = (await runsCalls(page)).at(-1)
+        return last ? `${last.page}/${last.page_size}` : ''
+      },
+      { message: '下一页应请求 page=2, page_size=10' },
+    )
+    .toBe('2/10')
 
   // 点页码 1 回第 1 页（page=1 会被归一成不带 page）
   await page.getByTestId('page-1').click()
@@ -111,8 +127,11 @@ test('② 表头漏斗：勾选提交人后请求带多值参数，行数变化�
   await expect(page.getByTestId('facet-panel-提交人')).toHaveCount(0)
   await expect(trigger).toHaveAttribute('aria-expanded', 'false')
 
-  const calls = await runsCalls(page)
-  expect(String(calls.at(-1)?.submitter)).toContain('陈一鸣')
+  await expect
+    .poll(async () => String((await runsCalls(page)).at(-1)?.submitter ?? ''), {
+      message: '筛选请求应带 submitter',
+    })
+    .toContain('陈一鸣')
   await expect(page.locator('tbody tr')).toHaveCount(count)
   await expect(page.getByTestId('pagination-total')).toHaveText(`共 ${count} 条`)
 
@@ -252,9 +271,20 @@ test('⑥ 列筛选候选值随其它列变化（facets 每次筛选都重拉）
   const after = await page.locator('[data-testid^="facet-option-状态-"]').count()
   expect(after).toBeLessThanOrEqual(before)
 
-  // facets 请求确实带了当前过滤条件
-  const facetCalls = await page.evaluate(() => (window as unknown as { __facets: Array<Record<string, unknown>> }).__facets)
-  expect(String(facetCalls.at(-1)?.submitter)).toContain('dev')
+  // facets 请求确实带了当前过滤条件（同样等一拍：请求异步）
+  await expect
+    .poll(
+      async () =>
+        String(
+          (
+            await page.evaluate(
+              () => (window as unknown as { __facets: Array<Record<string, unknown>> }).__facets,
+            )
+          ).at(-1)?.submitter ?? '',
+        ),
+      { message: 'facets 请求应带当前过滤条件' },
+    )
+    .toContain('dev')
 })
 
 test('⑦ D-62：/runs 兼容重定向到概览，query 原样保留且筛选生效', async ({ page }) => {
