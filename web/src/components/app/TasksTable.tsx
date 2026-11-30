@@ -5,7 +5,7 @@ import type { ColumnDef } from '@tanstack/react-table'
 import { api } from '@/api'
 import { toApiError } from '@/api/client'
 import type { ApiErrorBody, Task, TaskFacets } from '@/api/types'
-import { TaskStatusBadge } from '@/components/app/StatusBadge'
+import { TaskStatusDot } from '@/components/app/StatusBadge'
 import { Button } from '@/components/ui/button'
 import { Card, CardHeader } from '@/components/ui/card'
 import { DataTable } from '@/components/ui/data-table'
@@ -58,7 +58,7 @@ function pickPageSize(raw: string | null): number {
   return (PAGE_SIZES as readonly number[]).includes(value) ? value : DEFAULT_PAGE_SIZE
 }
 
-/** 进度与结论分列：条形图只表达完成比例，不参与成功/失败判定。 */
+/** 进度与结论分列：条形图只表达完成比例（统一主色），成功/失败由状态列承载，不在这里重复染色。 */
 function ProgressCell({ task }: { task: Task }) {
   const headline = progressHeadline({
     status: task.status,
@@ -70,7 +70,17 @@ function ProgressCell({ task }: { task: Task }) {
   const ended = (counts?.succeeded ?? 0) + (counts?.failed ?? 0) + (counts?.skipped ?? 0) + (counts?.canceled ?? 0)
   const total = counts?.total ?? 0
   const percent = total > 0 ? Math.round((ended / total) * 100) : 0
-  const tone = task.status === 'failed' || task.status === 'service_unavailable' ? 'bg-danger' : task.status === 'succeeded' ? 'bg-success' : 'bg-primary'
+  // 进度条按状态语义染色（GPT 复核建议）：蓝=进行中、绿=成功、红=失败、琥珀=暂不可用、灰=取消/未开始
+  const tone =
+    task.status === 'succeeded'
+      ? 'bg-success'
+      : task.status === 'failed'
+        ? 'bg-danger'
+        : task.status === 'service_unavailable'
+          ? 'bg-warn'
+          : task.status === 'canceled'
+            ? 'bg-fg-3'
+            : 'bg-primary'
   return (
     <div className="min-w-[8rem]" data-testid={`task-progress-${task.id}`}>
       <span className="whitespace-nowrap text-xs font-medium text-fg">{headline}</span>
@@ -220,7 +230,7 @@ export function TasksTable() {
             />
           ),
         },
-        cell: ({ row }) => <TaskStatusBadge status={row.original.status} />,
+        cell: ({ row }) => <TaskStatusDot status={row.original.status} />,
       },
       {
         id: 'runners',

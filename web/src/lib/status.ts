@@ -22,7 +22,8 @@ export const TASK_STATUS_META: Record<TaskStatus, StatusMeta> = {
   running: { label: '执行中', tone: 'info' },
   succeeded: { label: '成功', tone: 'ok' },
   failed: { label: '失败', tone: 'err' },
-  service_unavailable: { label: '服务不可用', tone: 'err' },
+  // 服务不可用 = 受理了但没就绪（可重试，§7.5）——与"失败"（终态错误）区分开，琥珀而非红
+  service_unavailable: { label: '服务不可用', tone: 'warn' },
   cancelling: { label: '取消中', tone: 'warn' },
   canceled: { label: '已取消', tone: 'muted' },
 }

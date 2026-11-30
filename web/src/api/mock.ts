@@ -2771,10 +2771,11 @@ export const mockApi: Api = {
     const active = tasks.filter((t) => !isTerminalTask(t.status))
     const terminal = tasks.filter((t) => isTerminalTask(t.status))
     const succeeded = terminal.filter((t) => t.status === 'succeeded').length
-    const queuedRunners = active.reduce(
-      (sum, t) => sum + (t.runner_counts?.pending ?? 0) + (t.runner_counts?.running ?? 0),
-      0,
-    )
+    // 口径与 real.ts / 排队条对齐：只数 status=queued 的 runner 行，不含 pending/running
+    const queuedRunners = active.reduce((sum, t) => {
+      const runners = state.attemptRunners[`${t.id}:${t.current_attempt}`] ?? []
+      return sum + runners.filter((r) => r.status === 'queued').length
+    }, 0)
     const dayAgo = Date.now() - 24 * 3600 * 1000
     const failed24h = tasks.filter(
       (t) =>

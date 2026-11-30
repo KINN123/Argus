@@ -491,6 +491,8 @@ export function SubmitPage() {
         deployIssueCount === 0
   const runnerReady = runnerDrafts.every((draft) => draft.input.trim().length > 0) && runnerIssueCount === 0
   const validateState: 'ok' | 'bad' | 'idle' = dryRunOk === true ? 'ok' : dryRunOk === false ? 'bad' : 'idle'
+  /** 右栏进度：三项检查里已完成几项（GPT 复核建议：给面板一个完成度，而不是三个空心圆） */
+  const readyCount = [serviceReady, runnerReady, validateState === 'ok'].filter(Boolean).length
 
   // 列表到达后的默认选择：Genet（用户裁决默认服务来源）；没有 deploy runner 时回外接。
   // 用函数式更新：目录到达与用户点「已有服务」可能在同一帧发生，闭包里的 deployRunnerName
@@ -883,7 +885,7 @@ export function SubmitPage() {
       <Card data-testid="submit-source-card">
         <CardHeader
           tone="primary"
-          title={<span className="flex items-center gap-2"><span className="grid size-6 place-items-center rounded-full bg-primary-weak text-2xs text-primary-text">1</span>选择服务来源</span>}
+          title="01 · 选择服务来源"
         />
         <CardBody className="flex flex-col gap-3">
           <div className="grid grid-cols-2 gap-3" data-testid="source-mode" role="group" aria-label="服务来源形态">
@@ -906,6 +908,7 @@ export function SubmitPage() {
                 >
                   <Icon className={cn('mt-0.5 size-4 shrink-0', active ? 'text-primary-text' : 'text-fg-3')} aria-hidden />
                   <span><span className="block text-sm font-medium">{option.title}</span><span className="mt-0.5 block text-2xs text-fg-3">{option.description}</span></span>
+                  {active ? <CheckCircle2 className="ml-auto size-4 shrink-0 text-primary-text" aria-hidden /> : null}
                 </button>
               )
             })}
@@ -977,7 +980,30 @@ export function SubmitPage() {
                     <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-fg-3">
                       <span className="font-mono">{deployRunnerObj.input_format}</span><span aria-hidden>·</span>
                       <span data-testid="deploy-clean-tag">{deployRunnerObj.clean_runner ? `完成后自动清理：${deployRunnerObj.clean_runner}` : '无 clean 阶段'}</span>
-                      <Button size="sm" variant="ghost" className="ml-auto -my-1" data-testid="deploy-runner-detail" aria-label="查看服务来源的 Runner 详情" onClick={() => setDetailRunner(deployRunnerObj.name)}>参数与详情</Button>
+                      <span className="ml-auto flex items-center gap-1">
+                        {deployRunnerObj?.placeholder ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="-my-1"
+                            data-testid="deploy-fill-example"
+                            icon={<Wand2 className="size-3" aria-hidden />}
+                            onClick={fillDeployExample}
+                          >
+                            填入示例
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="-my-1"
+                          data-testid="deploy-runner-detail"
+                          aria-label="查看服务来源的 Runner 详情"
+                          onClick={() => setDetailRunner(deployRunnerObj.name)}
+                        >
+                          参数与详情
+                        </Button>
+                      </span>
                     </div>
                   ) : null}
                   </>
@@ -994,14 +1020,6 @@ export function SubmitPage() {
                   </div>
                 ) : (
                   <>
-                {!serviceViaRunner ? (
-                <div className="mt-2 flex items-center gap-2">
-                  <span className="text-xs font-medium text-fg-2">{deployIsYaml ? '部署描述 YAML' : deployParamForm ? '接入参数' : 'deploy 输入（JSONL）'} <span className="text-danger-text">*</span></span>
-                  {deployRunnerObj?.placeholder ? (
-                    <Button size="sm" variant="ghost" className="ml-auto -my-1" data-testid="deploy-fill-example" icon={<Wand2 className="size-3" aria-hidden />} onClick={fillDeployExample}>填入示例</Button>
-                  ) : null}
-                </div>
-                ) : null}
                 {deployIsYaml ? (
                   <>
                     {/* CodeMirror 6：真语法高亮 + 行号 + 横向滚动；语法错误按行列标行 */}
@@ -1163,7 +1181,7 @@ export function SubmitPage() {
       <Card data-testid="submit-runners-card">
         <CardHeader
           tone="primary"
-          title={<span className="flex items-center gap-2"><span className="grid size-6 place-items-center rounded-full bg-primary-weak text-2xs text-primary-text">2</span>配置测试</span>}
+          title="02 · 配置测试"
         />
         <CardBody className="flex flex-col gap-3">
           {/*
@@ -1244,13 +1262,13 @@ export function SubmitPage() {
                 data-testid={`runner-row-${index + 1}`}
                 className={cn(
                   'rounded-md border p-3 transition-colors duration-150',
-                  activeDraft?.key === draft.key ? 'border-primary/40 bg-primary-weak/30' : 'border-line-soft',
+                  activeDraft?.key === draft.key ? 'border-line-strong' : 'border-line-soft',
                 )}
                 onClick={() => setActiveKey(draft.key)}
                 onFocusCapture={() => setActiveKey(draft.key)}
               >
                 <div className="mb-3 flex items-center gap-2">
-                  <span className="grid size-5 shrink-0 place-items-center rounded-full bg-primary-weak text-2xs text-primary-text">{index + 1}</span>
+                  <span className="grid size-5 shrink-0 place-items-center rounded-full bg-surface-2 text-2xs text-fg-3">{index + 1}</span>
                   <span className="text-xs font-medium text-fg-2">Runner {index + 1}</span>
                   {issues.some((issue) => issue.path.startsWith(`task.runners[${index}]`)) ? <Badge tone="err">有校验问题</Badge> : null}
                   <Button size="sm" variant="ghost" className="ml-auto -my-1" aria-label={`移除 runner ${index + 1}`} data-testid={`remove-runner-${index + 1}`} onClick={() => removeRunner(index)}>移除</Button>
@@ -1533,7 +1551,7 @@ export function SubmitPage() {
         </div>
 
         <Card data-testid="submit-footer" className="sticky top-4">
-          <CardHeader title="提交检查" />
+          <CardHeader title="03 · 提交检查" sub={`已完成 ${readyCount}/3 项`} />
           <CardBody className="flex flex-col gap-4">
             {[
               {
@@ -1561,7 +1579,7 @@ export function SubmitPage() {
             {blocked || submitDisabled ? <p className="text-2xs text-danger-text">{blocked ?? submitTitle}</p> : null}
             <div className="grid grid-cols-[1fr_1.35fr] gap-2 border-t border-line-soft pt-4">
               <Button data-testid="validate-task" variant="secondary" loading={dryRunning} disabled={submitDisabled} aria-disabled={submitDisabled} title={submitTitle} onClick={() => void onDryRun()}>校验</Button>
-              <Button variant="primary" data-testid="submit-task" loading={submitting} disabled={submitDisabled} aria-disabled={submitDisabled} title={submitTitle} icon={<Play className="size-3.5" aria-hidden />} onClick={() => void onSubmit()}>提交 Task</Button>
+              <Button variant={submitDisabled ? 'secondary' : 'primary'} data-testid="submit-task" loading={submitting} disabled={submitDisabled} aria-disabled={submitDisabled} title={submitTitle} icon={<Play className="size-3.5" aria-hidden />} onClick={() => void onSubmit()}>提交 Task</Button>
             </div>
           </CardBody>
         </Card>

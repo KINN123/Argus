@@ -64,15 +64,14 @@ export function DashboardPage() {
           </>
         ) : (
           <>
-            <KpiCard label="进行中 Task" value={formatNumber(stats?.active_tasks ?? 0)} tone="blue" />
-            <KpiCard label="排队 runner" value={formatNumber(stats?.queued_runners ?? 0)} tone="ink" />
+            <KpiCard label="进行中 Task" value={formatNumber(stats?.active_tasks ?? 0)} />
+            <KpiCard label="待调度 Runner" value={formatNumber(stats?.queued_runners ?? 0)} />
             <KpiCard
               label="成功率（终态 Task）"
               value={stats?.success_rate == null ? '—' : `${Math.round(stats.success_rate * 100)}%`}
               hint={`24h 失败 ${formatNumber(stats?.failed_24h ?? 0)}`}
-              tone="green"
             />
-            <KpiCard label="已注册 Runner" value={formatNumber(stats?.runner_count ?? 0)} tone="amber" />
+            <KpiCard label="已注册 Runner" value={formatNumber(stats?.runner_count ?? 0)} />
           </>
         )}
       </section>
@@ -81,7 +80,7 @@ export function DashboardPage() {
       {waitingRunners.length > 0 ? (
         <div
           data-testid="queue-summary"
-          className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface px-4 py-2.5 text-2xs text-fg-3 shadow-xs"
+          className="flex flex-wrap items-center gap-2 rounded-lg bg-surface-2 px-4 py-2 text-2xs text-fg-3"
         >
           <span className="text-fg-2">排队中的 runner：{waitingRunners.length} 个</span>
           <span aria-hidden>·</span>
