@@ -470,10 +470,15 @@ export function SubmitPage() {
   const validateState: 'ok' | 'bad' | 'idle' = dryRunOk === true ? 'ok' : dryRunOk === false ? 'bad' : 'idle'
 
   // 列表到达后的默认选择：Genet（用户裁决默认服务来源）；没有 deploy runner 时回外接。
+  // 用函数式更新：目录到达与用户点「已有服务」可能在同一帧发生，闭包里的 deployRunnerName
+  // 还是 null —— 直接 set 会把用户刚切到的 service 形态覆盖成 genet-deploy（曾抖红 CI）。
   useEffect(() => {
-    if (deployRunnerName !== null) return
     if (runners.loading) return
-    setDeployRunnerName(defaultDeployRunnerName)
+    setDeployRunnerName((prev) => {
+      if (prev !== null) return prev
+      if (sourceMode === 'service') return existDeployRunner?.name ?? ''
+      return defaultDeployRunnerName
+    })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runners.loading, runnerList])
 
