@@ -38,9 +38,12 @@ var wantRunnerEdges = []struct {
 	{RunnerPreparing, RunnerRunning, "Start"},
 	{RunnerPreparing, RunnerFailed, "Fail"},
 	{RunnerPreparing, RunnerCanceled, "Cancel"},
+	// D-84 手动跳过（02 §2.2 T12/T13）：preparing/running 也能 → skipped
+	{RunnerPreparing, RunnerSkipped, "Skip"},
 	{RunnerRunning, RunnerSucceeded, "Succeed"},
 	{RunnerRunning, RunnerFailed, "Fail"},
 	{RunnerRunning, RunnerCanceled, "Cancel"},
+	{RunnerRunning, RunnerSkipped, "Skip"},
 }
 
 func TestTransitionTable_TaskMatchesDesign(t *testing.T) {
@@ -102,6 +105,7 @@ func TestTransitionTable_IllegalEdgesRejected(t *testing.T) {
 		{RunnerPending, RunnerCanceled},  // 同上
 		{RunnerFailed, RunnerQueued},     // **重试回路不存在**（D-69）
 		{RunnerSkipped, RunnerQueued},    // skipped 是终态（重试 = 整 Task 新 attempt）
+		{RunnerSkipped, RunnerSkipped},   // 已跳过不可再跳（D-84：幂等在 store 层按状态判，不走转移）
 		{RunnerSucceeded, RunnerFailed},  // 终态不可逆
 		{RunnerRunning, RunnerPreparing}, // 回退
 	}

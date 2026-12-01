@@ -87,7 +87,7 @@ erDiagram
 | `on_failure` | text | 否 | 创建 | 取 Runner 声明与 Manifest 的**更严者**（§7.3）；之后只读 |
 | `timeout_seconds` | int | 否 | 创建 | 平台默认 + Manifest `runners[].timeout_seconds` 覆盖；执行期只读（§6.6） |
 | `status` | text | 否 | 状态机 | 8 值枚举（§3.2）；**没有重试回路**（FAILED 是终态，§7.8） |
-| `status_reason` | text | 是 | 状态机 | 仅 `skipped` 必填（`upstream_abort` / `canceled`，D-06） |
+| `status_reason` | text | 是 | 状态机 | 仅 `skipped` 必填（`upstream_abort` / `canceled` / `manual_skip`，D-06 / D-84） |
 | `waiting_reason` | text | 是 | 调度 | 仅展示；`queued` 必带，5 值枚举（§6.9、C-4.7：`slot_waiting` / `global_limit` / `queue_full` / `insufficient_resources` / `gang_pending`） |
 | `endpoint_key` | text | 是 | exports 收割 / service 提交回填 | 外接模式互斥键；部署模式在 deploy exports 收割后回填（§4.3） |
 | `endpoint_exclusive` | boolean | 否 | 创建 | 来自 Runner 声明；**仅外接模式有效**（§6.7） |
@@ -167,7 +167,7 @@ erDiagram
 -- task_runners.status:  pending|queued|preparing|running|succeeded|failed|skipped|canceled
 -- task_attempts.status: running|succeeded|failed|canceled
 -- task_runners.waiting_reason: slot_waiting|global_limit|queue_full|insufficient_resources|gang_pending（§6.9 / C-4.7）
--- task_runners.status_reason(skipped): upstream_abort|canceled
+-- task_runners.status_reason(skipped): upstream_abort|canceled|manual_skip（D-84）
 
 CREATE TABLE tasks (
   id               text PRIMARY KEY,                        -- t-YYYYMMDD-XXXX
@@ -255,7 +255,7 @@ CREATE TABLE task_runners (
   CONSTRAINT task_runners_status_ck CHECK (status IN (
     'pending','queued','preparing','running','succeeded','failed','skipped','canceled')),
   CONSTRAINT task_runners_skipped_reason_ck CHECK (status <> 'skipped' OR status_reason IN (
-    'upstream_abort','canceled')),
+    'upstream_abort','canceled','manual_skip')),  -- manual_skip: D-84
   CONSTRAINT task_runners_waiting_ck CHECK (waiting_reason IS NULL OR waiting_reason IN (
     'slot_waiting','global_limit','queue_full','insufficient_resources','gang_pending')),
   CONSTRAINT task_runners_seq_uq_ck CHECK (seq > 0)

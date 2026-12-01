@@ -116,7 +116,7 @@ Bearer JWT——此前只能手动抠 `ag_session` Cookie（8h TTL、写操作�
 | 组 | viewer | operator | admin |
 |---|---|---|---|
 | `GET /tasks*`、`/runners*`、`/profiles`、`/clusters`、`/queue-status`、`/meta`、`/me` | ✅ | ✅ | ✅ |
-| `POST /tasks`、`POST /tasks/{id}/cancel`、`POST /tasks/{id}/retry`、`POST /tasks/{id}/clean` | — | ✅ | ✅ |
+| `POST /tasks`、`POST /tasks/{id}/cancel`、`POST /tasks/{id}/retry`、`POST /tasks/{id}/clean`、`POST /tasks/{id}/runners/{seq}/skip` | — | ✅ | ✅ |
 | `GET /secrets` | — | ✅ | ✅ |
 | `/tokens*`（自己的 PAT，D-83） | ✅ | ✅ | ✅ |
 | `/admin/tokens*`（任意人的 PAT，审计/应急吊销） | — | — | ✅ |
@@ -321,6 +321,7 @@ task:
 | `GET` | `/tasks/facets` | Excel 式列筛选的候选值：`status` / `submitter` / `runner` 各值**及计数**（同一套过滤参数） | 200 |
 | `GET` | `/tasks/{id}` | 详情 + attempt 列表 + 最新 attempt 的 runner 摘要 | 200 |
 | `POST` | `/tasks/{id}/cancel` | 取消（终止当前 runner → 执行 service-clean → 落 `canceled`，§7.6） | 202 |
+| `POST` | `/tasks/{id}/runners/{seq}/skip` | **手动跳过单个 runner**（D-84）：`pending|queued|preparing|running → skipped`（`status_reason=manual_skip`），Task 继续推进 `seq+1`；`running`/`preparing` 的先 foreground 删 Job。`role: clean` 不可跳 → 409 `CONFLICT detail.reason=clean_not_skippable`；已终态 → 409 `CONFLICT` | 202 |
 | `POST` | `/tasks/{id}/retry` | **整 Task 新 attempt**（全量重跑含 fresh deploy，D-69）；attempt 达上限 → 409 `ATTEMPT_EXHAUSTED` | 202 |
 | `POST` | `/tasks/{id}/clean` | **重放 service-clean**（泄漏兜底的 REST 形态，`argus clean --task` 的底层；§9.3 / D-72）：用落档的 deploy 导出重新拉起一次内置 service-clean Job。请求体可选 `{attempt?, force?}`（`attempt` 缺省 = 最后一个 attempt）。无部署 / 已有成功 clean 且未 `force` / Task 非终态 / 重放已在进行 → 409 `CONFLICT`；重放失败**不改 Task 终态**（只发 `cleanup_failed` 事件，复用 `runner_started/runner_finished`，无新事件类型） | 202 |
 | `GET` | `/tasks/{id}/events` | SSE（`Last-Event-ID`） | 200 |
@@ -547,6 +548,7 @@ data: {"seq":43,"type":"runner_finished","task_id":"t-20261110-0001","attempt_no
 | 操作 | 前置 | 返回 | 重复调用 |
 |---|---|---|---|
 | `cancel task` | 非终态 | 202 + `{task_id,status:"cancelling"}` | 已是 `cancelling/canceled` 返回 200 同状态 |
+| `skip runner`（`POST /tasks/{id}/runners/{seq}/skip`，D-84） | Task 非终态；runner 非终态；`role ≠ clean` | 202 + `{task_id, attempt_no, seq, status:"skipped", reason:"manual_skip"}` | 已 `skipped` → 200 同状态；其他终态 → 409 `CONFLICT`；`clean` → 409 `CONFLICT detail.reason=clean_not_skippable` |
 | `retry task` | Task 终态且未达 attempt 上限 | 202 + `{task_id, attempt_no, status:"queued"}`（新 attempt 全量重跑含 fresh deploy） | attempt 达上限 → 409 `ATTEMPT_EXHAUSTED`；已在执行 → 409 `CONFLICT` |
 | `replay clean`（`POST /tasks/{id}/clean`） | 目标 attempt 含部署、无成功 clean 记录（或显式 `force`）、Task 终态 | 202 + `{task_id, attempt_no, runner:{seq,name,status}}`（重放执行定位） | 无部署 `no_deploy` / `provider=existing`（无可拆除对象）`nothing_to_clean` / 已有成功记录 `clean_already_verified`（未 force）/ 非终态 `task_running` / 重放进行中 `clean_replay_in_progress` → 409 `CONFLICT`；重放失败不改终态，可再次重放 |
 

@@ -513,6 +513,109 @@ func firstRunnerFailure(runs []RunnerRun) *domain.Failure {
 	return any
 }
 
+// ---- 手动跳过（D-84）------------------------------------------------------
+
+// SkipResult 汇报跳过结果。
+type SkipResult struct {
+	// Applied=true 表示本次调用落了终态；false = 已是 skipped（幂等，状态不变）。
+	Applied bool
+	// WasActive=true 表示跳过前处于 preparing/running——Job 已创建，调用方必须 foreground 删 Job。
+	WasActive bool
+	// NextQueued 是串行放行的下一条执行记录（恰一条；管道末尾为 nil）。
+	NextQueued *domain.RunnerKey
+	// TaskTerminal / TaskStatus：跳过后管道全部终态 → Task 落终态（skipped 不计入 executed）。
+	TaskTerminal bool
+	TaskStatus   domain.TaskStatus
+}
+
+// ErrCleanNotSkippable：role=clean 是收口动作，不可跳（D-84 ④）。API 层映射 409 detail.reason。
+var ErrCleanNotSkippable = errors.New("store: clean runner is not skippable")
+
+// SkipRunnerRun 手动跳过一个 runner（D-84，02 §2.2 T11–T13）：pending|queued|preparing|running
+// → skipped(reason=manual_skip)，Task 继续推进。
+//
+// 与 FinishRunnerRun 的区别：**不触发 abort_task 传播**——即使跳过的是 pre_check，后续 runner
+// 照常放行（用户显式决定继续，高于 on_failure 策略）；skipped 不计入 Task 结局判定的 executed，
+// 被跳过的 runner 不影响 Task 成败。
+//
+// 一个事务内：
+//  1. 锁 Task；校验 Task 非终态、runner 非终态、role ≠ clean；
+//  2. CAS 执行记录 → skipped（reason=manual_skip；先落库者胜，冲突按幂等）；
+//  3. 下一条执行记录置 queued（严格串行推进）；
+//  4. 管道全部终态 → DecideTaskOutcome 判 Task 终态。
+func (s *Store) SkipRunnerRun(ctx context.Context, k domain.RunnerKey, actor string) (*SkipResult, error) {
+	out := &SkipResult{}
+	err := s.InTx(ctx, func(tx pgx.Tx) error {
+		t, err := s.Tasks.Lock(ctx, tx, k.TaskID)
+		if err != nil {
+			return err
+		}
+		if domain.TaskStatus(t.Status()).IsTerminal() {
+			return fmt.Errorf("store: skip runner %s: task 已终态: %w", k.ID(), domain.ErrConflict)
+		}
+		rr, err := s.RunnerRuns.Get(ctx, tx, k)
+		if err != nil {
+			return err
+		}
+		if rr.Role == domain.RoleClean {
+			return fmt.Errorf("store: skip runner %s: %w", k.ID(), ErrCleanNotSkippable)
+		}
+		status := domain.RunnerStatus(rr.Status)
+		if status == domain.RunnerSkipped && rr.StatusReason != nil && *rr.StatusReason == domain.SkipManual {
+			return nil // 幂等：已是手动跳过，状态不变
+		}
+		if status.IsTerminal() {
+			return fmt.Errorf("store: skip runner %s: 已终态 %s: %w", k.ID(), status, domain.ErrConflict)
+		}
+		out.WasActive = status.IsActive()
+
+		// CAS 到 skipped（先落库者胜）。reason=manual_skip；不写 error（用户裁决，不是失败）。
+		applied, err := s.Apply(ctx, tx, domain.Transition{
+			Entity: domain.EntityRunnerRun, ID: k.ID(),
+			From:    []domain.Status{domain.RunnerPending.Status(), domain.RunnerQueued.Status(), domain.RunnerPreparing.Status(), domain.RunnerRunning.Status()},
+			To:      domain.RunnerSkipped.Status(),
+			Command: "skip", Reason: domain.SkipManual, Actor: actor, At: s.now(),
+			Payload: map[string]any{"skip_reason": domain.SkipManual, "prev_status": rr.Status},
+		})
+		if err != nil {
+			if errors.Is(err, domain.ErrConflict) {
+				return nil // 先落库者胜（watchdog / 取消 / 执行器回调已给出结论）
+			}
+			return err
+		}
+		out.Applied = true
+		_ = applied
+
+		// 推进下一条（不走 abort 传播）。
+		next, err := s.queueNextRunner(ctx, tx, k, s.now())
+		if err != nil {
+			return err
+		}
+		out.NextQueued = next
+
+		nonTerminal, err := s.RunnerRuns.CountNonTerminal(ctx, tx, k.TaskID, k.AttemptNo)
+		if err != nil {
+			return err
+		}
+		if nonTerminal == 0 {
+			ts, err := s.finishTaskLocked(ctx, tx, k.TaskID, k.AttemptNo, s.now())
+			if err != nil {
+				return err
+			}
+			out.TaskTerminal = true
+			out.TaskStatus = ts
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if out.TaskTerminal {
+		s.fireTaskFinished(k.TaskID)
+	}
+	return out, nil
+}
+
 // ---- 取消 / abort / 重试 -------------------------------------------------
 
 // CancelTask 取消 Task（C-6.1）：Task→cancelling（effects 批量 skip 未执行 runner +

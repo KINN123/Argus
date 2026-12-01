@@ -122,8 +122,18 @@ export type AttemptTrigger = 'initial' | 'retry'
 /** `WaitingReason`（v2 4 值，D-32/D-69：precheck_gate / global_limit 已随门控取消）。 */
 export type WaitingReason = 'slot_waiting' | 'queue_full' | 'insufficient_resources' | 'gang_pending'
 
-/** `SkippedReason`：SKIPPED 表示"没跑"，必须带 reason（D-06）。 */
-export type SkippedReason = 'upstream_abort' | 'canceled'
+/** `SkippedReason`：SKIPPED 表示"没跑"，必须带 reason（D-06）；`manual_skip` 是 operator 显式跳过（D-84）。 */
+export type SkippedReason = 'upstream_abort' | 'canceled' | 'manual_skip'
+
+/** `SkipAccepted`（D-84）：`POST /tasks/{id}/runners/{seq}/skip` 的应答；202 本次落库 / 200 已是 skipped。 */
+export interface SkipAccepted {
+  task_id: string
+  attempt_no: number
+  seq: number
+  status: 'skipped'
+  reason: 'manual_skip'
+  applied: boolean
+}
 
 /** `RunnerRole`：`deploy` / `clean` 仅内置（service-deploy / service-clean，D-70）。 */
 export type RunnerRole = 'test' | 'pre_check' | 'deploy' | 'clean'

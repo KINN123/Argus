@@ -132,6 +132,11 @@ var runnerTransitions = map[edge]TransitionSpec{
 	{RunnerRunning.Status(), RunnerFailed.Status()}: {Command: "Fail", Event: EventRunnerFinished},
 	// 运行期取消
 	{RunnerRunning.Status(), RunnerCanceled.Status()}: {Command: "Cancel", Event: EventRunnerFinished},
+	// 手动跳过（D-84，02 §2.2 T12/T13）：operator 显式操作，running/preparing 也能跳——
+	// 与 pending|queued → skipped 同终态（释放租约、不收割 exports），reason=manual_skip；
+	// 不触发 abort_task 传播，管道照常推进 seq+1（即使跳过的是 pre_check）。
+	{RunnerPreparing.Status(), RunnerSkipped.Status()}: {Command: "Skip", Event: EventRunnerFinished},
+	{RunnerRunning.Status(), RunnerSkipped.Status()}:   {Command: "Skip", Event: EventRunnerFinished},
 }
 
 // TerminalRunnerStatuses 是 runner 执行记录的**终态**集合——唯一真源。
@@ -246,10 +251,10 @@ func IsTerminalStatus(entity EntityType, s Status) bool {
 // ---- 守卫（纯函数）------------------------------------------------------
 
 // ValidSkipReason 报告 reason 是否是 task_runners.status_reason 允许的 skip 取值
-// （03 §3.2 task_runners_skipped_reason_ck：upstream_abort | canceled）。
+// （03 §3.2 task_runners_skipped_reason_ck：upstream_abort | canceled | manual_skip）。
 func ValidSkipReason(reason string) bool {
 	switch reason {
-	case SkipUpstreamAbort, SkipCanceled:
+	case SkipUpstreamAbort, SkipCanceled, SkipManual:
 		return true
 	}
 	return false

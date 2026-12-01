@@ -83,11 +83,22 @@ function runnerDuration(runner: RunnerExecution): string {
 }
 
 function runnerMeta(runner: RunnerExecution): string {
+  // 终态不再看 waiting_reason（后端落终态时清掉；防御性：mock / 旧数据可能残留）
+  if (['skipped', 'succeeded', 'failed', 'canceled'].includes(runner.status)) {
+    if (runner.status === 'skipped' && runner.status_reason) {
+      switch (runner.status_reason) {
+        case 'manual_skip':
+          return '手动跳过' // D-84
+        case 'upstream_abort':
+          return '前序失败，未执行'
+        default:
+          return '取消，未执行'
+      }
+    }
+    return runnerDuration(runner)
+  }
   if (runner.waiting_reason) return waitingReasonLabel(runner.waiting_reason)
   if (runner.status === 'pending') return '等待前序 runner'
-  if (runner.status === 'skipped' && runner.status_reason) {
-    return runner.status_reason === 'upstream_abort' ? '前序失败，未执行' : '取消，未执行'
-  }
   return runnerDuration(runner)
 }
 
@@ -390,12 +401,21 @@ function RunnerDetailPanel({
   runner,
   attemptNo,
   live,
+  onSkip,
+  skipBlocked = null,
 }: {
   task: TaskDetail
   runner: RunnerExecution
   attemptNo: number
   live: boolean
+  /** D-84：点「跳过」交给父组件弹确认框 */
+  onSkip?: (runner: RunnerExecution) => void
+  /** D-84：viewer 只读等原因 → 按钮置灰并说明 */
+  skipBlocked?: string | null
 }) {
+  // 非终态 + 非 clean 才能跳（clean 是收口动作，D-84 ④）
+  const canSkip =
+    !['succeeded', 'failed', 'skipped', 'canceled'].includes(runner.status) && runner.role !== 'clean'
   // 轮询在 preparing 也要开（#178）：Pod 起来 → 写第一行日志，轮询自动拿到；否则 pending 期间的
   // 404（log_not_ready）会一直停在那，用户切走再回来才刷新
   const logs = useLogTail({
@@ -436,6 +456,19 @@ function RunnerDetailPanel({
             {runner.endpoint_exclusive ? <span className="text-xs text-fg-3">独占 Endpoint</span> : null}
             {runner.waiting_reason ? <span className="text-xs text-warn-text">{waitingReasonLabel(runner.waiting_reason)}</span> : null}
             <RunnerStatusBadge status={runner.status} />
+            {/* D-84 手动跳过：非终态 + 非 clean 才显示；viewer 置灰并说明原因 */}
+            {canSkip ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                data-testid="skip-runner"
+                disabled={Boolean(skipBlocked)}
+                title={skipBlocked ?? '跳过这个 runner，Task 继续执行后面的 runner'}
+                onClick={() => onSkip?.(runner)}
+              >
+                跳过
+              </Button>
+            ) : null}
           </span>
         }
       />
@@ -547,6 +580,9 @@ export function TaskDetailPage() {
   const toast = useToast()
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [cancelling, setCancelling] = useState(false)
+  // D-84 手动跳过：待确认的 runner / 提交中
+  const [skipTarget, setSkipTarget] = useState<RunnerExecution | null>(null)
+  const [skipping, setSkipping] = useState(false)
   const [actionError, setActionError] = useState<ApiErrorBody | null>(null)
 
   const { auth } = useIdentity()
@@ -661,6 +697,28 @@ export function TaskDetailPage() {
 
   const confirmRetry = () => {
     void navigate(`/submit?retry=${encodeURIComponent(taskId)}`)
+  }
+
+  // D-84：确认跳过——只动这一个 runner，后面的照常跑
+  const skipRunner = async () => {
+    if (!skipTarget) return
+    setSkipping(true)
+    setActionError(null)
+    try {
+      const res = await api.skipRunner(taskId, skipTarget.seq, { attempt: skipTarget.attempt_no })
+      setSkipTarget(null)
+      toast({
+        title: res.applied ? `已跳过 #${skipTarget.seq} ${skipTarget.name}` : `#${skipTarget.seq} 已是跳过状态`,
+        description: res.applied ? '后面的 runner 照常执行' : undefined,
+        tone: 'ok',
+      })
+      task.reload()
+    } catch (e) {
+      setActionError(toApiError(e))
+      setSkipTarget(null)
+    } finally {
+      setSkipping(false)
+    }
   }
 
   if (task.error) {
@@ -1012,6 +1070,8 @@ export function TaskDetailPage() {
               runner={selectedRunner}
               attemptNo={activeAttemptNo || 1}
               live={!terminal && isLatestAttempt}
+              onSkip={setSkipTarget}
+              skipBlocked={!isLatestAttempt ? '历史 attempt 只读' : blocked}
             />
           ) : null}
 
@@ -1044,6 +1104,31 @@ export function TaskDetailPage() {
           <li>还没开始的 runner 会标记为 SKIPPED</li>
           <li>正在跑的 runner 会被终止</li>
           {detail?.deploy ? <li>已部署的服务会被拆除（service-clean）</li> : null}
+        </ul>
+      </Dialog>
+
+      {/* D-84 手动跳过：只动这一个 runner；skipped 是终态，要重跑走整 Task 重试 */}
+      <Dialog
+        open={skipTarget !== null}
+        onClose={() => setSkipTarget(null)}
+        title={skipTarget ? `跳过 #${skipTarget.seq} ${skipTarget.name}？` : ''}
+        description="这一个 runner 会被标记为「已跳过」（正在跑的会被终止），后面的 runner 照常执行。"
+        footer={
+          <>
+            <Button onClick={() => setSkipTarget(null)}>不跳过</Button>
+            <Button variant="primary" loading={skipping} onClick={() => void skipRunner()}>
+              确认跳过
+            </Button>
+          </>
+        }
+        data-testid="skip-runner-dialog"
+      >
+        <ul className="list-disc space-y-1 pl-5 text-xs text-fg-2">
+          <li>跳过的 runner 不计入 Task 成败</li>
+          <li>已跳过是终态；要重跑它，用整 Task 重试（新 attempt）</li>
+          {skipTarget?.role === 'pre_check' ? (
+            <li className="text-warn-text">这是就绪探测：跳过后测试 runner 会对尚未确认就绪的服务直接执行</li>
+          ) : null}
         </ul>
       </Dialog>
     </>

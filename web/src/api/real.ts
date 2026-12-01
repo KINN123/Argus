@@ -47,6 +47,7 @@ import type {
   SharedMountPatch,
   SharedMountWrite,
   ManifestSnapshot,
+  SkipAccepted,
   SubmitResult,
   Task,
   TaskDetail,
@@ -153,6 +154,13 @@ export const realApi: Api = {
 
   cancelTask(id: string): Promise<CancelResult> {
     return request<CancelResult>(`/tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST' })
+  },
+
+  skipRunner(id: string, seq: number, query: { attempt?: number } = {}): Promise<SkipAccepted> {
+    return request<SkipAccepted>(
+      `/tasks/${encodeURIComponent(id)}/runners/${seq}/skip${qs({ attempt: query.attempt })}`,
+      { method: 'POST' },
+    )
   },
 
   retryTask(id: string): Promise<TaskRetryAccepted> {

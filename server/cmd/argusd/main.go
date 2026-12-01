@@ -255,6 +255,7 @@ func run() error {
 		Volcano:        volcanoProvider,
 		Observe:        observeProvider,
 		RunnerPods:     runnerPods,
+		Skipper:        scheduler,
 		SharedMountsFn: sharedMountsFn,
 		ModelProbe:     modelProber,
 	})

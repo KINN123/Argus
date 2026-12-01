@@ -16,7 +16,7 @@
 -- task_runners.status:  pending|queued|preparing|running|succeeded|failed|skipped|canceled
 -- task_attempts.status: running|succeeded|failed|canceled
 -- task_runners.waiting_reason: slot_waiting|global_limit|queue_full|insufficient_resources|gang_pending（§6.9 / C-4.7）
--- task_runners.status_reason(skipped): upstream_abort|canceled
+-- task_runners.status_reason(skipped): upstream_abort|canceled|manual_skip（0005，D-84）
 
 CREATE TABLE tasks (
   id               text PRIMARY KEY,                        -- t-YYYYMMDD-XXXX
@@ -105,7 +105,7 @@ CREATE TABLE task_runners (
   CONSTRAINT task_runners_status_ck CHECK (status IN (
     'pending','queued','preparing','running','succeeded','failed','skipped','canceled')),
   CONSTRAINT task_runners_skipped_reason_ck CHECK (status <> 'skipped' OR status_reason IN (
-    'upstream_abort','canceled')),
+    'upstream_abort','canceled','manual_skip')),
   CONSTRAINT task_runners_waiting_ck CHECK (waiting_reason IS NULL OR waiting_reason IN (
     'slot_waiting','global_limit','queue_full','insufficient_resources','gang_pending'))
 );

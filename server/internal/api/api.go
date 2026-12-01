@@ -59,6 +59,8 @@ type Deps struct {
 	Observe ObserveProvider
 	// RunnerPods 可选（#178）：不设时 /runners/{seq}/pod 永远回 available=false（disabled）。
 	RunnerPods RunnerPodProvider
+	// Skipper 可选（D-84）：不设时 POST /runners/{seq}/skip 降级 503 EXECUTOR_UNAVAILABLE。
+	Skipper RunnerSkipper
 	// Clock 是业务时间来源（05 §6.5）；nil 时用 domain.SystemClock。
 	Clock domain.Clock
 	// SharedMountsFn 是平台级统一共享挂载的**运行时来源**（D-65，读 shared_mounts 表）。
@@ -82,11 +84,13 @@ type Server struct {
 	observe  ObserveProvider
 	// runnerPods 是 runner Pod 快照出口（nil → /runners/{seq}/pod 回 available=false，#178）。
 	runnerPods RunnerPodProvider
-	metrics    *metricsRegistry
-	clock      domain.Clock
-	authn      *auth.Authenticator
-	version    string
-	now        func() time.Time
+	// skipper 是手动跳过 runner 的编排出口（nil → /runners/{seq}/skip 503，D-84）。
+	skipper RunnerSkipper
+	metrics *metricsRegistry
+	clock   domain.Clock
+	authn   *auth.Authenticator
+	version string
+	now     func() time.Time
 	// sharedMounts 是 D-65 的运行时挂载来源（nil → 用 cfg.SharedMounts）。
 	sharedMounts func(ctx context.Context) ([]domain.SharedMountSpec, error)
 	// modelProbe 是模型目录探针（nil → GET /models 返回 available:false）。
@@ -110,6 +114,7 @@ func New(d Deps) *Server {
 		volcano:    d.Volcano,
 		observe:    d.Observe,
 		runnerPods: d.RunnerPods,
+		skipper:    d.Skipper,
 		version:    d.Version,
 		now:        func() time.Time { return time.Now().UTC() },
 		metrics:    newMetricsRegistry(),
@@ -175,6 +180,9 @@ func (s *Server) Handler() http.Handler {
 			r.Post("/tasks/{task_id}/cancel", s.handleCancelTask)
 			r.Post("/tasks/{task_id}/retry", s.handleRetryTask)
 			r.Post("/tasks/{task_id}/clean", s.handleReplayClean)
+			// D-84：手动跳过单个 runner（与 cancel 并列；viewer 403）
+			r.Post("/tasks/{task_id}/runners/{seq}/skip", s.handleSkipTaskRunner)
+			r.Post("/tasks/{task_id}/attempts/{attempt_no}/runners/{seq}/skip", s.handleSkipAttemptRunner)
 			r.Get("/secrets", s.handleListSecretRefs)
 		})
 

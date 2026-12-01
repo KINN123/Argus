@@ -663,6 +663,60 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /api/v1/tasks/{task_id}/runners/{seq}/skip:
+    post:
+      operationId: skipTaskRunner
+      summary: 手动跳过单个 runner（含 preparing / running），Task 继续推进
+      description: |
+        D-84（用户裁决 2026-12-01：运行中的也能跳）。此前一个 runner 卡住（等不到的 metrics 上报、
+        死循环、被测服务抖动）只能取消整个 Task，前面跑完的结果全部作废。
+        runner 状态机加两条边 `preparing → skipped` / `running → skipped`（02 §2.2 T11–T13），
+        `status_reason=manual_skip`；`skipped` 不计入 Task 结局判定的 `executed`，被跳过的 runner
+        不影响 Task 成败；管道照常推进 `seq+1`——**即使跳过的是 `abort_task` 的 pre_check**
+        （用户显式决定继续，高于 `on_failure` 策略）。`running` / `preparing` 的先 foreground 删 Job
+        再落终态（与 watchdog 超时路径同款），随后到达的 Watch 回调 CAS 失败按幂等忽略。
+        **`role: clean` 不可跳**（收口动作）→ 409 `CONFLICT detail.reason=clean_not_skippable`。
+        `skipped` 是终态：要重跑走整 Task retry（D-69）。审计 `runner.skip`。
+        重复调用语义（07 §8）：已 `skipped` 时返回 **200** 且状态不变；其他终态 → 409 `CONFLICT`。
+      tags: [tasks]
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+        - $ref: '#/components/parameters/RunnerSeq'
+        - $ref: '#/components/parameters/AttemptQuery'
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '202':
+          description: 已受理跳过，runner 落 `skipped(manual_skip)`
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkipAccepted'
+        '200':
+          description: 该 runner 已是 `skipped`，幂等回同一状态（07 §8）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkipAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/v1/tasks/{task_id}/retry:
     post:
       operationId: retryTask
@@ -3560,10 +3614,12 @@ components:
       type: string
       description: |
         `task_runners.status_reason` 在 `status = skipped` 时的取值（03 §3.2，`task_runners_skipped_reason_ck`）。
-        SKIPPED 表示"没跑"，必须带 reason（§7.1、D-06）。
+        SKIPPED 表示"没跑"，必须带 reason（§7.1、D-06）。`manual_skip`（D-84）是 operator 显式跳过，
+        不进 Task `error`——用户裁决，不是失败。
       enum:
         - upstream_abort
         - canceled
+        - manual_skip
 
     RunnerRole:
       type: string
@@ -4944,6 +5000,26 @@ components:
           type: string
         status:
           $ref: '#/components/schemas/TaskStatus'
+
+    SkipAccepted:
+      type: object
+      description: 跳过 runner 应答体（D-84 / 07 §8）：202 与"该 runner 已 skipped 的 200"同构
+      required: [task_id, attempt_no, seq, status, reason]
+      additionalProperties: true
+      properties:
+        task_id:
+          type: string
+        attempt_no:
+          type: integer
+          minimum: 1
+        seq:
+          type: integer
+          minimum: 1
+        status:
+          type: string
+          enum: [skipped]
+        reason:
+          $ref: '#/components/schemas/SkippedReason'
 
     # ------------------------------------------------------------------
     # 事件（state_events，03 §3.2 + 07 §7 + ARCHITECTURE §12.6）

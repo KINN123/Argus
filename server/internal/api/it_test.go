@@ -402,6 +402,104 @@ func TestIT_RunnerCatalogEndpoints(t *testing.T) {
 	}
 }
 
+// storeSkipper 直接用 store 落跳过（API IT 不接真编排层——Job 删除由 Scheduler 自己测）。
+type storeSkipper struct{ st *store.Store }
+
+func (s *storeSkipper) SkipRunner(ctx context.Context, k domain.RunnerKey, actor string) (*store.SkipResult, error) {
+	return s.st.SkipRunnerRun(ctx, k, actor)
+}
+
+// TestIT_SkipRunner 覆盖 POST /tasks/{id}/runners/{seq}/skip 的契约（D-84）：
+//  1. 未接线 → 503；（viewer 403 由路由组 requireRole 保证——dev 模式任意 Bearer 都是 admin，这里测不了）
+//  2. pending → 202 skipped(manual_skip)；再跳 → 200 幂等
+//  3. 已 succeeded → 409；Task 终态 succeeded（skipped 不计入 executed）；审计 runner.skip
+func TestIT_SkipRunner(t *testing.T) {
+	srv, st, cleanup := integrationServer(t)
+	defer cleanup()
+	if err := st.SeedDefaults(context.Background()); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	rec := srv.do(t, http.MethodPost, "/api/v1/tasks", manifestJSON)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("提交应 202: %d %s", rec.Code, rec.Body.String())
+	}
+	taskID, _ := decodeBody(t, rec)["task"].(map[string]any)["id"].(string)
+
+	// 未接线 → 503
+	rec = srv.do(t, http.MethodPost, "/api/v1/tasks/"+taskID+"/runners/2/skip", "")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("编排层未接线应 503，得到 %d %s", rec.Code, rec.Body.String())
+	}
+	srv.skipper = &storeSkipper{st: st}
+
+	// 管道推进：seq1 → queued（外接模式无 deploy，seq1 = precheck）
+	m := store.NewMachines(st, nil)
+	if _, err := m.Tasks.Enqueue(context.Background(), taskID, "it"); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	if _, err := m.Tasks.BeginPipeline(context.Background(), taskID, "it"); err != nil {
+		t.Fatalf("begin pipeline: %v", err)
+	}
+	if _, err := m.Runners.Queue(context.Background(), domain.RunnerKey{TaskID: taskID, AttemptNo: 1, Seq: 1}); err != nil {
+		t.Fatalf("queue seq1: %v", err)
+	}
+
+	// 跳过 seq2（acc，此时 pending）：202
+	rec = srv.do(t, http.MethodPost, "/api/v1/tasks/"+taskID+"/runners/2/skip", "")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("跳过 pending runner 应 202: %d %s", rec.Code, rec.Body.String())
+	}
+	body := decodeBody(t, rec)
+	if body["status"] != "skipped" || body["reason"] != domain.SkipManual || body["applied"] != true {
+		t.Fatalf("应答体不符: %v", body)
+	}
+	// 幂等：200
+	rec = srv.do(t, http.MethodPost, "/api/v1/tasks/"+taskID+"/runners/2/skip", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("重复跳过应 200 幂等，得到 %d", rec.Code)
+	}
+	// 已是其他终态（succeeded）→ 409：把 seq1 跑成功后试跳
+	if _, err := m.Runners.Prepare(context.Background(), domain.RunnerKey{TaskID: taskID, AttemptNo: 1, Seq: 1}, store.PrepareParams{}); err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if _, err := m.Runners.Start(context.Background(), domain.RunnerKey{TaskID: taskID, AttemptNo: 1, Seq: 1}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if _, err := st.FinishRunnerRun(context.Background(), store.RunnerFinish{
+		Key: domain.RunnerKey{TaskID: taskID, AttemptNo: 1, Seq: 1}, Succeeded: true,
+		ExitCode: ptrIntAPI(0), ResultRef: "attempts/1/runners/1/result.json",
+	}); err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	rec = srv.do(t, http.MethodPost, "/api/v1/tasks/"+taskID+"/runners/1/skip", "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("已 succeeded 的 runner 跳过应 409，得到 %d", rec.Code)
+	}
+	// 详情里 seq2 是 skipped(manual_skip)，seq1 succeeded → Task 落终态 succeeded（skipped 不计入 executed）
+	rec = srv.do(t, http.MethodGet, "/api/v1/tasks/"+taskID, "")
+	detail := decodeBody(t, rec)
+	if detail["status"] != "succeeded" {
+		t.Fatalf("Task 应 succeeded（skipped 不影响成败），得到 %v", detail["status"])
+	}
+	for _, it := range detail["runners"].([]any) {
+		rr := it.(map[string]any)
+		if rr["seq"] == float64(2) {
+			if rr["status"] != "skipped" || rr["status_reason"] != domain.SkipManual {
+				t.Fatalf("seq2 应 skipped(manual_skip): %v", rr)
+			}
+		}
+	}
+	// 审计
+	var n int
+	if err := st.Pool().QueryRow(context.Background(),
+		`SELECT count(*) FROM audit_log WHERE action = 'runner.skip' AND object_id = $1`, taskID).Scan(&n); err == nil && n != 1 {
+		t.Fatalf("audit_log 应有 1 条 runner.skip，得到 %d", n)
+	}
+}
+
+func ptrIntAPI(i int) *int { return &i }
+
 func TestIT_FilesPathTraversalRejected(t *testing.T) {
 	srv, st, cleanup := integrationServer(t)
 	defer cleanup()

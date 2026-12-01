@@ -2,6 +2,22 @@
 # 生成：pwsh tools/contract/design-baseline.ps1；校验：contract --mode spec
 # 统计：design/views/07-api.md §5 端点表 + §2.4 认证表 + §5.5 运维段。
 # 删除/新增设计端点后本文件必须显式更新，且 diff 要 review。
+#
+# v2 波次更新（2026-11-10）：07-api.md 已升 v2（/tasks、/runners、attempt 级端点），
+# 59 个设计端点全部在 openapi 实现，allow-missing 白名单保持为空。
+# 2026-11-27：+2（GET /admin/clusters、GET /models?profile=，均已在 openapi 实现），
+# 白名单保持为空。
+# 2026-11-30：D-79~D-82 只改语义描述（exist-deploy / mock 预设 / 平台目录服务 / OIDC 对齐），
+# 端点集合不变（61），白名单保持为空。
+# 2026-12-01：D-83 PAT +5（POST/GET /api/v1/tokens、DELETE /api/v1/tokens/{token_id}、
+# GET /api/v1/admin/tokens、DELETE /api/v1/admin/tokens/{token_id}，均已在 openapi 实现），
+# 白名单保持为空。
+# 2026-12-01：观测层 +5（GET /pool、/podgroups、/services、/services/{release}、/blocked，
+# 07-api.md §5.7），均已在 openapi 实现，白名单保持为空。
+# 2026-12-02：#178 runner Pod 快照 +1（GET /tasks/{id}/runners/{seq}/pod，07-api.md §5.2；
+# attempt 级同款由 /attempts/{n}/runners/{seq} 前缀推导），已在 openapi 实现（两级路由），白名单保持为空。
+# 2026-12-02：D-84 手动跳过 runner +1（POST /tasks/{id}/runners/{seq}/skip，07-api.md §5.1），
+# 已在 openapi 实现，白名单保持为空。
 
-design_endpoints=72
-sha256=63334f6762b2fcf2b356efa8670b54e48f0c8bbfdbc2c85f9f9fec8da3b3f745
+design_endpoints=73
+sha256=29216262b0413058e0c8103f4a7fd5e8fb8b7cba9aacdff5107913c89bdeb6ee

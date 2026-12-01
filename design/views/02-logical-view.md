@@ -111,16 +111,19 @@ stateDiagram-v2
     pending --> skipped: upstream_abort_or_cancel
     queued --> preparing: slot_acquired
     queued --> canceled: cancel
+    queued --> skipped: manual_skip
     preparing --> running: container_started
     preparing --> failed: job_create_or_image_or_mount_error
     preparing --> canceled: cancel
+    preparing --> skipped: manual_skip
     running --> succeeded: exit0_and_contract_ok
     running --> failed: nonzero_timeout_result_missing_or_export_invalid
     running --> canceled: cancel
+    running --> skipped: manual_skip
 ```
 
 | # | from | to | 命令 | 守卫 | 副作用 |
-|---|---|---|---|---|---|
+|---|---|---|---|---|
 | T1 | `pending` | `queued` | `Queue` | **严格串行**：`seq-1` 已终态且未被 abort；外接模式下还需 Endpoint 槽位（`endpoint_exclusive`）或全局 permit | 写 `waiting_reason`；NOTIFY |
 | T2 | `pending` | `skipped` | `Skip` | `upstream_abort` / `canceled` / 部署失败收口 | 记 `reason`（必填，D-06） |
 | T3 | `queued` | `preparing` | `Prepare` | 全局 permit（+ 外接模式 Endpoint 租约）；Job 创建在事务提交后执行（见 §3.5） | 创建执行记录，定位键 `(task_id, attempt_no, seq)` |
@@ -131,8 +134,13 @@ stateDiagram-v2
 | T8 | `running` | `succeeded` | `Succeed` | exit=0 且契约满足（test / pre_check 三选一产物至少其一：`result.json` / `result.html` / `result.csv`，由 Runner 决定，不强求 `result.json`，D-74；`exports.env` 可解析） | 收割 exports 落档；写报告意图；放行 `seq+1` |
 | T9 | `running` | `failed` | `Fail` | 非零退出 / 超时（`RUNNER_TIMEOUT`）/ 三选一产物全缺失（`RESULT_MISSING`）或 `result.json` 产出但不合法（`RESULT_INVALID`）/ 导出解析失败（`EXPORT_INVALID`） | 不收割 exports；释放租约 |
 | T10 | `running` | `canceled` | `Cancel` | — | 释放租约 |
+| T11 | `queued` | `skipped` | `Skip` | **手动跳过**（D-84）：operator 显式操作；`role ≠ clean`；Task 非终态 | 记 `reason=manual_skip`；无需释放租约；放行 `seq+1` |
+| T12 | `preparing` | `skipped` | `Skip` | 同 T11 | foreground 删 Job；释放租约；放行 `seq+1` |
+| T13 | `running` | `skipped` | `Skip` | 同 T11 | foreground 删 Job（与 watchdog 超时同款）；不收割 exports；释放租约；放行 `seq+1`；随后到达的 Watch 回调 CAS 失败按幂等忽略 |
 
 > **没有重试回路**：`FAILED` 是终态（v2 取消 v1 的 `failed → queued` 自动重试，§7.8、D-69）。抖动自愈（连接重试、等待就绪）在 entry 内部完成（§5.3、§5.11）。
+>
+> **手动跳过（T11–T13，D-84）**：`skipped` 是终态，三个来源共用（`upstream_abort` / `canceled` / `manual_skip`，`status_reason` 区分）。它**不触发 abort_task 传播**——即使跳过的是 `pre_check`，管道照常推进（用户显式决定继续，高于 `on_failure` 策略）；Task 结局判定里 `skipped` 不计入 `executed`，被跳过的 runner 不影响成败。`role: clean` 不可跳（收口动作）。要重跑被跳过的 runner 走整 Task retry（与 `failed` 同口径）。
 >
 > **pre_check / deploy / clean 不是独立概念**：它们就是对应 role 的 runner，遵守同一张表；`role: pre_check` 与内置 `deploy` / `clean` 的 `on_failure` 在 `runner.yaml` 里强制为 `abort_task`（§7.3）。service-deploy 与 service-clean 由平台按提交配置**自动配对注入**，用户不手动添加（§3、§10.1、D-70）。
 
@@ -157,6 +165,7 @@ attempt 是 Task 的第 N 次全量执行；runner 在每次 attempt 内按序�
 | exit=0 但三选一产物全缺失 | `failed` | `RESULT_MISSING`（D-74：`result.json` / `result.html` / `result.csv` 均无） |
 | Pod `Unknown` / Job 404 | `preparing|running` 保持 | 进 90s 复核，不直接判失败 |
 | 平台取消 | `canceled` / `skipped` | `CANCELED` |
+| 手动跳过（D-84，`POST .../skip`） | `skipped` | `status_reason=manual_skip`；不进 Task `error`（用户裁决，不是失败） |
 
 ### 2.4 Runner 状态机（注册，不是运行时）
 

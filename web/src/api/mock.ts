@@ -62,6 +62,7 @@ import type {
   Runner,
   RunnerExecution,
   RunnerPodSnapshot,
+  SkipAccepted,
   RunnerListQuery,
   RunnerRole,
   RunnerStatus,
@@ -2160,6 +2161,53 @@ export const mockApi: Api = {
       setTimeout(() => startLive(id), 300)
     }
     return { task_id: id, status: task.status }
+  },
+
+  /**
+   * 手动跳过单个 runner（D-84）：pending|queued|preparing|running → skipped(manual_skip)，Task 继续。
+   * 已 skipped → 200（applied=false）；其他终态 / Task 终态 → 409；clean → 409 clean_not_skippable。
+   * 跳过后若下一条是 pending，mock 里 1s 后把它推进到 running（演示管道照常推进）。
+   */
+  async skipRunner(id: string, seq: number, opts: { attempt?: number } = {}): Promise<SkipAccepted> {
+    await delay()
+    const task = findTask(id)
+    const attemptNo = taskAttemptOf(task, opts.attempt)
+    if (isTerminalTask(task.status)) {
+      throw new ApiClientError(409, { code: 'CONFLICT', message: 'Task 已经是终态，无法跳过 runner', retryable: false })
+    }
+    const runner = findRunner(task, seq, attemptNo)
+    if (runner.role === 'clean') {
+      throw new ApiClientError(409, {
+        code: 'CONFLICT', message: 'clean 是收口动作，不能跳过', retryable: false,
+        detail: { reason: 'clean_not_skippable', seq },
+      })
+    }
+    if (runner.status === 'skipped' && runner.status_reason === 'manual_skip') {
+      return { task_id: id, attempt_no: attemptNo, seq, status: 'skipped', reason: 'manual_skip', applied: false }
+    }
+    if (['succeeded', 'failed', 'skipped', 'canceled'].includes(runner.status)) {
+      throw new ApiClientError(409, { code: 'CONFLICT', message: `runner 已是终态 ${runner.status}，不能跳过`, retryable: false })
+    }
+    const prev = runner.status
+    runner.status = 'skipped'
+    runner.status_reason = 'manual_skip'
+    runner.waiting_reason = null // kernel 落终态时清 waiting_reason；skipped 节点不该再显示排队原因
+    runner.finished_at = nowIso()
+    pushEvent(id, 'runner_finished', prev, 'skipped', { attempt_no: attemptNo, runner_seq: seq, reason: 'manual_skip' })
+    // 管道推进：下一条 pending → queued → 1s 后 running（与 startLive 的推进节奏一致）
+    const next = (state.attemptRunners[`${id}:${attemptNo}`] ?? []).find((r) => r.seq === seq + 1)
+    if (next && next.status === 'pending') {
+      next.status = 'queued'
+      pushEvent(id, 'runner_started', 'pending', 'queued', { attempt_no: attemptNo, runner_seq: next.seq })
+      setTimeout(() => {
+        if (next.status === 'queued') {
+          next.status = 'running'
+          next.started_at = nowIso()
+          pushEvent(id, 'state_changed', 'queued', 'running', { attempt_no: attemptNo, runner_seq: next.seq })
+        }
+      }, 1000)
+    }
+    return { task_id: id, attempt_no: attemptNo, seq, status: 'skipped', reason: 'manual_skip', applied: true }
   },
 
   /**

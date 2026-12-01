@@ -33,6 +33,7 @@ import type {
   RunnerExecution,
   RunnerListQuery,
   RunnerPodSnapshot,
+  SkipAccepted,
   SecretWrite,
   ServiceDetail,
   ServicesStatus,
@@ -105,6 +106,8 @@ export interface Api {
   getTask(id: string): Promise<TaskDetail>
   /** 取消：先终止当前 runner → service-clean（若含部署）→ 落 canceled */
   cancelTask(id: string): Promise<CancelResult>
+  /** `POST /tasks/{id}/runners/{seq}/skip`（D-84）：手动跳过单个 runner（含 running），Task 继续；202 本次落库 / 200 已 skipped */
+  skipRunner(id: string, seq: number, query?: { attempt?: number }): Promise<SkipAccepted>
   /** 整 Task 重试 = 新 attempt 全量重跑含 fresh deploy（§7.8）；409 ATTEMPT_EXHAUSTED = 达上限 */
   retryTask(id: string): Promise<TaskRetryAccepted>
 

@@ -1040,6 +1040,47 @@ func (s *Scheduler) RetryTask(ctx context.Context, taskID, actor, role string) (
 	return no, nil
 }
 
+// ---- 手动跳过（D-84）--------------------------------------------------------
+
+// ErrCleanNotSkippable 是 API 层映射 409 detail.reason=clean_not_skippable 的哨兵。
+var ErrCleanNotSkippable = store.ErrCleanNotSkippable
+
+// SkipRunner 手动跳过一个 runner：落 skipped(manual_skip)，Task 继续推进（D-84）。
+//
+// 与取消整 Task（C-6.1）的区别：只动这一个执行记录，后续 runner 照常放行（下一条由 dispatch
+// 循环按节拍扫 queued 提交，这里不用立刻 submit）。preparing/running 的要先删 Job（与 watchdog
+// 超时路径同款 cancelJobAsync：Foreground 删，等 Pod 消失，避免容器继续写 NFS）；
+// 随后到达的 Watch 回调在 FinishRunnerRun 的 CAS 上失败，按幂等忽略。
+// 错误映射：store.ErrCleanNotSkippable → 409 clean_not_skippable；ErrConflict → 409。
+func (s *Scheduler) SkipRunner(ctx context.Context, k domain.RunnerKey, actor string) (*store.SkipResult, error) {
+	rr, err := s.st.RunnerRuns.Get(ctx, nil, k)
+	if err != nil {
+		return nil, err
+	}
+	jobName := ""
+	if rr.ExecutorRef != nil {
+		var ref struct {
+			Job string `json:"job"`
+		}
+		_ = json.Unmarshal(rr.ExecutorRef, &ref)
+		jobName = ref.Job
+	}
+	res, err := s.st.SkipRunnerRun(ctx, k, actor)
+	if err != nil {
+		return nil, err
+	}
+	if res.Applied {
+		s.logf("orchestrator: runner %s skipped by %s (was %s)", k.ID(), actor, rr.Status)
+		if res.WasActive && jobName != "" {
+			s.cancelJobAsync(ctx, jobName)
+		}
+	}
+	if res.TaskTerminal {
+		s.logf("orchestrator: task %s attempt %d reached terminal state (%s) after skip", k.TaskID, k.AttemptNo, res.TaskStatus)
+	}
+	return res, nil
+}
+
 // ---- 泄漏重放（§9.3 / D-72）------------------------------------------------
 
 // Clean replay 的 409 原因（openapi replayTaskClean.detail.reason）。

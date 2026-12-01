@@ -447,3 +447,143 @@ func containsStr(s, sub string) bool {
 	}
 	return false
 }
+
+// TestIT_SkipRunner_Manual 覆盖 D-84 手动跳过的四条路径：
+//  1. 跳过 running 的 pre_check（abort_task 角色）→ 不触发 abort 传播，下一条照常放行，Task 最终 succeeded；
+//  2. 幂等：再跳一次 → Applied=false，状态不变；
+//  3. role=clean 不可跳 → ErrCleanNotSkippable；
+//  4. WasActive 标记：running 时为 true（调用方要删 Job），pending 时为 false。
+func TestIT_SkipRunner_Manual(t *testing.T) {
+	s := newITStore(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	task, runners := itTask(t, now)
+	if _, _, err := s.SubmitTask(ctx, SubmitParams{Task: task, Runners: runners, Actor: "it"}); err != nil {
+		t.Fatalf("SubmitTask: %v", err)
+	}
+	m := NewMachines(s, nil)
+	if _, err := m.Tasks.Enqueue(ctx, task.ID, "it"); err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	if _, err := m.Tasks.BeginPipeline(ctx, task.ID, "it"); err != nil {
+		t.Fatalf("BeginPipeline: %v", err)
+	}
+	k1 := domain.RunnerKey{TaskID: task.ID, AttemptNo: 1, Seq: 1}
+	if _, err := m.Runners.Queue(ctx, k1); err != nil {
+		t.Fatalf("Queue seq1: %v", err)
+	}
+	// deploy(seq1) 成功 → 放行 precheck(seq2)
+	if _, err := m.Runners.Prepare(ctx, k1, PrepareParams{}); err != nil {
+		t.Fatalf("Prepare seq1: %v", err)
+	}
+	if _, err := m.Runners.Start(ctx, k1); err != nil {
+		t.Fatalf("Start seq1: %v", err)
+	}
+	if _, err := s.FinishRunnerRun(ctx, RunnerFinish{
+		Key: k1, Succeeded: true, ExitCode: ptrInt(0), Phase: "succeeded",
+		ExportsRef: "attempts/1/exports/1.exports.env", FinishedAt: now,
+	}); err != nil {
+		t.Fatalf("finish seq1: %v", err)
+	}
+	rr2, err := s.RunnerRuns.Get(ctx, nil, domain.RunnerKey{TaskID: task.ID, AttemptNo: 1, Seq: 2})
+	if err != nil {
+		t.Fatalf("get seq2: %v", err)
+	}
+	if rr2.Status != string(domain.RunnerQueued) {
+		t.Fatalf("seq2 应已 queued，得到 %s", rr2.Status)
+	}
+
+	// precheck(seq2) 进 running
+	k2 := domain.RunnerKey{TaskID: task.ID, AttemptNo: 1, Seq: 2}
+	if _, err := m.Runners.Prepare(ctx, k2, PrepareParams{}); err != nil {
+		t.Fatalf("Prepare seq2: %v", err)
+	}
+	if _, err := m.Runners.Start(ctx, k2); err != nil {
+		t.Fatalf("Start seq2: %v", err)
+	}
+
+	// 1. 跳过 running 的 pre_check（on_failure=abort_task）——不得触发 abort 传播
+	res, err := s.SkipRunnerRun(ctx, k2, "operator-a")
+	if err != nil {
+		t.Fatalf("SkipRunnerRun seq2: %v", err)
+	}
+	if !res.Applied || !res.WasActive {
+		t.Fatalf("应 Applied 且 WasActive（running 要删 Job）: %+v", res)
+	}
+	if res.NextQueued == nil || res.NextQueued.Seq != 3 {
+		t.Fatalf("应放行 seq3（不触发 abort）: %+v", res.NextQueued)
+	}
+	rr2, _ = s.RunnerRuns.Get(ctx, nil, k2)
+	if rr2.Status != string(domain.RunnerSkipped) || rr2.StatusReason == nil || *rr2.StatusReason != domain.SkipManual {
+		t.Fatalf("seq2 应 skipped(manual_skip): status=%s reason=%v", rr2.Status, rr2.StatusReason)
+	}
+	if rr2.ErrorCode != nil && *rr2.ErrorCode != "" {
+		t.Fatalf("手动跳过不进 error（用户裁决不是失败）: error_code=%v", *rr2.ErrorCode)
+	}
+	rr3, _ := s.RunnerRuns.Get(ctx, nil, domain.RunnerKey{TaskID: task.ID, AttemptNo: 1, Seq: 3})
+	if rr3.Status != string(domain.RunnerQueued) {
+		t.Fatalf("seq3 应已 queued: %s", rr3.Status)
+	}
+
+	// 2. 幂等：再跳一次
+	res2, err := s.SkipRunnerRun(ctx, k2, "operator-a")
+	if err != nil {
+		t.Fatalf("重复 skip: %v", err)
+	}
+	if res2.Applied {
+		t.Fatal("重复 skip 不应再落库（幂等）")
+	}
+
+	// 3. role=clean 不可跳
+	k4 := domain.RunnerKey{TaskID: task.ID, AttemptNo: 1, Seq: 4}
+	if _, err := s.SkipRunnerRun(ctx, k4, "operator-a"); !errors.Is(err, ErrCleanNotSkippable) {
+		t.Fatalf("clean 应不可跳: %v", err)
+	}
+
+	// 4. pending 时跳过 WasActive=false：跳过 seq3（此时 queued）
+	res3, err := s.SkipRunnerRun(ctx, domain.RunnerKey{TaskID: task.ID, AttemptNo: 1, Seq: 3}, "operator-a")
+	if err != nil {
+		t.Fatalf("skip seq3: %v", err)
+	}
+	if res3.WasActive {
+		t.Fatal("queued 时跳过 WasActive 应为 false（没有 Job 要删）")
+	}
+
+	// 管道只剩 clean(seq4)：放行 → 成功 → Task 落终态
+	if res3.NextQueued == nil || res3.NextQueued.Seq != 4 {
+		t.Fatalf("应放行 clean: %+v", res3.NextQueued)
+	}
+	k4c := domain.RunnerKey{TaskID: task.ID, AttemptNo: 1, Seq: 4}
+	if _, err := m.Runners.Prepare(ctx, k4c, PrepareParams{}); err != nil {
+		t.Fatalf("Prepare clean: %v", err)
+	}
+	if _, err := m.Runners.Start(ctx, k4c); err != nil {
+		t.Fatalf("Start clean: %v", err)
+	}
+	fin, err := s.FinishRunnerRun(ctx, RunnerFinish{Key: k4c, Succeeded: true, ExitCode: ptrInt(0)})
+	if err != nil {
+		t.Fatalf("finish clean: %v", err)
+	}
+	if !fin.TaskTerminal {
+		t.Fatal("clean 完成后 Task 应落终态")
+	}
+	// seq1 succeeded 是唯一 executed 的非 clean runner，全 succeeded → Task succeeded（skipped 不计入）
+	if got := s.mustTaskFin(t, task.ID); got != domain.TaskSucceeded {
+		t.Fatalf("Task 终态 = %s, want succeeded（skipped 不影响成败）", got)
+	}
+	// 审计事件里有 runner.skip
+	evs, err := s.Events.ListByTask(ctx, nil, task.ID, 0, 200)
+	if err != nil {
+		t.Fatalf("events: %v", err)
+	}
+	var skipEvents int
+	for _, e := range evs {
+		if e.Actor != nil && *e.Actor == "operator-a" {
+			skipEvents++
+		}
+	}
+	if skipEvents < 2 {
+		t.Fatalf("应有 ≥2 条 operator-a 的 skip 事件，得到 %d", skipEvents)
+	}
+}

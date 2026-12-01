@@ -84,10 +84,13 @@ const (
 	WaitGangPending           = "gang_pending"
 )
 
-// runner 被跳过时的原因（task_runners.status_reason CHECK 的两个取值；D-06）。
+// runner 被跳过时的原因（task_runners.status_reason CHECK 的三个取值；D-06 / D-84）。
 const (
 	SkipUpstreamAbort = "upstream_abort"
 	SkipCanceled      = "canceled"
+	// SkipManual 是 operator 显式跳过（D-84，POST /tasks/{id}/runners/{seq}/skip）。
+	// 与前两者不同：它不进 Task error（用户裁决，不是失败），也不触发 abort_task 传播。
+	SkipManual = "manual_skip"
 )
 
 // Runner 角色与失败策略（附录 C v2；deploy/clean 仅内置，§5.1）。
