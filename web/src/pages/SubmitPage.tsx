@@ -50,18 +50,13 @@ const DEPLOY_FIELD_COPY: Record<string, Record<string, ParamFieldCopy>> = {
   'exist-deploy': {
     url: {
       label: '服务地址',
-      hint: 'OpenAI 兼容 base URL；不带 /v1 自动补',
       placeholder: 'http://10.0.0.10:8000/v1',
       full: true,
       order: 1,
     },
-    model_name: { label: '模型名', hint: '留空取服务端 /models 首项', placeholder: 'Qwen3-32B', order: 2 },
+    model_name: { label: '模型名', hint: '留空取首项', placeholder: 'Qwen3-32B', order: 2 },
     ready_timeout_seconds: { label: '就绪窗口（秒）', hint: '缺省 120', order: 3 },
-    model_path: {
-      label: '模型路径',
-      hint: '来自 /models 挂载 · 缓存 5 分钟；没有合适的就勾「自定义」',
-      order: 4,
-    },
+    model_path: { label: '模型路径', order: 4 },
   },
 }
 
@@ -907,8 +902,8 @@ export function SubmitPage() {
         <CardBody className="flex flex-col gap-3">
           <div className="grid grid-cols-2 gap-3" data-testid="source-mode" role="group" aria-label="服务来源形态">
             {([
-              { mode: 'deploy' as const, title: '平台部署', description: '由 Runner 部署并管理生命周期', icon: Server },
-              { mode: 'service' as const, title: '已有服务', description: '接入已存在的服务（探活 + 模型校验）', icon: Link2 },
+              { mode: 'deploy' as const, title: '平台部署', description: '部署并管理服务生命周期', icon: Server },
+              { mode: 'service' as const, title: '已有服务', description: '接入一个已运行的服务', icon: Link2 },
             ]).map((option) => {
               const active = sourceMode === option.mode
               const Icon = option.icon
@@ -940,16 +935,11 @@ export function SubmitPage() {
               <div className="flex flex-col gap-2">
                 <div>
                   {serviceViaRunner ? (
-                    // D-79：「已有服务」由内置 exist-deploy 承载——一行说明 + 动作，不重复"无 clean 阶段"
+                    // D-79：「已有服务」由内置 exist-deploy 承载——卡片标题已说明形态，这里只留动作
                     <div
                       data-testid="service-exist-runner"
-                      className="flex flex-wrap items-center gap-2 rounded-md border border-line bg-surface-2 px-3 py-2 text-xs text-fg-2"
+                      className="flex flex-wrap items-center gap-2 text-xs text-fg-2"
                     >
-                      <Badge tone="muted">已有服务</Badge>
-                      <span>
-                        由内置 <code className="font-mono">exist-deploy</code> 接入 · 探{' '}
-                        <code className="font-mono">/models</code> 校验服务与模型 · 无 clean 阶段
-                      </span>
                       <span className="ml-auto flex items-center gap-1">
                         {deployRunnerObj?.placeholder ? (
                           <Button
@@ -995,11 +985,14 @@ export function SubmitPage() {
                     </Select>
                   </Field>
                   {deployRunnerObj ? (
-                    <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-fg-3">
-                      <span className="font-mono">{deployRunnerObj.input_format}</span><span aria-hidden>·</span>
-                      {/* 版本号在这里给（#162）：下拉不带版本，选中后想看的人能找到 */}
-                      <span data-testid="deploy-runner-version" title="提交体自动带上该目录最新版本（D-60）">v{deployRunnerObj.version}</span><span aria-hidden>·</span>
-                      <span data-testid="deploy-clean-tag">{deployRunnerObj.clean_runner ? `完成后自动清理：${deployRunnerObj.clean_runner}` : '无 clean 阶段'}</span>
+                    <div className="mt-2 flex items-center text-2xs text-fg-3">
+                      {/* 元信息（格式 / 版本 / 清理配对）只给读屏与测试：人眼不看这些实现细节，
+                          需要时「参数与详情」里有完整说明（用户裁决 2026-12-01：提交页文字太多） */}
+                      <span className="sr-only" data-testid="deploy-runner-meta">
+                        <span className="font-mono">{deployRunnerObj.input_format}</span>
+                        <span data-testid="deploy-runner-version">v{deployRunnerObj.version}</span>
+                        <span data-testid="deploy-clean-tag">{deployRunnerObj.clean_runner ? `完成后自动清理：${deployRunnerObj.clean_runner}` : '无 clean 阶段'}</span>
+                      </span>
                       <span className="ml-auto flex items-center gap-1">
                         {deployRunnerObj?.placeholder ? (
                           <Button
@@ -1121,15 +1114,7 @@ export function SubmitPage() {
                 <Field label="模型名">
                   <Input value={modelName} onChange={(e) => setModelName(e.target.value)} placeholder="Qwen3-32B" />
                 </Field>
-                <Field
-                  label="模型路径（可选）"
-                  className="sm:col-span-3"
-                  hint={
-                    showModelSelect
-                      ? `来自 ${modelMountPath} 挂载（探针 5 分钟缓存）；没有合适的也可以手动输入`
-                      : undefined
-                  }
-                >
+                <Field label="模型路径" className="sm:col-span-3">
                   {showModelSelect ? (
                     <div className="flex items-center gap-2">
                       <Select
@@ -1209,7 +1194,7 @@ export function SubmitPage() {
             粘贴可以绕过 maxlength，所以超限时这里也会立刻报红并把「提交」置灰（不等后端 400）。
           */}
           <Field
-            label="Task 名称（可选）"
+            label="Task 名称"
             htmlFor="task-name"
             error={nameError}
           >
@@ -1294,7 +1279,7 @@ export function SubmitPage() {
                   <Button size="sm" variant="ghost" className="ml-auto -my-1" aria-label={`移除 runner ${index + 1}`} data-testid={`remove-runner-${index + 1}`} onClick={() => removeRunner(index)}>移除</Button>
                 </div>
                 <div className="grid items-end gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-                  <Field label="Runner 名称（可选）">
+                  <Field label="Runner 名称">
                     <Input
                       value={draft.name}
                       aria-label={`runner ${index + 1} 名称`}
@@ -1326,8 +1311,13 @@ export function SubmitPage() {
                     onClick={() => { if (!resolvedRunner) return; setActiveKey(draft.key); setDetailRunner(resolvedRunner.name) }}
                   >参数与详情</Button>
                 </div>
-                {/* 版本号在这里给（#162）：提交体自动带目录最新版本，下拉不带它 */}
-                {resolvedRunner ? <p className="mt-2 text-2xs text-fg-3"><span className="font-mono" data-testid={`runner-version-${index + 1}`}>{resolvedRunner.name} v{resolvedRunner.version}</span> · {resolvedRunner.input_format} · {resolvedRunner.on_failure}{resolvedRunner.exclusive ? ' · 独占 Endpoint' : ''}</p> : null}
+                {/* 版本 / 失败策略 / 独占：只给读屏与测试（输入标签已带格式；完整说明在「参数与详情」） */}
+                {resolvedRunner ? (
+                  <p className="sr-only" data-testid={`runner-meta-${index + 1}`}>
+                    <span className="font-mono" data-testid={`runner-version-${index + 1}`}>{resolvedRunner.name} v{resolvedRunner.version}</span>
+                    {' · '}{resolvedRunner.input_format} · {resolvedRunner.on_failure}{resolvedRunner.exclusive ? ' · 独占 Endpoint' : ''}
+                  </p>
+                ) : null}
                 {nameIssue ? (
                   <p data-testid={`runner-name-error-${index + 1}`} role="alert" className="mt-1.5 text-2xs text-danger-text">
                     {nameIssue}
@@ -1553,38 +1543,28 @@ export function SubmitPage() {
                     aria-label="runner 超时（秒）"
                     aria-invalid={Boolean(issueFor('task.runners[0].timeout_seconds'))}
                     title={issueFor('task.runners[0].timeout_seconds') ?? undefined}
-                    placeholder="留空 = 平台默认 4h"
+                    placeholder="留空 = 4h"
                     className="h-9 w-44 font-mono text-xs"
                   />
-                  <span className="text-2xs text-fg-3">
-                    秒；留空用平台默认 <span className="font-mono">4h</span>，上界 <span className="font-mono">24h</span>
-                    {timeoutSeconds.trim() ? <>（≈ <span className="font-mono">{humanSeconds(Number(timeoutSeconds)) ?? '—'}</span>）</> : null}
-                  </span>
+                  {timeoutSeconds.trim() ? (
+                    <span className="text-2xs text-fg-3">≈ <span className="font-mono">{humanSeconds(Number(timeoutSeconds)) ?? '—'}</span></span>
+                  ) : null}
                 </div>
-                {precheck === 'auto' ? (
-                  <div className="rounded-md border border-line-soft bg-surface-2 px-3 py-2 text-xs leading-[20px] text-fg-2">
-                    <span className="font-medium text-fg">precheck 自动注入：</span>
-                    {precheckRunner ? (
-                      <>
-                        <Tag mono className="ml-2">
-                          {precheckRunner.name} · {precheckRunner.version}
-                        </Tag>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          data-testid="precheck-detail"
-                          aria-label="查看 precheck 的 Runner 详情"
-                          className="ml-1"
-                          onClick={() => setDetailRunner(precheckRunner.name)}
-                        >
-                          详情
-                        </Button>
-                      </>
-                    ) : null}
+                {precheck === 'auto' && precheckRunner ? (
+                  <div className="flex items-center gap-2 text-xs text-fg-3">
+                    <span>就绪探测用 <Tag mono className="align-middle">{precheckRunner.name}</Tag></span>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      data-testid="precheck-detail"
+                      aria-label="查看 precheck 的 Runner 详情"
+                      className="-my-1"
+                      onClick={() => setDetailRunner(precheckRunner.name)}
+                    >
+                      详情
+                    </Button>
                   </div>
-                ) : (
-                  <p className="text-xs leading-[20px] text-fg-3">precheck 关闭：跳过就绪探测，runner 直接对服务执行。</p>
-                )}
+                ) : null}
               </section>
             </div>
           </details>

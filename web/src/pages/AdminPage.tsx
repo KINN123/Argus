@@ -923,7 +923,7 @@ function MountsTab() {
               />
             </Field>
             <Field
-              label="别名路径（可选）"
+              label="别名路径"
               error={fieldErrors['alias_paths[0]'] ?? fieldErrors['alias_paths[1]'] ?? fieldErrors['alias_paths[2]']}
               hint="同一 PVC 的 Pod 内其他挂载点（一卷多挂载点），逗号分隔，如 /mnt/model"
             >

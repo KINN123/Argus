@@ -51,11 +51,11 @@ test('② #160 提交页：runner 超时输入进提交体并在详情页冻结�
 
   const field = page.getByTestId('timeout-field')
   await expect(field).toBeVisible()
-  await expect(field).toContainText('留空用平台默认')
   const input = field.getByRole('spinbutton', { name: 'runner 超时（秒）' })
-  await expect(input).toHaveAttribute('placeholder', '留空 = 平台默认 4h')
+  // 缺省值只在 placeholder 里说一次（用户裁决：提交页文字太多）
+  await expect(input).toHaveAttribute('placeholder', '留空 = 4h')
   await input.fill('600')
-  // 人读换算进 hint
+  // 人读换算紧跟输入框
   await expect(field).toContainText('10m')
 
   // 服务来源默认 Genet + 一行默认测试 runner：直接提交 → 详情页看冻结的时限

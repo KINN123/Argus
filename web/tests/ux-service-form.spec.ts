@@ -17,7 +17,9 @@ test('① 已有服务 = exist-deploy 参数表单：url 必填 + 模型下拉 +
   await page.goto('/submit')
   await page.getByTestId('source-mode').getByRole('button', { name: '已有服务' }).click()
 
-  await expect(page.getByTestId('service-exist-runner')).toContainText('exist-deploy')
+  // 由内置 exist-deploy 承载：说明文字已按「提交页文字太多」收口（用户裁决 2026-12-01），
+  // 这里用形态证据断言——动作按钮在、url 参数表单在
+  await expect(page.getByTestId('service-exist-runner').getByTestId('deploy-runner-detail')).toBeVisible()
   const url = page.getByTestId('deploy-input-url')
   await expect(url).toBeVisible()
   await url.fill('http://10.0.0.99:8000/v1')

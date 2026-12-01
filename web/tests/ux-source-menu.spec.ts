@@ -23,9 +23,10 @@ test('① #163 平台部署下拉不含 exist-deploy；已有服务卡片仍由�
   expect(optionTexts.some((t) => t.includes('genet-deploy'))).toBe(true)
   expect(optionTexts.some((t) => t.includes('mock-deploy'))).toBe(true)
 
-  // 切到「已有服务」：仍由 exist-deploy 承载
+  // 切到「已有服务」：仍由 exist-deploy 承载（说明文字已收口，用动作按钮 + 参数表单作形态证据）
   await page.getByTestId('source-mode').getByRole('button', { name: /已有服务/ }).click()
-  await expect(page.getByTestId('service-exist-runner')).toContainText('exist-deploy')
+  await expect(page.getByTestId('service-exist-runner').getByTestId('deploy-runner-detail')).toBeVisible()
+  await expect(page.getByTestId('deploy-input-url')).toBeVisible()
 
   // 切回平台部署：恢复上次的 genet-deploy，不会落到 exist-deploy
   await page.getByTestId('source-mode').getByRole('button', { name: /平台部署/ }).click()
