@@ -240,7 +240,7 @@ export function PoolPanel({ refreshKey = 0 }: { refreshKey?: number }) {
 
         <DeviceSection devices={pool.pool.devices} devicesKnown={pool.pool.devices_known} genetAvailable={sources.genet.available} />
 
-        <div className="border-t border-line-soft px-5 py-4">
+        <div className="border-t border-line-soft">
           <QueueSection pool={pool} />
         </div>
 
@@ -407,7 +407,7 @@ function QueueSection({ pool }: { pool: PoolStatus }) {
       ) : null}
 
       {/* 队列区默认折叠：摘要行带队列名 / 状态 / 调度器 / 节点数 */}
-      <details data-testid="pool-queue" className="group">
+      <details data-testid="pool-queue" className="group px-5 py-1">
         <summary data-testid="pool-queue-toggle" className="flex h-9 cursor-pointer list-none flex-wrap items-center gap-2 text-sm [&::-webkit-details-marker]:hidden">
           <ChevronRight className="size-3.5 text-fg-3 transition-transform group-open:rotate-90" aria-hidden />
           <span className="font-medium text-fg-2">队列</span>
@@ -420,7 +420,7 @@ function QueueSection({ pool }: { pool: PoolStatus }) {
         </summary>
 
       {/* 左：workload 双口径（口径含义放列头 tooltip）；右：调度器与池节点明细 */}
-      <div className="grid gap-x-10 gap-y-4 pb-1 md:grid-cols-2">
+      <div className="grid gap-x-10 gap-y-4 pb-3 md:grid-cols-2">
         <div className="min-w-0">
         <div className="mb-1 text-xs font-medium text-fg-3">workload 口径</div>
         <div className="flex items-baseline border-b border-line-soft pb-1 text-xs" role="row" aria-label="workload 双口径">
@@ -497,7 +497,7 @@ function ServiceSection({
 
   return (
     <div data-testid="pool-services">
-      <details className="group">
+      <details className="group px-5 py-1">
         <summary data-testid="pool-services-toggle" className="flex h-9 cursor-pointer list-none flex-wrap items-center gap-2 text-sm [&::-webkit-details-marker]:hidden">
           <ChevronRight className="size-3.5 text-fg-3 transition-transform group-open:rotate-90" aria-hidden />
           <span className="font-medium text-fg-2">服务</span>
@@ -514,7 +514,7 @@ function ServiceSection({
             <span className="text-xs text-fg-3">计数不可用（Genet 降级，未知 ≠ 无服务）</span>
           )}
         </summary>
-        <div className="pb-2">
+        <div className="pb-3">
           <TableWrap>
           <Table>
             <THead>
@@ -626,7 +626,7 @@ function BlockedSection({ blocked, sources }: { blocked: BlockedStatus | null; s
 
   return (
     <div data-testid="pool-blocked">
-      <details className="group">
+      <details className="group px-5 py-1">
         <summary data-testid="pool-blocked-toggle" className="flex h-9 cursor-pointer list-none flex-wrap items-center gap-2 text-sm [&::-webkit-details-marker]:hidden">
           <ChevronRight className="size-3.5 text-fg-3 transition-transform group-open:rotate-90" aria-hidden />
           <span className="font-medium text-fg-2">阻塞</span>
