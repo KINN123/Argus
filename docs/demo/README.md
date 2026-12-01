@@ -49,10 +49,7 @@ $env:DEMO_RUNS='{"green":"r-...","red":"r-...","deploy":"r-..."}'
 $env:DEMO_OUT='..\.data\demo\shots'
 node tests/demo-capture.mjs
 
-# 3) mock 形态（CI 友好，不依赖后端）
-pnpm exec playwright test tests/demo.spec.ts
-
-# 4) 20–26 ux-*：mock、三档宽度，断言无横向溢出 / 无脚本错误；入库副本取 1440
+# 3) 20–26 ux-*：mock、三档宽度，断言无横向溢出 / 无脚本错误；入库副本取 1440
 pnpm exec playwright test tests/ux-screenshots.spec.ts
 Copy-Item .data\ux-overhaul\overview-1440.png ..\docs\demo\20-ux-overview.png   # 其余六张同理
 ```

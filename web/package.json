@@ -11,6 +11,8 @@
     "prebuild": "node scripts/sync-spec.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
+        "test": "playwright test",
+    "test:fast": "playwright test tests/ui-smoke.spec.ts tests/roles.spec.ts tests/client-contract.spec.ts tests/ux-submit.spec.ts tests/ux-navigation.spec.ts tests/ux-clarity.spec.ts",
     "typecheck": "tsc -b"
   },
   "dependencies": {

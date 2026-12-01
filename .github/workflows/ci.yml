@@ -134,10 +134,12 @@ jobs:
       - name: 安装浏览器
         working-directory: web
         run: pnpm exec playwright install --with-deps chromium
-      # mock 模式的用例不依赖后端（真后端用例按条件 skip）
-      - name: playwright
+      # mock 模式的用例不依赖后端（真后端用例按条件 skip）。
+      # PR 门禁只跑快档（38 条 / ~1.5m：主流程冒烟 + 角色矩阵 + 请求契约 + 提交写路径 + 深链/命令面板 + 版面纪律），
+      # 全量 158 条回归移到 web-regression.yml（每日夜间 + main push + 手动），不再阻塞每个 PR。
+      - name: playwright（快档门禁）
         working-directory: web
-        run: pnpm exec playwright test
+        run: pnpm run test:fast
 
   helm:
     name: Helm chart lint / 渲染
