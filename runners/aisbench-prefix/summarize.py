@@ -433,12 +433,21 @@ def main(argv=None):
     import report
     duration_ms = max(0, int((time.time() - (env_float("AG_START_EPOCH") or time.time())) * 1000))
     csv_path = write_result_csv(out, events, hit_events(events), config)
-    html_path = report.write_result_html(
-        out, events, hit_events(events), config,
-        {"status": status, "task_id": env("AG_TASK_ID", "local"),
-         "runner_version": env("AG_RUNNER_VERSION", "0.2.0"), "tool_version": env("AG_TOOL_VERSION", "0.2.0"),
-         "aisbench_version": env("AG_AISBENCH_VERSION", "unknown"),
-         "duration_ms": duration_ms, "config": config})
+    # result.html 是给人看的观察面，**不得连带 result.json**（#159：图表除零曾让整份
+    # result.json 落盘失败 → 平台判 RUNNER_NONZERO_EXIT，跑完的指标全部丢失）。
+    # 这里把异常收住、记进 notes；result.json（平台契约）照常写出。
+    html_error = ""
+    try:
+        html_path = report.write_result_html(
+            out, events, hit_events(events), config,
+            {"status": status, "task_id": env("AG_TASK_ID", "local"),
+             "runner_version": env("AG_RUNNER_VERSION", "0.2.0"), "tool_version": env("AG_TOOL_VERSION", "0.2.0"),
+             "aisbench_version": env("AG_AISBENCH_VERSION", "unknown"),
+             "duration_ms": duration_ms, "config": config})
+    except Exception as exc:  # noqa: BLE001 —— 任何图表异常都不能吞掉指标
+        import traceback
+        html_path, html_error = None, f"result.html 生成失败（{type(exc).__name__}: {exc}）；指标仍在 result.json"
+        sys.stderr.write("[summarize] " + html_error + "\n" + traceback.format_exc())
 
     artifacts, truncated, skipped = collect_artifacts(out)
     notes = [item for item in (reason, extra_note) if item]
@@ -457,9 +466,13 @@ def main(argv=None):
             "%s(%s,batch=%s,%d 项)" % (row["point"], row["phase"], row["concurrency"],
                                        row["metrics"]) for row in point_rows))
     if csv_path:
-        notes.append("观察面：result.html（阶梯对比报告，浏览器直开）· "
-                     "aisbench_result.csv（上游列序数据面，一行 = 一个并发点的一个阶段）· "
-                     "result.json（平台长表）")
+        faces = ("aisbench_result.csv（上游列序数据面，一行 = 一个并发点的一个阶段）"
+                 if not html_path else
+                 "result.html（阶梯对比报告，浏览器直开）· "
+                 "aisbench_result.csv（上游列序数据面，一行 = 一个并发点的一个阶段）")
+        notes.append("观察面：" + faces + " · result.json（平台长表）")
+    if html_error:
+        notes.append(html_error)
     if skipped:
         notes.append(f"产物条目超过 {MAX_ARTIFACT_COUNT} 条，已省略 {skipped} 个文件"
                      f"（完整内容仍在产物目录里，只是不再逐个列进 artifacts）")

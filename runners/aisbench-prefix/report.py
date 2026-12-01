@@ -160,12 +160,18 @@ def _svg_chart(title, unit, key, groups_rows):
     """单指标折线图：**每组一条折线**（多组对比的核心视图）。
 
     x = 组内点序（1..P），刻度取第一组的并发序列（各组阶梯不同时按序号对齐，
-    悬停里带各点自己的并发值）；y 自适应。单组时退化为原单线图。"""
+    悬停里带各点自己的并发值）；y 自适应。单组时退化为原单线图。
+
+    退化规则（#159）：`max_points` 是**单组**最大点数，分母 `max_points - 1` 在每组各
+    只有 1 个并发点时为 0（跨组展平后的点数 ≥ 2 挡不住这种情况）——此时不画折线，
+    每组以居中散点呈现，图表失败绝不冒泡（summary 层另有兜底）。"""
     full_by_group = [(label, phases.get("full", [])) for _g, label, phases in groups_rows]
     flat = [(label, r) for label, rows in full_by_group for r in rows
             if isinstance(r.get(key), (int, float))]
     if len(flat) < 2:
         return ""
+    # 先定 max_points（必须在 xy() 之前：闭包按调用时取值，定义在后是靠运气）
+    max_points = max(len(rows) for _label, rows in full_by_group if rows) or 1
     width, height, margin = 720, 240, 56
     plot_w, plot_h = width - margin * 2, height - margin * 2
     values = [r[key] for _label, r in flat]
@@ -175,12 +181,17 @@ def _svg_chart(title, unit, key, groups_rows):
     ymin_p = max(0.0, ymin - span * 0.08) if ymin >= 0 else ymin - span * 0.08
     yspan = (ymax_p - ymin_p) or 1.0
 
+    def x_at(idx):
+        # 每组各只有 1 点（max_points == 1）：全部落在绘图区中线上（用户裁决：x = margin + plot_w/2）
+        if max_points <= 1:
+            return margin + plot_w / 2
+        return margin + (plot_w * idx / (max_points - 1))
+
     def xy(idx, value):
-        x = margin + (plot_w * idx / (max_points - 1))
+        x = x_at(idx)
         y = margin + plot_h * (1 - (value - ymin_p) / yspan)
         return f"{x:.1f},{y:.1f}"
 
-    max_points = max(len(rows) for _label, rows in full_by_group if rows) or 1
     parts = [f'<div class="chart"><h3>{html.escape(title)}'
              f'<span class="unit">（{html.escape(unit)}，full 阶段）</span></h3>']
     parts.append(f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{html.escape(title)}">')
@@ -189,18 +200,21 @@ def _svg_chart(title, unit, key, groups_rows):
         val = ymax_p - yspan * i / 4
         parts.append(f'<line x1="{margin}" y1="{gy:.1f}" x2="{width - margin}" y2="{gy:.1f}" class="grid"/>')
         parts.append(f'<text x="{margin - 8}" y="{gy + 4:.1f}" class="tick" text-anchor="end">{_fmt(round(val, 2))}</text>')
-    # x 刻度：取第一组（或点最多的组）的并发序列
+    # x 刻度：取第一组（或点最多的组）的并发序列；单点退化时不画刻度（全部同 x）
     tick_rows = max(full_by_group, key=lambda p: len(p[1]))[1] if full_by_group else []
-    for idx, r in enumerate(tick_rows):
-        cx = margin + (plot_w * idx / (max_points - 1))
-        parts.append(f'<text x="{cx:.1f}" y="{height - margin + 18}" class="tick" text-anchor="middle">'
-                     f'c={html.escape(str(r["target_cc"]))}</text>')
+    if max_points > 1:
+        for idx, r in enumerate(tick_rows):
+            cx = x_at(idx)
+            parts.append(f'<text x="{cx:.1f}" y="{height - margin + 18}" class="tick" text-anchor="middle">'
+                         f'c={html.escape(str(r["target_cc"]))}</text>')
     for gi, (label, rows) in enumerate(full_by_group):
         color = _GROUP_COLORS[gi % len(_GROUP_COLORS)]
         pts = [xy(i, r[key]) for i, r in enumerate(rows) if isinstance(r.get(key), (int, float))]
         if not pts:
             continue
-        parts.append(f'<polyline points="{" ".join(pts)}" class="line" style="stroke:{color}"/>')
+        # 单点组画不出折线（只有 1 个顶点）：只放散点
+        if len(pts) >= 2:
+            parts.append(f'<polyline points="{" ".join(pts)}" class="line" style="stroke:{color}"/>')
         for i, r in enumerate(rows):
             if isinstance(r.get(key), (int, float)):
                 px, py = xy(i, r[key]).split(",")
@@ -215,6 +229,9 @@ def _svg_chart(title, unit, key, groups_rows):
         legend = ""
     if legend:
         parts.append(f'<text x="{margin}" y="18" class="legend">{legend}</text>')
+    if max_points <= 1:
+        parts.append(f'<text x="{width - margin}" y="{height - margin + 18}" class="tick" text-anchor="end">'
+                     f'每组仅 1 个并发点：按散点呈现，趋势需每组 ≥ 2 点</text>')
     parts.append("</svg></div>")
     return "".join(parts)
 
@@ -234,6 +251,9 @@ def _table(rows, note):
 
 def write_result_html(out, events, hits, config, meta):
     """→ 写出的 result.html 路径；一条 metrics 事件都没有时返回 None（不产空报告）。"""
+    # 测试钩子（tests/test_summarize.py）：模拟图表层任意异常，验证 summary 层兜底。
+    if os.environ.get("AGP_TEST_FAIL_HTML"):
+        raise ZeroDivisionError("division by zero (simulated by AGP_TEST_FAIL_HTML)")
     has_metrics = any(ev.get("kind") == "metrics" for _g, _c, rows in events for ev in rows)
     if not has_metrics:
         return None

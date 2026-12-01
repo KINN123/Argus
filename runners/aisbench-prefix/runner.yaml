@@ -1,10 +1,14 @@
 name: aisbench-prefix
-version: 0.2.0
+version: 0.2.1
 display_name: AISBench 前缀缓存性能测量
 description: |
   用 AISBench（ais_bench）压被测推理服务，量**前缀缓存场景**下的延迟与吞吐，并按目标服务
   /metrics 的 vllm:prefix_cache_* 计数器差分给出命中率。封装外部仓库
   aisbench_auto_tools_prefix（vendored 在 tool/，来源 commit 与逐条本地改动见 tool/VENDORED.md）。
+
+  0.2.1 修复（#159）：每组只给 1 个并发点时 result.html 的趋势图除零，连带 result.json 落盘
+  失败、跑完的指标全部丢失。现在单点组按散点呈现，且 result.html 出任何问题都不影响
+  result.json（图表异常只记进 notes）。
 
   输入文件（JSONL）的语义是**每行 = 一个独立实验组**（0.2.0 起）：每组有自己的负载口径
   （输入/输出长度、前缀重复率、数据条数、seed）与自己的 `concurrency` 阶梯，在同一 Job 内
@@ -62,7 +66,7 @@ input_format: jsonl
 # 直接 FROM 它过不了 release.yml 的双架构清单校验，所以这里按上游 docker/ubuntu/Dockerfile 的思路
 # 自己打：python:3.10-slim（多架构）+ `pip install ais-bench-benchmark==3.1.20260630`。
 # 本 Runner 只用 ais_bench 的 API 压测路径（HTTP 打被测服务），不需要镜像里的 NPU/CANN 栈。
-image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.0
+image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.1
 
 resources:
   cpu: "2"

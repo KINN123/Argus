@@ -341,6 +341,48 @@ class SummarizeTests(unittest.TestCase):
         # artifacts 里列了 result.html
         self.assertIn("result.html", {a["path"] for a in data["artifacts"]})
 
+    def test_html_report_single_point_groups_no_zero_division(self):
+        """#159 回归：多组 × 每组只有 1 个并发点——跨组展平后 ≥ 2 点会放行画图，
+        但单组最大点数 == 1 → 旧实现 `plot_w * idx / (max_points - 1)` 除零，
+        异常冒到 run.sh 让整份 result.json 落盘失败（跑完的指标全部丢失）。
+        现在单点组按散点呈现、不画折线，result.json 照常写出且指标齐全。"""
+        import re
+        for group, conc in ((1, "2"), (2, "4"), (3, "8")):
+            write_events(self.root, conc, [
+                dict(CONFIG_EVENT),
+                {"kind": "metrics", "phase": "full", "concurrency": conc,
+                 "values": dict(FULL_METRICS, max_cc=int(conc),
+                                **{"TTFT avg": 100.0 + int(conc) * 5})},
+            ], group=group)
+        data = run_summarize(self.root)
+        # 指标一个不少（这正是 #159 丢掉的东西）：3 组 × ttft.mean 各一条
+        self.assertEqual(len(self.metrics_by(data, "ttft", phase="full")), 6)  # mean + p90
+        self.assertEqual({str(m["labels"]["group"]) for m in self.metrics_by(data, "ttft")}, {"1", "2", "3"})
+        self.assertEqual(data["status"], "succeeded")
+        path = os.path.join(self.root, "result.html")
+        self.assertTrue(os.path.isfile(path), "result.html 没生成")
+        doc = open(path, encoding="utf-8").read()
+        # 单点退化：没有折线（单顶点 polyline 画不出线），散点在，并有提示
+        self.assertNotIn("<polyline", doc)
+        self.assertGreaterEqual(len(re.findall(r"<circle ", doc)), 3)
+        self.assertIn("每组仅 1 个并发点", doc)
+
+    def test_html_failure_does_not_take_down_result_json(self):
+        """#159 第二层兜底：result.html 是给人看的观察面，它的任何异常都不得连带
+        result.json（平台契约）落盘失败。summarize.py 跑在子进程里，用
+        AGP_TEST_FAIL_HTML=1 让 report 模块抛异常（测试钩子），断言 result.json
+        照常写出、指标齐全、错误只进 notes。"""
+        write_events(self.root, "8", [dict(CONFIG_EVENT),
+                                      {"kind": "metrics", "phase": "full", "concurrency": "8",
+                                       "values": dict(FULL_METRICS)}])
+        data = run_summarize(self.root, {"AGP_TEST_FAIL_HTML": "1"})
+        self.assertEqual(data["status"], "succeeded")
+        self.assertEqual(len(self.metrics_by(data, "ttft", phase="full")), 2)  # mean + p90
+        self.assertIn("result.html 生成失败", data["notes"])
+        self.assertIn("ZeroDivisionError", data["notes"])
+        # artifacts 里不该列一个不存在的 result.html
+        self.assertNotIn("result.html", {a["path"] for a in data["artifacts"]})
+
     def test_workload_base_url_is_clean(self):
         write_events(self.root, "8", [
             dict(CONFIG_EVENT, base_url="http://10.0.0.9:8000/",
