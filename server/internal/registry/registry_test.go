@@ -514,3 +514,39 @@ func TestParamEnumSourceValidation(t *testing.T) {
 		t.Fatalf("未知 enum_source 应拒绝: %v", err)
 	}
 }
+
+// TestRepoRunnersDirLoads 用**仓库里真实的** runners/ 目录跑一次与 argusd 启动完全相同的
+// 注册表扫描（K-3：任何一条不合法 → 拒绝启动）。
+//
+// 为什么需要它：#131 把 mock-deploy 收敛为 exist-deploy 的预设时删了目录里的 run.sh，
+// 单测全绿、CI 全绿，但 main 上的服务镜像**起不来**——注册表校验「entry 文件必须存在于
+// Runner 目录」拦住了（content_sha 要覆盖 entry 文件，这是"跑的到底是哪个版本"的来源）。
+// 之前没有任何测试对真实目录跑过 Load，这类"目录级"回归只能在部署时才暴露。
+func TestRepoRunnersDirLoads(t *testing.T) {
+	dir, err := filepath.Abs(filepath.Join("..", "..", "..", "runners"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		t.Skipf("仓库 runners/ 目录不可达（%s）：%v", dir, err)
+	}
+	reg := New(nil, Options{})
+	diff, err := reg.Load(context.Background(), dir)
+	if err != nil {
+		t.Fatalf("仓库 runners/ 目录必须能通过注册表扫描（argusd 启动即拒）：%v", err)
+	}
+	// 内置 runner 一个都不能少：deploy/clean/pre_check 是平台管道的骨架（Added 的 key 是 name@version）
+	for _, name := range []string{BuiltinDeployName, BuiltinExistDeployName, BuiltinMockDeployName, BuiltinCleanName, BuiltinPreCheckName} {
+		found := false
+		for _, k := range diff.Added {
+			if strings.HasPrefix(k, name+"@") {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("内置 runner %q 不在扫描结果里（Added=%v）", name, diff.Added)
+		}
+	}
+	t.Logf("runners/ 扫描通过：%d 个 Runner（%v）", len(diff.Added), diff.Added)
+}
