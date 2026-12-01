@@ -23,7 +23,7 @@ Argus 已部署。
      kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "argus.fullname" . }} 8080:{{ .Values.service.port }}
      curl -sS localhost:8080/healthz && curl -sS localhost:8080/readyz
 
-  3) 首次登录（authMode=oidc）：浏览器打开 {{ if .Values.oidc.redirectURL }}{{ .Values.oidc.redirectURL }}{{ else }}/api/v1/auth/login{{ end }}
+  3) 首次登录（authMode=oidc|oauth2）：浏览器打开 {{ if .Values.oidc.redirectURL }}{{ .Values.oidc.redirectURL }}{{ else }}/auth/login{{ end }}
 
 {{- if .Values.ingress.enabled }}
 

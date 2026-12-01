@@ -62,10 +62,17 @@ Chart 会在**渲染期**直接失败并给出中文原因，不会让你部署�
 | 条件 | 必填 |
 |---|---|
 | `config.authMode=oidc`（生产默认） | `oidc.issuer`、`oidc.clientID`、`oidc.redirectURL`、`oidc.clientSecretRef`、`session.secretRef`（HMAC ≥32 字节） |
-| `oidc.adminUsers` | 用户名白名单（逗号分隔，D-82）：命中直接 admin。Genet 的 ID token 不含 `groups`，没有它时所有人在 Argus 里都只能是 viewer；`oidc.roleMap` 命中更高角色时以映射为准 |
+| `config.authMode=oauth2`（无 discovery 的企业 IdP，如 UniPortal） | `oauth2.authorizeURL`、`oauth2.tokenURL`、`oauth2.userinfoURL`、`oidc.clientID`、`oidc.redirectURL`、`oidc.clientSecretRef`、`session.secretRef` |
+| `oidc.adminUsers` | 用户名白名单（逗号分隔，D-82）：命中直接 admin。Genet 的 ID token 不含 `groups`，没有它时管理员会落到默认 `operator`；`oidc.roleMap` 命中更高角色时以映射为准 |
 | `config.authMode=dev`（仅本地） | `config.env` 必须是 `dev` 或 `local`（dev 模式下任何人都是 admin） |
 | `config.deployProvider=genet`（生产默认） | `genet.baseURL`、`genet.apiKeySecretRef` |
 | 任意 | `database.existingSecret`（DSN 含口令，只能走 Secret）、`image.tag` 或 `image.digest` 二选一 |
+
+> oauth2 模式复用 `oidc.clientID` / `redirectURL` / `scopes` / `roleClaim` / `roleMap` /
+> `clientSecretRef` 与 `session.*`；只有三个端点与档案字段映射走 `oauth2.*`。
+> 该模式**不接受 Bearer 令牌**（没有 JWKS 可验签），只走浏览器会话 Cookie。
+> 角色映射未命中时默认 `operator`；`*=<role>` 是"未命中者一律"的通配，仅临时/内网环境使用，
+> 正式环境应写明确名单并删除 `*`。
 
 ## 4. 关键 values
 
@@ -76,7 +83,7 @@ Chart 会在**渲染期**直接失败并给出中文原因，不会让你部署�
 | `image.repository` | `ghcr.io/ucm-system/argus-server` | 镜像仓库 |
 | `image.digest` / `image.tag` | `""` / `0.1.0` | **生产用 digest**（`deploy/docker/build-push.ps1` 会打印）；tag 与 digest 二选一 |
 | `replicaCount` / `role` | `1` / `all` | **controller 必须单活**（无 leader election）：`role=all\|controller` 且副本 >1 渲染期直接失败；要水平扩只能拆 `role=api`（多副本）+ 独立 `controller`（1 副本） |
-| `config.env` / `config.authMode` | `prod` / `oidc` | 生产别用 dev |
+| `config.env` / `config.authMode` | `prod` / `oidc` | 生产别用 dev；无 discovery 的企业 IdP 用 `oauth2` |
 | `config.deployProvider` | `genet` | `mock` 只用于本地（进程内假 Genet，genet-deploy 的联调接入点；与 mock-deploy 无关） |
 | `mockLlm.enabled` | `true` | 内置 mock LLM 服务（tools/mock-llm，OpenAI 兼容假服务）：mock-deploy 的缺省接入点。D-80 起是**平台常驻组件**（默认开启）；关掉后 mock-deploy 需自填 `url` 或 Task env `AG_ENDPOINT_URL`。Service 名固定 `mock-llm`（release namespace 内，:18080） |
 | `config.deployTimeout` | `72h` | 部署总窗口，取值 `1h..7d`（`K-6`） |

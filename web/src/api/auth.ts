@@ -17,7 +17,7 @@ import type { Identity } from './types'
 export type AuthMode = 'dev' | 'oidc' | 'unknown'
 
 export interface AuthState {
-  /** 部署形态：dev（无鉴权）/ oidc（会话 + CSRF） */
+  /** 部署形态：dev（无鉴权）/ oidc（浏览器会话 + CSRF；oauth2 复用同一判定） */
   mode: AuthMode
   /** `/me` 的原始响应；未取到时为 null */
   identity: Identity | null
@@ -70,7 +70,7 @@ export function applyMetaVersion(version: string | undefined): void {
   emit()
 }
 
-/** `/me` 是权威信号：有 csrf_token 就是 OIDC 会话。 */
+/** `/me` 是权威信号：有 csrf_token 就是浏览器会话（OIDC 或 OAuth2）。 */
 export function applyIdentity(identity: Identity): void {
   const csrfToken =
     typeof identity.csrf_token === 'string' && identity.csrf_token.length > 0 ? identity.csrf_token : null

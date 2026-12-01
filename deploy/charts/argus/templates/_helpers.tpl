@@ -98,12 +98,34 @@ persistence.existingClaim 优先，其次本 chart 创建的 PVC 名。
 {{- if not .Values.session.secretRef.name }}
 {{- fail "config.authMode=oidc 必须给 session.secretRef.name（会话 HMAC 密钥 ≥32 字节，只走 Secret）" }}
 {{- end }}
+{{- else if eq .Values.config.authMode "oauth2" }}
+{{- if not .Values.oauth2.authorizeURL }}
+{{- fail "config.authMode=oauth2 必须给 oauth2.authorizeURL（授权端点）" }}
+{{- end }}
+{{- if not .Values.oauth2.tokenURL }}
+{{- fail "config.authMode=oauth2 必须给 oauth2.tokenURL（换 token 端点）" }}
+{{- end }}
+{{- if not .Values.oauth2.userinfoURL }}
+{{- fail "config.authMode=oauth2 必须给 oauth2.userinfoURL（用户档案端点）" }}
+{{- end }}
+{{- if not .Values.oidc.clientID }}
+{{- fail "config.authMode=oauth2 必须给 oidc.clientID（oauth2 复用 AG_OIDC_CLIENT_ID）" }}
+{{- end }}
+{{- if not .Values.oidc.redirectURL }}
+{{- fail "config.authMode=oauth2 必须给 oidc.redirectURL（必须与 IdP 登记的 callback **逐字节**一致）" }}
+{{- end }}
+{{- if not .Values.oidc.clientSecretRef.name }}
+{{- fail "config.authMode=oauth2 必须给 oidc.clientSecretRef.name（client secret 只走 Secret）" }}
+{{- end }}
+{{- if not .Values.session.secretRef.name }}
+{{- fail "config.authMode=oauth2 必须给 session.secretRef.name（会话 HMAC 密钥 ≥32 字节，只走 Secret）" }}
+{{- end }}
 {{- else if eq .Values.config.authMode "dev" }}
 {{- if not (has .Values.config.env (list "dev" "local")) }}
 {{- fail "config.authMode=dev 只能与 config.env=dev|local 一起用（dev 模式下任何人都是 admin）" }}
 {{- end }}
 {{- else }}
-{{- fail "config.authMode 只能是 oidc|dev" }}
+{{- fail "config.authMode 只能是 oidc|oauth2|dev" }}
 {{- end }}
 {{- if eq .Values.config.deployProvider "genet" }}
 {{- if not .Values.genet.baseURL }}

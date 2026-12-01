@@ -32,8 +32,8 @@
 
 | 调用方 | 方式 | 说明 |
 |---|---|---|
-| Web UI | OIDC authorization code + PKCE → 会话 Cookie | `HttpOnly; Secure; SameSite=Lax; Path=/`；写操作要求 `X-CSRF-Token`（双提交，值来自 `GET /me`） |
-| Jenkins / Agent / CLI | `Authorization: Bearer <JWT>` | 统一身份源签发；JWKS 校验；`aud == clientId`；`exp/nbf` 容差 60s |
+| Web UI | OIDC authorization code + PKCE / OAuth2 授权码（无 discovery 的企业 IdP）→ 会话 Cookie | `HttpOnly; Secure; SameSite=Lax; Path=/`；写操作要求 `X-CSRF-Token`（双提交，值来自 `GET /me`） |
+| Jenkins / Agent / CLI | `Authorization: Bearer <JWT>` | 统一身份源签发；JWKS 校验；`aud == clientId`；`exp/nbf` 容差 60s。**`oauth2` 模式不支持**（本地无 JWKS） |
 
 无匿名端点（`/healthz`、`/metrics` 除外，按部署要求限制）。
 
@@ -53,22 +53,38 @@
 
 **部署形态与身份（D-51，2026-11-05 用户确认；2026-11-30 由 D-82 修订）**：Argus **纯内网部署**，与 Genet 共用**同一个企业统一身份源**。D-51 的原口径是「同一 IdP，不同 client」（Argus 自建独立 OIDC client）；D-82 改为**由 Genet 的 OIDC Provider 承载**（`AG_OIDC_ISSUER` 指向 Genet），原因是 Genet 侧只接受两个内置 client、且两边要完全一致的账户体系。仍然成立的边界：**不共享 Genet 的浏览器会话**（不共享 `genet_session` Cookie），Argus 的 `ag_session` + CSRF 自持。
 
-- Web：authorization code + PKCE → `ag_session`（`HttpOnly; Secure; SameSite=Lax`）+ `X-CSRF-Token` 双提交；
+- `oidc`（D-82）：`AG_OIDC_ISSUER` 指向 Genet 的 OIDC Provider；Argus 作为其 client 换自己的 `ag_session`，**不共享** `genet_session`；
+- `oauth2`：直接对接企业 IdP（华为 UniPortal）的 authorize / accesstoken / userinfo（与 Genet 的 `oauth` 模式同源），Argus 自持 client 与会话，不经过 Genet、不共享 `genet_session`；
+- Web：OIDC authorization code + PKCE，或 OAuth2 授权码（无 discovery 时）→ `ag_session`（`HttpOnly; Secure; SameSite=Lax`）+ `X-CSRF-Token` 双提交；
 - 服务间（Jenkins / Agent / `argus` CLI / MCP）：用**同一个身份源签发的 JWT**，平台用 JWKS 校验（`aud == clientId`、`exp/nbf` 容差 60s），RBAC 与人类用户同一套，不设后门；
-- 本地开发仍用 `AG_AUTH_MODE=dev`（默认角色 `admin`、`Authorization: Bearer <subject>` 即身份），生产镜像必须显式切 `oidc` 并在 `/healthz` 打警告（`impl/control-plane.md §C-10`）。
+- 本地开发仍用 `AG_AUTH_MODE=dev`（默认角色 `admin`、`Authorization: Bearer <subject>` 即身份），生产镜像必须显式切 `oidc` 或 `oauth2` 并在 `/healthz` 打警告（`impl/control-plane.md §C-10`）。
 
-**`oidc` 模式的 Cookie / CSRF / 登录细节（实现口径，2026-11-05 落定）**
+**三种模式（互斥）**：`dev`（无登录流程，任何人 admin，仅 `AG_ENV=dev|local`）｜`oidc`（标准 discovery + id_token + JWKS）｜`oauth2`（手填三个端点 + 私有 userinfo，无 id_token/JWKS）。是否提供浏览器登录流程统一由 `HasLoginFlow()` 判断，调用方不得自行比较模式字符串。
+
+**`oauth2` 模式（对接华为 UniPortal 这类 IdP；与 Genet 的 `oauth` 模式同源，仍是 Argus 独立 client）**
+
+| 项 | 取值 / 行为 |
+|---|---|
+| 端点 | `AG_OAUTH2_AUTHORIZE_URL` / `AG_OAUTH2_TOKEN_URL` / `AG_OAUTH2_USERINFO_URL`；通用身份项复用 `AG_OIDC_CLIENT_ID` / `AG_OIDC_CLIENT_SECRET` / `AG_OIDC_REDIRECT_URL` / `AG_OIDC_SCOPES` |
+| 授权跳转 | `response_type=code` + `client_id` + `redirect_uri` + `scope`（空则 `base.profile`）+ `state`；**不带** `nonce` / PKCE（对方不支持） |
+| 换 token | `POST` JSON（`client_id`、`client_secret`、`redirect_uri`、`grant_type=authorization_code`、`code`）；`errorCode`/`error` 非空按 IdP 业务错误处理；HTTP ≥500 才按传输层失败 |
+| 取身份 | `POST` userinfo JSON（`client_id`、`access_token`、`scope`）；剥 `data`/`user`/`profile`/`userInfo` 信封后归一化：标识（`AG_OAUTH2_SUBJECT_FIELD`，空则自动识别）、展示名、邮箱、角色来源组（`AG_OAUTH2_GROUPS_FIELD`，空则用户标识即唯一组） |
+| Bearer | **拒绝**：返回 401 `UNAUTHENTICATED`，消息明确"oauth2 模式只支持浏览器会话 Cookie"；不静默降级 |
+| 必需配置 | 三个端点 + `AG_OIDC_CLIENT_ID` + `AG_OIDC_CLIENT_SECRET` + `AG_OIDC_REDIRECT_URL` + `AG_SESSION_KEY`（≥32B）；缺失则**启动即失败**并一次列出全部缺项 |
+
+**`oidc` / `oauth2` 模式的 Cookie / CSRF / 登录细节（实现口径）**
 
 | 项 | 取值 / 行为 |
 |---|---|
 | 会话 Cookie | `ag_session`；`HttpOnly; Secure; SameSite=Lax; Path=/`（纯内网 http 部署可用 `AG_SESSION_SECURE=false` 关 Secure） |
-| 会话值 | **HMAC-SHA256 签名令牌**（`base64url(payload).base64url(sig)`，密钥 `AG_SESSION_SECRET` ≥32B）。payload = `{sub, email, role, groups, csrf, exp}`；不做 JWT、不用库 |
+| 会话值 | **HMAC-SHA256 签名令牌**（`base64url(payload).base64url(sig)`，密钥 `AG_SESSION_KEY` ≥32B）。payload = `{sub, email, role, groups, csrf, exp}`；不做 JWT、不用库 |
 | 会话 TTL | `AG_SESSION_TTL`（默认 `8h`）；过期或签名不符 → 401 `UNAUTHENTICATED`，前端跳 `/auth/login` |
-| 角色 | claims 的 `groups` 经 `AG_ROLE_MAP`（`ag-admins=admin,ag-ops=operator`）映射，取**最高**命中；`AG_ADMIN_USERS`（用户名白名单）命中则 admin——D-82 兜底：Genet 的 ID token 不含 `groups`；都未命中 → `viewer`；`sub` 为空 → 401 |
-| 登录中间态 | `ag_auth_tx`：`{state, nonce, code_verifier, return_to, exp}` 的签名 Cookie，`Path=/auth`、10 分钟；服务端不存任何会话态（多副本天然一致） |
+| 角色 | claims 的 `groups` 经 `AG_ROLE_MAP`（`ag-admins=admin,ag-ops=operator`）映射，取**最高**命中；`AG_ADMIN_USERS`（用户名白名单）命中则 admin——D-82 兜底：Genet 的 ID token 不含 `groups`；都未命中默认 `operator`（`AG_ROLE_MAP` 的 `*` 是"未命中者一律"通配，仅临时/内网用）；`sub` 为空 → 401 |
+| 登录中间态 | `ag_auth_tx`：`{state, nonce, code_verifier, return_to, exp}` 的签名 Cookie，`Path=/auth`、10 分钟；oauth2 只用 `{state, return_to, exp}`；服务端不存任何会话态（多副本天然一致） |
 | CSRF | 双提交：`X-CSRF-Token` 必须等于 `GET /me` 返回的 `csrf_token`（由 `HMAC(secret, "csrf|sub|exp")` 派生，与会话绑定）。**只对 Cookie 会话的写操作生效**；Bearer 调用方不需要该头 |
 | 缺 CSRF | 403 `FORBIDDEN`（不是 401——身份是有效的，缺的是防伪令牌） |
 | 登出 | `POST /auth/logout` 清 `ag_session`（`Max-Age=0`）；IdP 侧会话不主动登出（无 end_session 依赖） |
+| 登录日志 | oauth2 成功登录记一条 `subject/display/groups/role`；**不记 token、不记档案原文**（PII/凭据） |
 | `dev` 模式 | `AG_AUTH_MODE=dev` 时 `/auth/*` 返回 404，`Authorization: Bearer <subject>` 直接作为身份、角色固定 `admin`；`AG_ENV ∉ {dev, local}` 时**拒绝启动**（dev 模式等于任何人都是 admin，见 `06 §6.1`） |
 
 `/auth/login`、`/auth/callback`、`/auth/logout` 与 `/healthz`、`/readyz`、`/metrics` 一样**不带 `/api/v1` 前缀**，且 `/auth/login|callback` 匿名（登录前不可能有凭据）。
@@ -93,12 +109,14 @@
 
 `403` 由服务端统一判定，前端不推断角色（§11.4）。
 
+角色映射未命中时默认 `operator`；`AG_ROLE_MAP` 中的 `*=admin` 表示"未命中名单者一律 admin"——只用于临时/内网环境，正式环境必须写明确名单并删除 `*`。
+
 ### 2.4 认证端点
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/auth/login?return=<path>` | 302 到 OIDC；`return` 仅允许站内相对路径 |
-| `GET` | `/auth/callback` | 换取会话，Set-Cookie，302 回 `return` |
+| `GET` | `/auth/login?return=<path>` | 302 到 IdP（oidc：PKCE；oauth2：无 nonce/PKCE）；`return` 仅允许站内相对路径 |
+| `GET` | `/auth/callback` | 换取会话，Set-Cookie，302 回 `return`（两种模式共用 state 校验） |
 | `POST` | `/auth/logout` | 清会话 |
 | `GET` | `/me` | `{user, role, csrf_token, groups}` |
 

@@ -218,6 +218,8 @@ curl -sS --cacert /etc/testplane/genet/ca.crt \
 
 #### C8. 浏览器里的人登录 Genet 的完整跳转链
 
+> **2026-11-30 落地**：Argus 新增的 `AG_AUTH_MODE=oauth2` 就是按这条链实现的（authorize → accesstoken → userinfo，scope `base.profile`，userinfo 默认取 `employeeNumber`/`uid` 一类字段），但 Argus 仍是**独立 client**，不共享 Genet 的会话与 `client_id`；细节见 `design/views/07-api.md §2.1` 与 `server/internal/auth/oauth2.go`。
+
 ```
 人 → TestPlane/Genet 前端页面
   1. GET https://genet.dev.huawei.com/                      → frontend（ingress.yaml:103-109）

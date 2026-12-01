@@ -80,13 +80,16 @@ spec:
                   name: {{ .Values.genet.apiKeySecretRef.name }}
                   key: {{ .Values.genet.apiKeySecretRef.key }}
             {{- end }}
-            {{- if eq .Values.config.authMode "oidc" }}
+            {{- if or (eq .Values.config.authMode "oidc") (eq .Values.config.authMode "oauth2") }}
+            {{- /* client secret：优先 oidc.clientSecretRef，回落到 session.secretRef（本环境同 Secret 两个键）。 */}}
+            {{- $clientSecretName := default .Values.session.secretRef.name .Values.oidc.clientSecretRef.name }}
             - name: AG_OIDC_CLIENT_SECRET
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.oidc.clientSecretRef.name }}
+                  name: {{ $clientSecretName }}
                   key: {{ .Values.oidc.clientSecretRef.key }}
-            - name: AG_SESSION_SECRET
+            # 会话 HMAC 密钥：代码只读 AG_SESSION_KEY（旧模板的键名有误，见 chart 变更说明）。
+            - name: AG_SESSION_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.session.secretRef.name }}

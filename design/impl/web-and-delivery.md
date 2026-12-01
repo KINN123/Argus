@@ -78,6 +78,9 @@ web/
 | **管理台**（Profile / Cluster / Secret 引用 / 审计 / 清理产物） | —（不显示入口，直接访问显示无权限页） | — | ✅ |
 
 > `集群与队列` 对 viewer **可见是设计要求的**：普通用户要能自己判断"卡在队列还是卡在平台槽位"（`ARCHITECTURE §10`）；它只读，不提供运维写操作。
+
+**用户头像（程序化、随机外观）**：顶栏与用户菜单展示一个内联 SVG 机器人头像，造型参考 BotStyle Studio（squircle / blob / hexagon 等），由 `GET /me` 的 `user` 做 32 位哈希后确定性生成——同一用户刷新/换设备不变，不同用户自然分散；纯前端、零网络、零新依赖。头像只是身份装饰，**不承载权限信息**，角色仍以 `/me` 的 `role` 与服务端 403 为准；`dev` 模式下 subject 为空时回退到 `argus`。
+
 ### 2.3 错误与失败的呈现（三件套，不许只有 toast）
 
 实测过的一次事故：提交失败的错误条渲染在表单最顶部、而用户视线停在底部按钮上，`[role=alert]` 的 `top=-279`、`inViewport=false`——错误"存在但看不见"。所以规则是：
@@ -398,10 +401,12 @@ RBAC（最小集，`Role` 限定在 `execution.namespace`）：
 | `AG_DB_DSN` | 必填 | Secret 注入；含 `sslmode=require` |
 | `AG_DB_MAX_OPEN_CONNS` | `20` | 状态查询 P95 300ms 的关键参数 |
 | `AG_STORAGE_ROOT` | `/storage-root` | NFS 挂载点，承载 `<task_id>/attempts/<n>/…` 产物树与报告 |
-| `AG_OIDC_ISSUER` / `_CLIENT_ID` / `_CLIENT_SECRET` | 必填 | 会话 cookie 流程；`_CLIENT_SECRET` 来自 Secret |
-| `AG_OIDC_SCOPES` / `AG_OIDC_ROLE_CLAIM` | `openid profile email groups` / `groups` | 需要 `groups` 才能映射 `viewer/operator/admin` 三组 |
+| `AG_OIDC_ISSUER` / `_CLIENT_ID` / `_CLIENT_SECRET` | 必填（oidc；oauth2 复用后两项） | 会话 cookie 流程；`_CLIENT_SECRET` 来自 Secret；`oauth2` 无 discovery，不使用 `_ISSUER` |
+| `AG_OIDC_SCOPES` / `AG_OIDC_ROLE_CLAIM` | `openid profile email groups` / `groups` | 需要 `groups` 才能映射 `viewer/operator/admin` 三组；oauth2 下 scopes 为空时用 `base.profile` |
+| `AG_OAUTH2_AUTHORIZE_URL` / `_TOKEN_URL` / `_USERINFO_URL` | 无（仅 oauth2 模式必填） | 无 OIDC discovery、不发 id_token 的企业 IdP（如 UniPortal）；缺失启动即失败 |
+| `AG_OAUTH2_LOGOUT_URL` / `_SUBJECT_FIELD` / `_DISPLAY_FIELD` / `_GROUPS_FIELD` | 空 | 可选：登出端点（本期不参与流程）与 userinfo 字段映射；空 = 自动识别 / 用户标识即唯一组 |
 | `AG_SESSION_COOKIE` / `_TTL` / `_KEY` | `ag_session` / `8h` / 必填 32B | `HttpOnly; Secure; SameSite=Lax; Path=/`；签名密钥轮换时新老共存 1 个 TTL |
-| `AG_AUTH_MODE` | `oidc` | `dev` 仅在 dev 环境允许，**其他环境启动即拒绝** |
+| `AG_AUTH_MODE` | `oidc`（chart 默认；代码默认 `dev`） | `dev` 仅在 dev 环境允许，**其他环境启动即拒绝**；`oidc` / `oauth2` 二选一 |
 | ~~`AG_GENET_BASE_URL` / `_TOKEN_FILE`~~ | - | **v2 移出平台配置（D-70）**：Genet OpenAPI 地址与 Open API Key 经 Task 级 `secret_env` 注入 service-deploy / service-clean runner；genet-local 地址在 dev values 经 runner env 传入 |
 | `AG_DEPLOY_TIMEOUT` | `72h` | 部署总窗口（= service-deploy runner 的执行时限，K-6）；排队计入窗口，取消不受限 |
 | `AG_CLUSTERS_DIR` / `_DEFAULT_CLUSTER` / `_EXECUTOR_NAMESPACE` | `/etc/argus/clusters` / 空 / `argus` | 一集群一 `.kubeconfig`；未指定时用默认集群（生产建议显式）；Job 与 PVC 所在 namespace |
@@ -413,6 +418,10 @@ RBAC（最小集，`Role` 限定在 `execution.namespace`）：
 | `AG_SSE_HEARTBEAT` | `15s` | 心跳间隔；客户端 3× 判假活 |
 
 **OIDC 参数**：只用标准 discovery（`<issuer>/.well-known/openid-configuration`），JWKS 缓存 10min；服务调用走 `Authorization: Bearer <JWT>`，`aud` 必须等于 `clientId`，`exp/nbf` 容许 60s 偏移；不实现密码模式、不实现 token 透传到 Runner。
+
+**OAuth2 参数（`AG_AUTH_MODE=oauth2`）**：不拉 discovery、不验 id_token（因此**不接受 Bearer**），三个端点手填；授权跳转只带 `response_type/client_id/redirect_uri/scope/state`（**不带** nonce/PKCE）；token 与 userinfo 均为 `POST application/json`，响应体上限 1MiB，只有 HTTP ≥500 算传输层失败。userinfo 支持 `data/user/profile/userInfo` 信封，并按可配字段（`AG_OAUTH2_SUBJECT_FIELD` / `_DISPLAY_FIELD` / `_GROUPS_FIELD`）归一化身份；角色仍走 `AG_ROLE_MAP`（未命中默认 `operator`，`*` 为通配）。登录成功只记 `subject/display/groups/role`，不记 token 与档案原文。
+
+**角色默认值**：映射未命中时默认 `operator`（不再是 `viewer`）；`AG_ROLE_MAP` 形如 `ag-admins=admin,ag-ops=operator`，`*=admin` 仅用于临时/内网环境，正式环境应写明确名单并删除 `*`。
 
 **多集群 kubeconfig**：Secret `argus-clusters` 的 key = `<cluster-name>.kubeconfig`，挂到 `CLUSTERS_DIR`。轮换流程：① 更新 Secret（`kubectl create secret ... --dry-run=client -o yaml | kubectl apply`）→ ② 控制面 fsnotify 感知后重建 `rest.Config` 与 client（**不重启**），并在 `clusters` 表写一条 `credential_rotated` 审计事件 → ③ 新 Task 用新凭据，已运行的 Job 不受影响。**不把 kubeconfig 写进数据库**（避免凭据入库），库里只存集群名、namespace、`kubeconfig_key` 与最近连通性检查结果。
 

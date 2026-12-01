@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/input'
 import { useToast } from '@/components/ui/toast'
+import { BotAvatar } from '@/components/app/BotAvatar'
 import { useIdentity } from '@/hooks/useIdentity'
 import { cn } from '@/lib/utils'
 
@@ -49,8 +50,8 @@ function MenuItem({
 }
 
 /**
- * 顶栏用户区：用户名 + 角色徽章 + 下拉。
- * - OIDC 会话：下拉里只有「登出」（`POST /auth/logout` 之后回 `/`）；
+ * 顶栏用户区：头像 + 用户名 + 角色徽章 + 下拉。
+ * - 浏览器会话（OIDC / OAuth2）：下拉里只有「登出」（`POST /auth/logout` 之后回 `/`）；
  * - dev 部署（无 `/auth/*`）：下拉里是「切换 dev 身份」（Bearer subject）。
  */
 export function UserMenu() {
@@ -103,7 +104,7 @@ export function UserMenu() {
 
   const oidc = auth.mode === 'oidc'
   const groups = auth.identity?.groups ?? []
-  const initial = (subject[0] ?? '?').toUpperCase()
+  const avatarSeed = subject || 'argus'
 
   return (
     <div className="relative" ref={rootRef}>
@@ -114,11 +115,9 @@ export function UserMenu() {
         aria-expanded={open}
         aria-label="账号与角色"
         className="flex items-center gap-2 rounded-md py-1 pl-3 pr-1.5 transition-colors hover:bg-surface-2"
-        title={oidc ? 'OIDC 会话' : 'dev 部署'}
+        title={oidc ? '登录会话' : 'dev 部署'}
       >
-        <span className="grid size-[26px] place-items-center rounded-full bg-primary-weak text-xs text-primary-text">
-          {initial}
-        </span>
+        <BotAvatar seed={avatarSeed} size={26} className="shrink-0" />
         <span className="hidden max-w-[10rem] truncate text-xs text-fg-2 sm:inline">{subject || '未登录'}</span>
         <RoleBadge role={auth.role} />
         <ChevronDown className="size-3.5 text-fg-3" aria-hidden />
@@ -129,30 +128,33 @@ export function UserMenu() {
           role="menu"
           className="absolute right-0 top-full z-50 mt-1.5 w-60 rounded-md border border-line bg-surface p-1 shadow-overlay"
         >
-          <div className="px-2 py-1.5">
-            <p className="truncate text-xs font-medium text-fg">{subject || '未登录'}</p>
-            <p className="mt-0.5 flex items-center gap-1.5 text-2xs text-fg-3">
-              {oidc ? 'OIDC 会话' : 'dev 部署'}
-              <RoleBadge role={auth.role} />
-              {auth.role === 'viewer' ? <span className="text-warn-text">只读</span> : null}
-            </p>
-            {/* groups 只用于排障：一眼看出"为什么我是 viewer" */}
-            {groups.length > 0 ? (
-              <p className="mt-1.5 flex flex-wrap items-center gap-1">
-                {groups.slice(0, 5).map((group) => (
-                  <span
-                    key={group}
-                    className="rounded-full bg-surface-3 px-1.5 py-0.5 font-mono text-2xs leading-none text-fg-3"
-                    title={group}
-                  >
-                    {group}
-                  </span>
-                ))}
-                {groups.length > 5 ? (
-                  <span className="text-2xs text-fg-3">等 {groups.length} 个</span>
-                ) : null}
+          <div className="flex items-start gap-2 px-2 py-1.5">
+            <BotAvatar seed={avatarSeed} size={36} className="mt-0.5 shrink-0" />
+            <div className="min-w-0">
+              <p className="truncate text-xs font-medium text-fg">{subject || '未登录'}</p>
+              <p className="mt-0.5 flex items-center gap-1.5 text-2xs text-fg-3">
+                {oidc ? '登录会话' : 'dev 部署'}
+                <RoleBadge role={auth.role} />
+                {auth.role === 'viewer' ? <span className="text-warn-text">只读</span> : null}
               </p>
-            ) : null}
+              {/* groups 只用于排障：一眼看出"为什么我是这个角色" */}
+              {groups.length > 0 ? (
+                <p className="mt-1.5 flex flex-wrap items-center gap-1">
+                  {groups.slice(0, 5).map((group) => (
+                    <span
+                      key={group}
+                      className="rounded-full bg-surface-3 px-1.5 py-0.5 font-mono text-2xs leading-none text-fg-3"
+                      title={group}
+                    >
+                      {group}
+                    </span>
+                  ))}
+                  {groups.length > 5 ? (
+                    <span className="text-2xs text-fg-3">等 {groups.length} 个</span>
+                  ) : null}
+                </p>
+              ) : null}
+            </div>
           </div>
           <div className="my-1 h-px bg-line-soft" />
           {oidc ? (

@@ -144,12 +144,12 @@ type Config struct {
 	SSEHeartbeat time.Duration
 	// SSEReplayWindow 是 SSE 回放窗口（AG_SSE_REPLAY_HOURS，默认 24h）。
 	SSEReplayWindow time.Duration
-	// AuthMode 是鉴权模式（AG_AUTH_MODE）：dev | oidc（07 §2）。
+	// AuthMode 是鉴权模式（AG_AUTH_MODE）：dev | oidc | oauth2（07 §2）。
 	AuthMode string
 	// Env 是部署环境（AG_ENV，默认 dev）：用于"dev 鉴权用在非本地就打警告"。
 	Env string
 
-	// ---- OIDC（07 §2.1、D-51：独立 client，不把 Genet 当 IdP） ----
+	// ---- OIDC（07 §2.1；D-82：`AG_OIDC_ISSUER` 指向 Genet 的 OIDC Provider） ----
 	OIDCIssuer       string   // AG_OIDC_ISSUER
 	OIDCClientID     string   // AG_OIDC_CLIENT_ID
 	OIDCClientSecret string   // AG_OIDC_CLIENT_SECRET
@@ -159,8 +159,19 @@ type Config struct {
 	OIDCRoleClaim    string   // AG_OIDC_ROLE_CLAIM，默认 groups
 	// AdminUsers 是用户名白名单（AG_ADMIN_USERS，逗号分隔，D-82）：命中直接 admin。
 	// 存在的理由：Genet 的 OIDC Provider 签发的 ID token 不含 groups，
-	// 纯 claims 映射会把所有人降成 viewer。
+	// 纯 claims 映射会让管理员也落到默认 operator。
 	AdminUsers []string
+
+	// ---- OAuth2（仅 oauth2 模式；无 discovery、无 id_token 的企业 IdP）----
+	// 通用身份项（clientID / secret / redirectURL / scopes）复用 AG_OIDC_*，
+	// 只有端点与字段映射走 AG_OAUTH2_*。
+	OAuth2AuthorizeURL string // AG_OAUTH2_AUTHORIZE_URL
+	OAuth2TokenURL     string // AG_OAUTH2_TOKEN_URL
+	OAuth2UserinfoURL  string // AG_OAUTH2_USERINFO_URL
+	OAuth2LogoutURL    string // AG_OAUTH2_LOGOUT_URL（可选，本期不参与流程）
+	OAuth2SubjectField string // AG_OAUTH2_SUBJECT_FIELD（空 = 自动识别）
+	OAuth2DisplayField string // AG_OAUTH2_DISPLAY_FIELD（空 = 自动识别）
+	OAuth2GroupsField  string // AG_OAUTH2_GROUPS_FIELD（空 = 用户标识即唯一组）
 
 	// ---- 会话与 CSRF ----
 	SessionSecret []byte        // AG_SESSION_KEY（HMAC 密钥，≥32 字节）
@@ -222,6 +233,13 @@ func Load() (*Config, error) {
 		OIDCScopes:           splitList(env("AG_OIDC_SCOPES", "openid profile email groups")),
 		OIDCRoleClaim:        env("AG_OIDC_ROLE_CLAIM", "groups"),
 		AdminUsers:           splitList(env("AG_ADMIN_USERS", "")),
+		OAuth2AuthorizeURL:   env("AG_OAUTH2_AUTHORIZE_URL", ""),
+		OAuth2TokenURL:       env("AG_OAUTH2_TOKEN_URL", ""),
+		OAuth2UserinfoURL:    env("AG_OAUTH2_USERINFO_URL", ""),
+		OAuth2LogoutURL:      env("AG_OAUTH2_LOGOUT_URL", ""),
+		OAuth2SubjectField:   env("AG_OAUTH2_SUBJECT_FIELD", ""),
+		OAuth2DisplayField:   env("AG_OAUTH2_DISPLAY_FIELD", ""),
+		OAuth2GroupsField:    env("AG_OAUTH2_GROUPS_FIELD", ""),
 		SessionSecret:        []byte(env("AG_SESSION_KEY", "")),
 		SessionCookie:        env("AG_SESSION_COOKIE", "ag_session"),
 		SessionTTL:           8 * time.Hour, // 下面按 AG_SESSION_TTL 覆盖
@@ -388,6 +406,33 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("config: AG_AUTH_MODE=oidc 缺少必需配置: %s", strings.Join(missing, ", "))
 		}
 	}
+	if c.AuthMode == "oauth2" {
+		var missing []string
+		if c.OAuth2AuthorizeURL == "" {
+			missing = append(missing, "AG_OAUTH2_AUTHORIZE_URL")
+		}
+		if c.OAuth2TokenURL == "" {
+			missing = append(missing, "AG_OAUTH2_TOKEN_URL")
+		}
+		if c.OAuth2UserinfoURL == "" {
+			missing = append(missing, "AG_OAUTH2_USERINFO_URL")
+		}
+		if c.OIDCClientID == "" {
+			missing = append(missing, "AG_OIDC_CLIENT_ID")
+		}
+		if c.OIDCRedirectURL == "" {
+			missing = append(missing, "AG_OIDC_REDIRECT_URL")
+		}
+		if c.OIDCClientSecret == "" {
+			missing = append(missing, "AG_OIDC_CLIENT_SECRET")
+		}
+		if len(c.SessionSecret) < 32 {
+			missing = append(missing, "AG_SESSION_KEY(≥32 字节)")
+		}
+		if len(missing) > 0 {
+			return nil, fmt.Errorf("config: AG_AUTH_MODE=oauth2 缺少必需配置: %s", strings.Join(missing, ", "))
+		}
+	}
 
 	switch c.AuthMode {
 	case "dev":
@@ -397,12 +442,12 @@ func Load() (*Config, error) {
 		case "dev", "local":
 		default:
 			return nil, fmt.Errorf(
-				"config: AG_AUTH_MODE=dev 只能与 AG_ENV=dev|local 一起用（当前 AG_ENV=%q）；正式环境请设 AG_AUTH_MODE=oidc",
+				"config: AG_AUTH_MODE=dev 只能与 AG_ENV=dev|local 一起用（当前 AG_ENV=%q）；正式环境请设 AG_AUTH_MODE=oidc|oauth2",
 				c.Env)
 		}
-	case "oidc":
+	case "oidc", "oauth2":
 	default:
-		return nil, fmt.Errorf("config: AG_AUTH_MODE=%q 非法，允许 dev|oidc", c.AuthMode)
+		return nil, fmt.Errorf("config: AG_AUTH_MODE=%q 非法，允许 dev|oidc|oauth2", c.AuthMode)
 	}
 	return c, nil
 }

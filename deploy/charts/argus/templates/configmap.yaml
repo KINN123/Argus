@@ -42,18 +42,38 @@ data:
   AG_GENET_CA_FILE: {{ .Values.genet.caFile | quote }}
   {{- end }}
   {{- end }}
-  {{- if eq .Values.config.authMode "oidc" }}
-  AG_OIDC_ISSUER: {{ .Values.oidc.issuer | quote }}
+  {{- if or (eq .Values.config.authMode "oidc") (eq .Values.config.authMode "oauth2") }}
+  # 通用身份项：oidc 与 oauth2 共用（oauth2 复用 AG_OIDC_* 的 client/回调/scope/角色映射）。
   AG_OIDC_CLIENT_ID: {{ .Values.oidc.clientID | quote }}
   AG_OIDC_REDIRECT_URL: {{ .Values.oidc.redirectURL | quote }}
   AG_OIDC_SCOPES: {{ .Values.oidc.scopes | quote }}
   AG_OIDC_ROLE_CLAIM: {{ .Values.oidc.roleClaim | quote }}
-  AG_OIDC_CLIENT_AUTH: {{ .Values.oidc.clientAuth | quote }}
   AG_ROLE_MAP: {{ .Values.oidc.roleMap | quote }}
   AG_ADMIN_USERS: {{ .Values.oidc.adminUsers | quote }}
   AG_SESSION_COOKIE: {{ .Values.session.cookie | quote }}
   AG_SESSION_TTL: {{ .Values.session.ttl | quote }}
   AG_SESSION_SECURE: {{ .Values.session.secure | quote }}
+  {{- end }}
+  {{- if eq .Values.config.authMode "oidc" }}
+  AG_OIDC_ISSUER: {{ .Values.oidc.issuer | quote }}
+  AG_OIDC_CLIENT_AUTH: {{ .Values.oidc.clientAuth | quote }}
+  {{- end }}
+  {{- if eq .Values.config.authMode "oauth2" }}
+  AG_OAUTH2_AUTHORIZE_URL: {{ .Values.oauth2.authorizeURL | quote }}
+  AG_OAUTH2_TOKEN_URL: {{ .Values.oauth2.tokenURL | quote }}
+  AG_OAUTH2_USERINFO_URL: {{ .Values.oauth2.userinfoURL | quote }}
+  {{- with .Values.oauth2.logoutURL }}
+  AG_OAUTH2_LOGOUT_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.oauth2.subjectField }}
+  AG_OAUTH2_SUBJECT_FIELD: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.oauth2.displayField }}
+  AG_OAUTH2_DISPLAY_FIELD: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.oauth2.groupsField }}
+  AG_OAUTH2_GROUPS_FIELD: {{ . | quote }}
+  {{- end }}
   {{- end }}
   {{- /* 任意追加/覆盖键：给"代码新增了环境变量、chart 还没跟上"留出口 */}}
   {{- range $k, $v := .Values.config.extra }}

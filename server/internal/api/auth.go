@@ -12,6 +12,22 @@ import (
 // buildAuthenticator 从配置构造 auth.Authenticator（dev 模式也走同一个实现，
 // 只是 FromRequest 退化成 `Bearer <subject>` 即 admin）。
 func (s *Server) buildAuthenticator() *auth.Authenticator {
+	var oauth2 *auth.OAuth2Config
+	if s.cfg.AuthMode == "oauth2" {
+		oauth2 = &auth.OAuth2Config{
+			AuthorizeURL: s.cfg.OAuth2AuthorizeURL,
+			TokenURL:     s.cfg.OAuth2TokenURL,
+			UserinfoURL:  s.cfg.OAuth2UserinfoURL,
+			LogoutURL:    s.cfg.OAuth2LogoutURL,
+			ClientID:     s.cfg.OIDCClientID,
+			ClientSecret: s.cfg.OIDCClientSecret,
+			RedirectURL:  s.cfg.OIDCRedirectURL,
+			Scopes:       s.cfg.OIDCScopes,
+			SubjectField: s.cfg.OAuth2SubjectField,
+			DisplayField: s.cfg.OAuth2DisplayField,
+			GroupsField:  s.cfg.OAuth2GroupsField,
+		}
+	}
 	a, err := auth.New(auth.Config{
 		Mode:          s.cfg.AuthMode,
 		Issuer:        s.cfg.OIDCIssuer,
@@ -23,19 +39,21 @@ func (s *Server) buildAuthenticator() *auth.Authenticator {
 		RoleClaim:     s.cfg.OIDCRoleClaim,
 		RoleMap:       s.cfg.RoleMap,
 		AdminUsers:    s.cfg.AdminUsers,
+		OAuth2:        oauth2,
 		SessionSecret: s.cfg.SessionSecret,
 		CookieName:    s.cfg.SessionCookie,
 		TTL:           s.cfg.SessionTTL,
 		Secure:        s.cfg.SessionSecure,
 		Now:           s.now,
+		Logf:          s.logger.Info,
 	})
 	if err != nil {
-		// 配置层已挡住 oidc 缺项；走到这里说明装配有误，启动即失败比运行期 500 好。
+		// 配置层已挡住 oidc/oauth2 缺项；走到这里说明装配有误，启动即失败比运行期 500 好。
 		panic("api: 构造 Authenticator 失败: " + err.Error())
 	}
 	// 红线（07 §2.1 / C-10）：dev 鉴权用在非本地环境必须留痕。
 	if a.Mode() == "dev" && s.cfg.Env != "dev" {
-		s.logger.Warn("TESTPLANE_AUTH_MODE=dev 用在非 dev 环境：任何人都能以任意身份操作，请切到 oidc",
+		s.logger.Warn("AG_AUTH_MODE=dev 用在非 dev 环境：任何人都能以任意身份操作，请切到 oidc|oauth2",
 			"env", s.cfg.Env)
 	}
 	return a
@@ -130,9 +148,9 @@ func isUnsafeMethod(m string) bool {
 
 // ---- /auth/* 端点（匿名，注册在根路由；07 §2.4）------------------------------
 
-// handleAuthLogin 是 GET /auth/login?return=<path>：302 到 IdP（PKCE）。
+// handleAuthLogin 是 GET /auth/login?return=<path>：302 到 IdP（OIDC 带 PKCE）。
 func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
-	if s.authn.Mode() != "oidc" {
+	if !s.authn.HasLoginFlow() {
 		fail(w, r, http.StatusNotFound, domain.CodeNotFound,
 			"当前是 dev 鉴权模式，没有登录流程", nil, false)
 		return
@@ -148,7 +166,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 
 // handleAuthCallback 是 GET /auth/callback?code=&state=：换会话、Set-Cookie、302 回前端。
 func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
-	if s.authn.Mode() != "oidc" {
+	if !s.authn.HasLoginFlow() {
 		fail(w, r, http.StatusNotFound, domain.CodeNotFound,
 			"当前是 dev 鉴权模式，没有登录流程", nil, false)
 		return

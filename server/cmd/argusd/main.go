@@ -80,7 +80,21 @@ func run() error {
 		"storage_root", cfg.StorageRoot, "dsn", cfg.RedactedDSN(),
 		"max_global_concurrency", cfg.MaxGlobalConcurrency)
 	if cfg.AuthMode != "dev" {
-		logger.Warn("AG_AUTH_MODE=oidc 在 MVP 未实现，暂按 dev 模式运行（无鉴权）")
+		// 信息级：打印生效的鉴权配置（不含 client secret / session key）。
+		fields := []any{
+			"auth_mode", cfg.AuthMode,
+			"env", cfg.Env,
+			"client_id", cfg.OIDCClientID,
+			"redirect_url", cfg.OIDCRedirectURL,
+		}
+		if cfg.AuthMode == "oauth2" {
+			fields = append(fields,
+				"authorize_url", cfg.OAuth2AuthorizeURL,
+				"token_url", cfg.OAuth2TokenURL,
+				"userinfo_url", cfg.OAuth2UserinfoURL,
+			)
+		}
+		logger.Info("鉴权配置生效", fields...)
 	}
 
 	// ---- store（含启动迁移）----

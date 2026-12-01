@@ -65,13 +65,22 @@ func TestRoleMapper(t *testing.T) {
 		{[]string{"tp-ops"}, RoleOperator},
 		{[]string{"tp-admins"}, RoleAdmin},
 		{[]string{"tp-ops", "tp-admins"}, RoleAdmin}, // 取最高
-		{[]string{"other"}, RoleViewer},              // 未命中 → viewer
-		{nil, RoleViewer},
+		{[]string{"other"}, RoleOperator},            // 未命中 → 默认 operator
+		{nil, RoleOperator},
 	}
 	for _, c := range cases {
 		if got := m.RoleFor(c.groups); got != c.want {
 			t.Fatalf("RoleFor(%v) = %q, 期望 %q", c.groups, got, c.want)
 		}
+	}
+
+	// 通配 `*`：未命中名单者一律取通配值（临时/内网环境用）；命中名单仍优先。
+	star := RoleMapper{Claim: "groups", Map: map[string]string{"*": RoleAdmin, "tp-ops": RoleOperator}}
+	if got := star.RoleFor([]string{"other"}); got != RoleAdmin {
+		t.Fatalf("通配 * 未生效，RoleFor = %q", got)
+	}
+	if got := star.RoleFor([]string{"tp-ops"}); got != RoleOperator {
+		t.Fatalf("命中名单应优先于 *，RoleFor = %q", got)
 	}
 	if !AtLeast(RoleAdmin, RoleOperator) || AtLeast(RoleViewer, RoleOperator) {
 		t.Fatal("AtLeast 实现错误")
@@ -230,10 +239,10 @@ func TestRoleForSubjectAdminUsers(t *testing.T) {
 	}{
 		{"alice", nil, RoleAdmin},                // 白名单命中（大小写 / 空白不敏感）
 		{"bob", []string{"other"}, RoleAdmin},    // claims 未命中 → 白名单兜底
-		{"carol", nil, RoleViewer},               // 都不命中 → viewer
+		{"carol", nil, RoleOperator},             // 都不命中 → 默认 operator
 		{"alice", []string{"tp-ops"}, RoleAdmin}, // 映射 operator + 白名单 → 取更高
 		{"dave", []string{"tp-ops"}, RoleOperator},
-		{"", nil, RoleViewer}, // 空 sub 不会误命中
+		{"", nil, RoleOperator}, // 空 sub 不会误命中白名单，落到默认 operator
 	}
 	for _, c := range cases {
 		if got := m.RoleForSubject(c.sub, c.groups, admins); got != c.want {

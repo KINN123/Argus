@@ -291,6 +291,13 @@ func TestParseSharedMounts(t *testing.T) {
 	})
 }
 
+func TestParseRoleMapWildcard(t *testing.T) {
+	m := parseRoleMap("tp-admins=admin, tp-ops=operator, *=viewer")
+	if m["tp-admins"] != "admin" || m["tp-ops"] != "operator" || m["*"] != "viewer" {
+		t.Fatalf("parseRoleMap 未保留通配项: %+v", m)
+	}
+}
+
 func TestTaskStorageDir(t *testing.T) {
 	c := &Config{StorageRoot: "/storage-root"}
 	if got := c.TaskStorageDir("t-20261110-0001"); got != "/storage-root/t-20261110-0001" {

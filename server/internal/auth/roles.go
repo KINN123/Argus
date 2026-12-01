@@ -1,9 +1,9 @@
-// Package auth 实现 07 §2 的鉴权：OIDC authorization code + PKCE（浏览器）、
+// Package auth 实现 07 §2 的鉴权：OIDC authorization code + PKCE / OAuth2 授权码（浏览器）、
 // JWKS 校验的 Bearer JWT（服务间）、签名会话 Cookie 与 CSRF 双提交、以及 RBAC 角色映射。
 //
 // 约束（D-51，D-82 修订）：
-//   - Argus 与 Genet 共用**同一账户体系**：`AG_OIDC_ISSUER` 指向 Genet 的 OIDC Provider，
-//     但**不共享会话**（各自 `ag_session`）；
+//   - `oidc`：`AG_OIDC_ISSUER` 指向 Genet 的 OIDC Provider（共用账户体系），但不共享会话；
+//   - `oauth2`：直接对接企业 IdP（华为 UniPortal），不经过 Genet、不共享其会话；
 //   - Genet 的 ID token 不含 `groups` → 角色映射另加 `AG_ADMIN_USERS` 白名单兜底（D-82）；
 //   - 浏览器与机器调用最终落到**同一套 claims → 同一套 RBAC**，不设后门；
 //   - 不引第三方库：JWT 验签用 crypto/rsa + encoding/base64，JWKS 用 encoding/json + big.Int。
@@ -45,7 +45,8 @@ type RoleMapper struct {
 	Map   map[string]string
 }
 
-// RoleFor 选角色：按 groups 里**最高**的那个映射；都没命中 → viewer。
+// RoleFor 选角色：按 groups 里**最高**的那个映射；
+// 都没命中时若有 `*` 通配则用它，否则默认 operator。
 func (m RoleMapper) RoleFor(groups []string) string {
 	best := ""
 	for _, g := range groups {
@@ -58,14 +59,17 @@ func (m RoleMapper) RoleFor(groups []string) string {
 		}
 	}
 	if best == "" {
-		return RoleViewer
+		if r, ok := m.Map["*"]; ok && r != "" {
+			return r
+		}
+		return RoleOperator
 	}
 	return best
 }
 
 // RoleForSubject 在 claims 映射之上叠加**用户名白名单**（AG_ADMIN_USERS，D-82）：
 // 命中即 admin，否则回落到 claims 映射。存在的理由：Genet 的 OIDC Provider 签发的
-// ID token 不含 groups（见 D-82），没有白名单时所有人都只能是 viewer。
+// ID token 不含 groups（见 D-82）；没有白名单时所有人都只能落到默认 operator。
 func (m RoleMapper) RoleForSubject(sub string, groups []string, adminUsers map[string]bool) string {
 	role := m.RoleFor(groups)
 	if roleRank(role) < roleRank(RoleAdmin) && adminUsers[strings.ToLower(strings.TrimSpace(sub))] {

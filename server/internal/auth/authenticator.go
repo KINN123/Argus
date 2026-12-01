@@ -13,7 +13,7 @@ import (
 
 // Config 是 Authenticator 的构造参数（由 config.Config 投影而来）。
 type Config struct {
-	Mode         string // dev | oidc
+	Mode         string // dev | oidc | oauth2
 	Issuer       string
 	ClientID     string
 	ClientSecret string
@@ -24,8 +24,11 @@ type Config struct {
 	RoleMap      map[string]string
 	// AdminUsers 是用户名白名单（AG_ADMIN_USERS，D-82）：命中则直接 admin。
 	// 存在的理由：Genet 的 OIDC Provider 签发的 ID token 不含 groups，
-	// 纯 claims 映射会把所有人降成 viewer。
+	// 纯 claims 映射会让管理员也落到默认 operator。
 	AdminUsers []string
+
+	// OAuth2 非 nil 表示 oauth2 模式（无 discovery、无 id_token 的授权码 IdP）。
+	OAuth2 *OAuth2Config
 
 	SessionSecret []byte
 	CookieName    string
@@ -34,13 +37,17 @@ type Config struct {
 
 	HTTP *http.Client
 	Now  func() time.Time
+	// Logf 是可选的日志回调（nil 表示不记）；只记身份摘要，不记 token/档案原文。
+	Logf func(msg string, args ...any)
 }
 
-// Authenticator 把 OIDC provider 与签名 Cookie 组合成 API 层要的两个能力：
+// Authenticator 把 OIDC / OAuth2 provider 与签名 Cookie 组合成 API 层要的两个能力：
 // 浏览器会话（含 CSRF）与 Bearer JWT。dev 模式下退化为"Bearer <subject> 即身份、角色 admin"。
+// oauth2 模式没有本地 JWKS，**不接受** Bearer 令牌。
 type Authenticator struct {
 	cfg      Config
 	provider *Provider
+	oauth2   *OAuth2Provider
 	codec    SessionCodec
 	roles    RoleMapper
 	// adminUsers 是 AG_ADMIN_USERS 的规范化集合（小写、去空白），D-82。
@@ -84,21 +91,61 @@ func New(cfg Config) (*Authenticator, error) {
 			HTTP: cfg.HTTP, Now: cfg.Now,
 		}
 	}
+	if cfg.Mode == "oauth2" {
+		if cfg.OAuth2 == nil {
+			return nil, errors.New("auth: oauth2 模式缺少端点配置")
+		}
+		oc := *cfg.OAuth2 // 拷贝：外部改 values 不影响运行中的 provider
+		if oc.AuthorizeURL == "" || oc.TokenURL == "" || oc.UserinfoURL == "" {
+			return nil, errors.New("auth: oauth2 模式缺少 authorize_url/token_url/userinfo_url")
+		}
+		if oc.ClientID == "" {
+			oc.ClientID = cfg.ClientID
+		}
+		if oc.RedirectURL == "" {
+			oc.RedirectURL = cfg.RedirectURL
+		}
+		if len(oc.Scopes) == 0 {
+			oc.Scopes = cfg.Scopes
+		}
+		a.oauth2 = NewOAuth2Provider(oc, cfg.HTTP)
+	}
 	return a, nil
 }
 
 // Mode 返回鉴权模式。
 func (a *Authenticator) Mode() string { return a.cfg.Mode }
 
+// HasLoginFlow 报告当前模式是否提供浏览器登录流程（oidc / oauth2）。
+// 调用方一律用它判断，不要自行比较模式字符串。
+func (a *Authenticator) HasLoginFlow() bool { return a.provider != nil || a.oauth2 != nil }
+
 // Begin 生成一次授权跳转：返回 IdP 地址与需要设置的中间态 Cookie。
 func (a *Authenticator) Begin(ctx context.Context, returnTo string) (redirect string, cookie *http.Cookie, err error) {
-	if a.provider == nil {
-		return "", nil, errors.New("auth: dev 模式不支持 OIDC 登录")
+	if a.provider == nil && a.oauth2 == nil {
+		return "", nil, errors.New("auth: 当前模式不支持登录")
 	}
 	state, err := randomToken()
 	if err != nil {
 		return "", nil, err
 	}
+	if a.oauth2 != nil {
+		// 无 nonce / PKCE：目标 IdP 不支持。中间态只保留 state 与回跳路径。
+		tx := TxState{
+			State: state, ReturnTo: safeReturn(returnTo),
+			Exp: a.now().Add(txTTL).Unix(),
+		}
+		sealed, err := a.codec.Seal(tx)
+		if err != nil {
+			return "", nil, err
+		}
+		redirect, err = a.oauth2.LoginURL(state)
+		if err != nil {
+			return "", nil, err
+		}
+		return redirect, a.txCookie(sealed, int(txTTL.Seconds())), nil
+	}
+
 	nonce, err := randomToken()
 	if err != nil {
 		return "", nil, err
@@ -122,10 +169,10 @@ func (a *Authenticator) Begin(ctx context.Context, returnTo string) (redirect st
 	return redirect, a.txCookie(sealed, int(txTTL.Seconds())), nil
 }
 
-// Complete 处理回调：校验 state → 换 token → 校验 nonce → 生成会话 Cookie。
+// Complete 处理回调：校验 state → 换 token（OIDC 还校验 nonce）→ 生成会话 Cookie。
 func (a *Authenticator) Complete(ctx context.Context, r *http.Request, code, state string) (*http.Cookie, string, error) {
-	if a.provider == nil {
-		return nil, "/", errors.New("auth: dev 模式不支持 OIDC 回调")
+	if a.provider == nil && a.oauth2 == nil {
+		return nil, "/", errors.New("auth: 当前模式不支持回调")
 	}
 	c, err := r.Cookie(txCookieName)
 	if err != nil {
@@ -141,6 +188,43 @@ func (a *Authenticator) Complete(ctx context.Context, r *http.Request, code, sta
 	if state == "" || state != tx.State {
 		return nil, "/", fmt.Errorf("%w: state 不匹配", ErrUnauthenticated)
 	}
+	if strings.TrimSpace(code) == "" {
+		return nil, "/", fmt.Errorf("%w: 缺少授权码 code", ErrUnauthenticated)
+	}
+
+	if a.oauth2 != nil {
+		identity, err := a.oauth2.Exchange(ctx, code)
+		if err != nil {
+			return nil, "/", err
+		}
+		// 角色来源组：默认用 provider 归一化的组；若 AG_OIDC_ROLE_CLAIM 在原始档案里
+		// 能取到非空数组，则覆盖（保留"按 claim 取组"的既有能力）。
+		groups := identity.Groups
+		if g := groupsFrom(rawClaims(identity.Raw), a.roles.Claim); len(g) > 0 {
+			groups = g
+		}
+		sess := Session{
+			Sub: identity.Subject, Email: identity.Email,
+			Role: a.roles.RoleForSubject(identity.Subject, groups, a.adminUsers), Groups: groups,
+			Exp: a.now().Add(a.TTL).Unix(),
+		}
+		sess.CSRF = a.codec.CSRFToken(sess)
+		sealed, err := a.codec.Seal(sess)
+		if err != nil {
+			return nil, "/", err
+		}
+		if a.cfg.Logf != nil {
+			// 只记身份摘要：不记 token、不记档案原文（PII/凭据）。
+			a.cfg.Logf("oauth2 登录成功",
+				"subject", identity.Subject,
+				"display", identity.Display,
+				"groups", groups,
+				"role", sess.Role,
+			)
+		}
+		return a.sessionCookie(sealed, int(a.TTL.Seconds())), tx.ReturnTo, nil
+	}
+
 	claims, raw, err := a.provider.Exchange(ctx, code, tx.Verifier, tx.Nonce)
 	if err != nil {
 		return nil, "/", err
@@ -205,6 +289,10 @@ func (a *Authenticator) FromRequest(r *http.Request) (*Identity, error) {
 		parts := strings.SplitN(h, " ", 2)
 		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
 			return nil, fmt.Errorf("%w: Authorization 头格式非法", ErrUnauthenticated)
+		}
+		if a.provider == nil {
+			// oauth2 模式没有 JWKS，无法验签；显式拒绝，不静默降级。
+			return nil, fmt.Errorf("%w: oauth2 模式只支持浏览器会话 Cookie，不接受 Bearer 令牌", ErrUnauthenticated)
 		}
 		claims, raw, err := a.provider.VerifyJWT(r.Context(), strings.TrimSpace(parts[1]))
 		if err != nil {

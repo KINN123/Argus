@@ -522,8 +522,8 @@ func TestAdminRBAC_NonAdminForbidden(t *testing.T) {
 			"exp":    time.Now().Add(5 * time.Minute).Unix(),
 		})
 	}
-	operator := token([]string{"tp-ops"}, "ops-bob")   // → operator
-	viewer := token([]string{"unknown"}, "view-carol") // → viewer
+	operator := token([]string{"tp-ops"}, "ops-bob")      // → operator
+	viewer := token([]string{"tp-viewers"}, "view-carol") // → viewer
 
 	do := func(method, path, body, bearer string) *httptest.ResponseRecorder {
 		var rdr io.Reader

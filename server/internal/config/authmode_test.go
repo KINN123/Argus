@@ -63,3 +63,72 @@ func orDefault(v, def string) string {
 	}
 	return v
 }
+
+// TestLoad_OAuth2MissingConfigAggregates：oauth2 模式缺必填项时启动即失败，
+// 且一次列出全部缺失项（fail fast，不允许运行期 500）。
+func TestLoad_OAuth2MissingConfigAggregates(t *testing.T) {
+	clearArgusEnv(t)
+	t.Setenv("AG_DB_DSN", "postgres://u:p@localhost:5432/argus")
+	t.Setenv("AG_AUTH_MODE", "oauth2")
+	t.Setenv("AG_ENV", "prod")
+	_, err := Load()
+	if err == nil {
+		t.Fatal("oauth2 缺配置必须启动失败")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "缺少必需配置") {
+		t.Fatalf("错误消息应写明缺少必需配置: %v", err)
+	}
+	for _, want := range []string{
+		"AG_OAUTH2_AUTHORIZE_URL", "AG_OAUTH2_TOKEN_URL", "AG_OAUTH2_USERINFO_URL",
+		"AG_OIDC_CLIENT_ID", "AG_OIDC_REDIRECT_URL", "AG_OIDC_CLIENT_SECRET", "AG_SESSION_KEY",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("错误消息缺少 %s: %v", want, err)
+		}
+	}
+}
+
+// TestLoad_OAuth2Valid：oauth2 在 prod 允许，端点/字段映射正确落到配置。
+func TestLoad_OAuth2Valid(t *testing.T) {
+	clearArgusEnv(t)
+	t.Setenv("AG_DB_DSN", "postgres://u:p@localhost:5432/argus")
+	t.Setenv("AG_AUTH_MODE", "oauth2")
+	t.Setenv("AG_ENV", "prod")
+	t.Setenv("AG_OIDC_CLIENT_ID", "argus")
+	t.Setenv("AG_OIDC_CLIENT_SECRET", "s3cret")
+	t.Setenv("AG_OIDC_REDIRECT_URL", "https://argus.example.com/auth/callback")
+	t.Setenv("AG_SESSION_KEY", strings.Repeat("a", 32))
+	t.Setenv("AG_OAUTH2_AUTHORIZE_URL", "https://uniportal.example.com/oauth2/authorize")
+	t.Setenv("AG_OAUTH2_TOKEN_URL", "https://uniportal.example.com/oauth2/accesstoken")
+	t.Setenv("AG_OAUTH2_USERINFO_URL", "https://uniportal.example.com/oauth2/userinfo")
+	t.Setenv("AG_OAUTH2_SUBJECT_FIELD", "employeeNumber")
+	t.Setenv("AG_OAUTH2_GROUPS_FIELD", "groups")
+
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("oauth2 + prod 应可加载: %v", err)
+	}
+	if c.AuthMode != "oauth2" {
+		t.Fatalf("AuthMode = %q", c.AuthMode)
+	}
+	if c.OAuth2AuthorizeURL != "https://uniportal.example.com/oauth2/authorize" ||
+		c.OAuth2TokenURL != "https://uniportal.example.com/oauth2/accesstoken" ||
+		c.OAuth2UserinfoURL != "https://uniportal.example.com/oauth2/userinfo" {
+		t.Fatalf("oauth2 端点异常: %+v", c)
+	}
+	if c.OAuth2SubjectField != "employeeNumber" || c.OAuth2GroupsField != "groups" {
+		t.Fatalf("oauth2 字段映射异常: %+v", c)
+	}
+}
+
+// TestLoad_AuthModeWhitelist：非法模式提示必须包含 oauth2（避免运维按旧文案排查）。
+func TestLoad_AuthModeWhitelist(t *testing.T) {
+	clearArgusEnv(t)
+	t.Setenv("AG_DB_DSN", "postgres://u:p@localhost:5432/argus")
+	t.Setenv("AG_AUTH_MODE", "jwt")
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "dev|oidc|oauth2") {
+		t.Fatalf("非法模式提示异常: %v", err)
+	}
+}

@@ -186,7 +186,7 @@ func oidcTestServer(t *testing.T, idp *fakeIdP) (*Server, *store.Store, func()) 
 		OIDCRedirectURL:      "http://testplane.local/auth/callback",
 		OIDCScopes:           []string{"openid", "email", "groups"},
 		OIDCRoleClaim:        "groups",
-		RoleMap:              map[string]string{"tp-admins": "admin", "tp-ops": "operator"},
+		RoleMap:              map[string]string{"tp-admins": "admin", "tp-ops": "operator", "tp-viewers": "viewer"},
 		SessionSecret:        []byte("0123456789abcdef0123456789abcdef"),
 		SessionCookie:        "ag_session",
 		SessionTTL:           time.Hour,
@@ -445,15 +445,15 @@ func TestOIDC_CSRFRequired(t *testing.T) {
 	}
 }
 
-// TestOIDC_RBACViewerDenied viewer 调写接口 → 403（用 Bearer 免 CSRF，单独验证 RBAC）。
-func TestOIDC_RBACViewerDenied(t *testing.T) {
+// TestOIDC_RBACDefaultOperator 未命中任何映射 → 默认 operator：写接口允许、admin 端 403。
+func TestOIDC_RBACDefaultOperator(t *testing.T) {
 	idp := newFakeIdP(t, "testplane")
 	srv, _, cleanup := oidcTestServer(t, idp)
 	defer cleanup()
 
 	token := idp.signToken(map[string]any{
 		"iss": idp.base(), "sub": "carol", "aud": idp.client,
-		"groups": []string{"some-other-group"}, // 未命中映射 → viewer
+		"groups": []string{"some-other-group"}, // 未命中映射 → 默认 operator
 		"exp":    time.Now().Add(5 * time.Minute).Unix(),
 	})
 	rec := httptest.NewRecorder()
@@ -461,8 +461,8 @@ func TestOIDC_RBACViewerDenied(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("viewer 写 status = %d, 期望 403", rec.Code)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("默认 operator 写 status = %d, 期望 202, body=%s", rec.Code, rec.Body.String())
 	}
 
 	// 读接口允许
@@ -471,7 +471,17 @@ func TestOIDC_RBACViewerDenied(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("viewer 读 status = %d, 期望 200", rec.Code)
+		t.Fatalf("默认 operator 读 status = %d, 期望 200", rec.Code)
+	}
+
+	// admin 面仍拒绝
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/clusters", strings.NewReader("{}"))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("默认 operator 调 admin 端点 status = %d, 期望 403", rec.Code)
 	}
 }
 
