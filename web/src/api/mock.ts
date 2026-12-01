@@ -500,6 +500,8 @@ interface RunnerSeed {
   startedMinAgo?: number
   durationSec?: number
   sticky?: boolean
+  /** 冻结的时限（秒）：提交体 runners[].timeout_seconds 或平台默认 14400（与后端同口径） */
+  timeoutSeconds?: number
 }
 
 interface TaskSeed {
@@ -597,7 +599,7 @@ function buildRunners(taskId: string, attemptNo: number, seeds: RunnerSeed[]): R
       profile: 'k8s-npu',
       input_ref: `attempts/${attemptNo}/input/`,
       on_failure: wire?.on_failure ?? 'continue',
-      timeout_seconds: 14400,
+      timeout_seconds: seed.timeoutSeconds ?? 14400,
       status,
       status_reason: seed.statusReason ?? null,
       waiting_reason: seed.waiting ?? null,
@@ -1062,6 +1064,34 @@ function seedAll(): void {
     ],
   })
 
+  // 4b) RUNNER_TIMEOUT（#160）：用户自己给了 timeout_seconds=600，到点被 watchdog 终止。
+  // detail 带 timeout_seconds / platform_max_seconds / source——结果视图据此说清「到点的是哪个时限」。
+  seedTask({
+    id: 't-20261105-0009',
+    name: 'agentx-cc-traces-trial',
+    status: 'failed',
+    submittedBy: 'dev',
+    submittedMinAgo: 40,
+    durationSec: 812,
+    service: { url: 'http://10.0.0.20:8000/v1', model_name: 'Qwen3-32B' },
+    runners: [
+      { name: 'precheck', runner: 'endpoint-probe', role: 'pre_check', status: 'succeeded', startedMinAgo: 39, durationSec: 4 },
+      {
+        name: 'agentx-sweep',
+        runner: 'aisbench-perf',
+        status: 'failed',
+        input: '{"concurrency":8,"benchmark_duration_seconds":1800}',
+        startedMinAgo: 39,
+        durationSec: 600,
+        error: {
+          code: 'RUNNER_TIMEOUT',
+          message: 'runner 超过时限 10m 被平台终止（timeout_seconds=600）',
+          retryable: true,
+          detail: { timeout_seconds: 600, platform_max_seconds: 86400, source: 'watchdog', runner_seq: 2 },
+        },
+      },
+    ],
+  })
   // 5) 服务不可用（pre_check 失败）
   seedTask({
     id: 't-20261105-0002',
@@ -1631,7 +1661,14 @@ function resolveRunnerSeeds(manifest: TaskManifest): RunnerSeed[] {
     // D-78：name 可选——未命名 runner 按注册表 Runner 名派生行名（重名追加序号）
     const rowName = spec.name?.trim() || defaultRunnerRowName(spec.runner, usedNames)
     usedNames.add(rowName)
-    seeds.push({ name: rowName, runner: spec.runner, status: 'pending', input: spec.input })
+    // timeout_seconds 冻结进执行记录（#160）：与后端 assemble 同口径，没给就是平台默认
+    seeds.push({
+      name: rowName,
+      runner: spec.runner,
+      status: 'pending',
+      input: spec.input,
+      ...(spec.timeout_seconds != null ? { timeoutSeconds: spec.timeout_seconds } : {}),
+    })
   }
   if (body.deploy && deployRunner?.clean_runner) {
     seeds.push({ name: deployRunner.clean_runner, runner: deployRunner.clean_runner, role: 'clean', status: 'pending' })
@@ -2146,6 +2183,7 @@ export const mockApi: Api = {
       role: runner.role,
       status: 'pending' as RunnerStatus,
       input: undefined,
+      timeoutSeconds: runner.timeout_seconds,
     }))
     const runners = buildRunners(task.id, attemptNo, seeds)
     state.attemptRunners[`${task.id}:${attemptNo}`] = runners

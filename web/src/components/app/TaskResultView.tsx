@@ -385,7 +385,9 @@ function verdictOf(task: TaskDetail, failedRunner: RunnerExecution | null): Verd
     case 'service_unavailable': {
       const code = task.error?.code ?? failedRunner?.error?.code ?? failedRunner?.error_code ?? 'RUNNER_NONZERO_EXIT'
       const message = task.error?.message ?? failedRunner?.error?.message ?? ''
-      const copy = errorCopy(code)
+      // #160：detail 里有到点的时限（timeout_seconds）与平台上界，文案据此说清「是谁设的」
+      const failure = task.error ?? failedRunner?.error ?? null
+      const copy = errorCopy(code, { detail: (failure?.detail as Record<string, unknown> | undefined) ?? null })
       const stage = failedRunner ? stageOf(failedRunner.name, failedRunner.role) : copy.stage
       const retryable = task.error?.retryable ?? failedRunner?.error?.retryable ?? false
       const exit = failedRunner?.exit_code ?? null

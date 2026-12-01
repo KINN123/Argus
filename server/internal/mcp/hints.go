@@ -121,8 +121,8 @@ var errorHints = map[string]Hint{
 	},
 	"RUNNER_TIMEOUT": {
 		Code: "RUNNER_TIMEOUT", Retryable: false,
-		NextAction: "调大 runners[].timeout_seconds / AG_RUNNER_TIMEOUT 后整 Task retry",
-		Hint:       "超时是终态；先确认 Runner 没有卡在等待外部资源",
+		NextAction: "先读 error.detail.timeout_seconds（到点的时限：来自 runners[].timeout_seconds 或平台默认 AG_RUNNER_TIMEOUT）与 platform_max_seconds（平台上界），再决定调大 timeout_seconds 还是减小负载，然后整 Task retry",
+		Hint:       "超时是终态；先确认 Runner 没有卡在等待外部资源（如等不到的 metrics 上报），加时限只是延长等待",
 	},
 	"RUNNER_NONZERO_EXIT": {
 		Code: "RUNNER_NONZERO_EXIT", Retryable: false,

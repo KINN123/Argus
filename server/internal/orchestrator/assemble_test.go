@@ -6,9 +6,11 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/ports"
+	"github.com/ucm-system/testplane/server/internal/store"
 )
 
 // fakeCatalog 是 Assemble 的假注册表（不落库）。
@@ -516,18 +518,47 @@ func TestParseManifestYAMLAndJSON(t *testing.T) {
 
 func TestFailureFromOutcome(t *testing.T) {
 	s := &Scheduler{}
-	f := s.failureFromOutcome(ports.JobOutcome{Phase: "timeout", Message: "took too long"})
+	f := s.failureFromOutcome(nil, ports.JobOutcome{Phase: "timeout", Message: "took too long"})
 	if f.Code != domain.CodeRunnerTimeout || !f.Retryable {
 		t.Fatalf("timeout 归类错误: %+v", f)
 	}
+	// rr 为 nil 时没有冻结时限可带：Message 退回通用句，不带 timeout_seconds
+	if _, ok := f.Detail["timeout_seconds"]; ok {
+		t.Fatalf("rr=nil 不应编造 timeout_seconds: %+v", f.Detail)
+	}
+	if f.Detail["source"] != "executor" || f.Detail["executor_message"] != "took too long" {
+		t.Fatalf("应标明来源与 executor 原因: %+v", f.Detail)
+	}
+
+	// #160：带 rr 时 Message 写明到点的时限，Detail 带 timeout_seconds 与平台上界——
+	// 用户看到「10m 到点」能立刻分清是自己设的（提交体）还是平台默认的。
+	s.cfg.RunnerTimeoutMax = 24 * time.Hour
+	rr := &store.RunnerRun{TimeoutSeconds: 600}
+	f = s.failureFromOutcome(rr, ports.JobOutcome{Phase: "timeout"})
+	if f.Detail["timeout_seconds"] != 600 || f.Detail["platform_max_seconds"] != 86400 {
+		t.Fatalf("应带冻结时限与平台上界: %+v", f.Detail)
+	}
+	if !strings.Contains(f.Message, "10m") || !strings.Contains(f.Message, "timeout_seconds=600") {
+		t.Fatalf("Message 应写明到点的时限: %q", f.Message)
+	}
+
 	ec := int32(2)
-	f = s.failureFromOutcome(ports.JobOutcome{Phase: "failed", Message: "boom", ExitCode: &ec})
+	f = s.failureFromOutcome(nil, ports.JobOutcome{Phase: "failed", Message: "boom", ExitCode: &ec})
 	if f.Code != domain.CodeRunnerNonzeroExit {
 		t.Fatalf("非零退出应 RUNNER_NONZERO_EXIT: %+v", f)
 	}
-	f = s.failureFromOutcome(ports.JobOutcome{Phase: "failed", Message: "evicted"})
+	f = s.failureFromOutcome(nil, ports.JobOutcome{Phase: "failed", Message: "evicted"})
 	if f.Code != domain.CodeInternalError {
 		t.Fatalf("无退出码失败应 INTERNAL_ERROR: %+v", f)
+	}
+}
+
+func TestHumanDuration(t *testing.T) {
+	cases := map[int]string{4 * 3600: "4h", 24 * 3600: "24h", 600: "10m", 1800: "30m", 90: "90s", 1: "1s", 3661: "3661s"}
+	for in, want := range cases {
+		if got := humanDuration(in); got != want {
+			t.Errorf("humanDuration(%d) = %q, want %q", in, got, want)
+		}
 	}
 }
 

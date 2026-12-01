@@ -1,10 +1,14 @@
 name: agentx
-version: 1.0.16
+version: 1.0.17
 display_name: AgentX 长上下文 agentic 压测
 description: |
   用 SemiAnalysis InferenceX 的真实 agentic coding trace 语料（393 条 Claude Code 会话，含
   subagent 分支，约 1.85GB）回放压测被测服务：按录制的时间间隔重放每一轮请求、保留会话前缀以
   复用服务端 KV cache，输出 TTFT / ITL / 端到端时延 / token 吞吐与前缀缓存命中率。
+
+  **被测服务硬要求（1.0.17 明示，#160）**：服务端必须暴露 profiling 指标（Configure Profiling
+  阶段要等它上报）。mock LLM 不报这些指标，agentx 在 mock 上只会等到超时——不是时限配置的
+  问题，加 timeout_seconds 只是延长等待；验证请接带 NPU / metrics exporter 的真实服务。
 
   高级参数不在本文件声明：**直接写进输入 JSONL 就会生效**（平台对未声明字段放行，缺省值由
   Runner 兜底）。可用字段：scenario、public_dataset、num_dataset_entries、

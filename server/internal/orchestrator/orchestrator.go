@@ -105,9 +105,16 @@ type Config struct {
 	SharedMounts []domain.SharedMountSpec
 	// SharedMountsDisabledProfiles 是关闭统一挂载的 Profile 名集合（D-63 ③）。
 	SharedMountsDisabledProfiles map[string]bool
+	// RunnerTimeoutMax 是 runner 超时上限（AG_RUNNER_TIMEOUT_MAX 投影，默认 24h）。
+	// 只用于 RUNNER_TIMEOUT 的 Failure.detail.platform_max_seconds（#160：让用户看到
+	// 「到点的时限」与「平台上界」两个数，分清是自己设的还是平台默认的）。
+	RunnerTimeoutMax time.Duration
 }
 
 func (c Config) withDefaults() Config {
+	if c.RunnerTimeoutMax <= 0 {
+		c.RunnerTimeoutMax = 24 * time.Hour
+	}
 	if c.Namespace == "" {
 		c.Namespace = "argus"
 	}
@@ -547,7 +554,7 @@ func (s *Scheduler) JobFinished(ctx context.Context, o ports.JobOutcome) error {
 		}
 		return s.settleCancel(ctx, k.TaskID)
 	default: // failed | timeout | unknown
-		f := s.failureFromOutcome(o)
+		f := s.failureFromOutcome(rr, o)
 		return s.finishFailed(ctx, k, f, exitCode)
 	}
 }
@@ -685,15 +692,20 @@ func (s *Scheduler) scheduleClean(ctx context.Context, taskID string, attemptNo 
 }
 
 // failureFromOutcome 把 executor 的失败相位翻译成附录 D 的 Failure（E-8.1）。
-func (s *Scheduler) failureFromOutcome(o ports.JobOutcome) domain.Failure {
+// rr 可为 nil（个别调用方只有 outcome）；timeout 相位带上该执行记录冻结的时限（#160）。
+func (s *Scheduler) failureFromOutcome(rr *store.RunnerRun, o ports.JobOutcome) domain.Failure {
 	switch o.Phase {
 	case "timeout":
-		return domain.Failure{
-			Code:      domain.CodeRunnerTimeout,
-			Message:   firstNonEmpty(o.Message, "runner exceeded its timeout and was terminated by the platform"),
-			Retryable: true,
-			Detail:    map[string]any{"phase": o.Phase},
+		timeoutSeconds := 0
+		if rr != nil {
+			timeoutSeconds = rr.TimeoutSeconds
 		}
+		f := s.timeoutFailure(timeoutSeconds, "executor")
+		if msg := o.Message; msg != "" {
+			// executor 给了更具体的原因（如 Job 侧 activeDeadlineSeconds 先到）就带上
+			f.Detail["executor_message"] = msg
+		}
+		return f
 	}
 	code := domain.CodeRunnerNonzeroExit
 	if o.ExitCode == nil || *o.ExitCode == 0 {
@@ -735,12 +747,8 @@ func (s *Scheduler) WatchdogOnce(ctx context.Context) error {
 		return fmt.Errorf("orchestrator: expired runner runs: %w", err)
 	}
 	for _, e := range expired {
-		f := domain.Failure{
-			Code:      domain.CodeRunnerTimeout,
-			Message:   "runner exceeded its timeout and was terminated by the platform",
-			Retryable: true,
-			Detail:    map[string]any{"runner_seq": e.Key.Seq},
-		}
+		f := s.timeoutFailure(e.TimeoutSeconds, "watchdog")
+		f.Detail["runner_seq"] = e.Key.Seq
 		if err := s.finishFailed(ctx, e.Key, f, nil); err != nil {
 			s.logf("orchestrator: timeout %s: %v", e.Key.ID(), err)
 			continue
@@ -748,6 +756,42 @@ func (s *Scheduler) WatchdogOnce(ctx context.Context) error {
 		s.cancelJobAsync(ctx, e.JobName)
 	}
 	return nil
+}
+
+// timeoutFailure 构造 RUNNER_TIMEOUT 的 Failure（#160）。Message 把**到点的时限**写明，
+// Detail 带 timeout_seconds（冻结值，来自提交体 runners[].timeout_seconds 或平台默认
+// AG_RUNNER_TIMEOUT）与 platform_max_seconds（AG_RUNNER_TIMEOUT_MAX，可调上界的锚点）——
+// 用户看到「10m 到点」能立刻分清是自己设的（提交体）还是平台默认的，而不是以为
+// 平台偷偷加了限制。source 标明是 watchdog（权威判定）还是 executor（Job 侧兜底）。
+func (s *Scheduler) timeoutFailure(timeoutSeconds int, source string) domain.Failure {
+	msg := "runner exceeded its timeout and was terminated by the platform"
+	detail := map[string]any{"source": source}
+	if timeoutSeconds > 0 {
+		msg = fmt.Sprintf("runner 超过时限 %s 被平台终止（timeout_seconds=%d）",
+			humanDuration(timeoutSeconds), timeoutSeconds)
+		detail["timeout_seconds"] = timeoutSeconds
+	}
+	if s.cfg.RunnerTimeoutMax > 0 {
+		detail["platform_max_seconds"] = int(s.cfg.RunnerTimeoutMax / time.Second)
+	}
+	return domain.Failure{
+		Code:      domain.CodeRunnerTimeout,
+		Message:   msg,
+		Retryable: true,
+		Detail:    detail,
+	}
+}
+
+// humanDuration 把秒数写成 4h / 10m / 90s 这类人读形态（只用于错误文案）。
+func humanDuration(seconds int) string {
+	switch {
+	case seconds%3600 == 0 && seconds >= 3600:
+		return fmt.Sprintf("%dh", seconds/3600)
+	case seconds%60 == 0 && seconds >= 60:
+		return fmt.Sprintf("%dm", seconds/60)
+	default:
+		return fmt.Sprintf("%ds", seconds)
+	}
 }
 
 // ---- 对账（C-3.5，最小可用版）----------------------------------------------

@@ -23,6 +23,7 @@ import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { useIdentity } from '@/hooks/useIdentity'
 import { inputFormatLabel } from '@/lib/runner-format'
 import { validateJsonlInput, validateYamlInput, formatJsonl, type InputIssue } from '@/lib/input-validate'
+import { humanSeconds } from '@/lib/error-copy'
 import { cn } from '@/lib/utils'
 
 /**
@@ -176,6 +177,12 @@ export function SubmitPage() {
   /** 用户显式选了「手动输入…」后不再弹下拉（点了「从列表选择」才回来）。 */
   const [manualPathMode, setManualPathMode] = useState(false)
   const [precheck, setPrecheck] = useState<PrecheckMode>('auto')
+  /**
+   * runner 超时（秒，#160）：Task 级一个值，写进每个 runners[].timeout_seconds；留空 = 平台默认
+   * （AG_RUNNER_TIMEOUT，缺省 4h）。上限平台默认 24h（AG_RUNNER_TIMEOUT_MAX），超了提交校验 400。
+   * 用户之前只能手写 manifest 才能设它——设了 600s 被杀却分不清是自己设的还是平台默认的。
+   */
+  const [timeoutSeconds, setTimeoutSeconds] = useState('')
   /** 执行环境 profile：RunnerSpec.execution.profile 必填；MVP 没有 /profiles 端点，给可编辑默认值 */
   const [profile, setProfile] = useState('k8s-npu')
   /** 默认 0 行：点「+ 环境变量 / + 凭据引用」才出现（§12.4：Task 级填一次，注入全部 runner） */
@@ -202,10 +209,10 @@ export function SubmitPage() {
   const advancedTouched = useRef(false)
   useEffect(() => {
     if (advancedTouched.current) return
-    if ((envRows.length > 0 || secretRows.length > 0 || precheck === 'off') && advancedRef.current) {
+    if ((envRows.length > 0 || secretRows.length > 0 || precheck === 'off' || timeoutSeconds.trim() !== '') && advancedRef.current) {
       advancedRef.current.open = true
     }
-  }, [envRows.length, secretRows.length, precheck])
+  }, [envRows.length, secretRows.length, precheck, timeoutSeconds])
 
   /**
    * 重试回填（D-76）：等 runner 目录到了再填（避免目录未到时 defaultRunner 乱指）。
@@ -247,6 +254,9 @@ export function SubmitPage() {
         )
         const prof = t.runners?.[0]?.execution?.profile
         if (prof) setProfile(prof)
+        // #160：回填超时（Task 级一个值；原提交没写就不带 → 留空 = 平台默认）
+        const timeout = t.runners?.[0]?.timeout_seconds
+        setTimeoutSeconds(timeout != null ? String(timeout) : '')
         setRetrySource({ id: snap.task_id, name: t.name ?? '' })
       })
       .catch((e: unknown) => {
@@ -691,6 +701,8 @@ export function SubmitPage() {
             execution: { profile: profile.trim() || 'k8s-npu' },
             // 输入原文：按 Runner 的 input_format 原样落档（平台校验后注入 AG_PARAMS_FILE，D-66）
             ...(draft.input.trim() ? { input: draft.input } : {}),
+            // 超时（#160）：留空不带 → 平台默认；给了才写（1..86400，平台校验）
+            ...(timeoutSeconds.trim() ? { timeout_seconds: Number(timeoutSeconds.trim()) } : {}),
           }
         }),
       },
@@ -1526,6 +1538,27 @@ export function SubmitPage() {
                       placeholder="k8s-npu"
                       className="h-9 w-40 font-mono text-xs"
                     />
+                  </span>
+                </div>
+                {/* runner 超时（#160）：留空 = 平台默认；hint 把默认值与上界都写明，超时失败时
+                    报错也会带上「到点的时限」——用户据此分清是自己设的还是平台默认的 */}
+                <div className="flex flex-wrap items-center gap-2" data-testid="timeout-field">
+                  <span className="text-xs text-fg-3">runner 超时</span>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={86400}
+                    value={timeoutSeconds}
+                    onChange={(e) => setTimeoutSeconds(e.target.value)}
+                    aria-label="runner 超时（秒）"
+                    aria-invalid={Boolean(issueFor('task.runners[0].timeout_seconds'))}
+                    title={issueFor('task.runners[0].timeout_seconds') ?? undefined}
+                    placeholder="留空 = 平台默认 4h"
+                    className="h-9 w-44 font-mono text-xs"
+                  />
+                  <span className="text-2xs text-fg-3">
+                    秒；留空用平台默认 <span className="font-mono">4h</span>，上界 <span className="font-mono">24h</span>
+                    {timeoutSeconds.trim() ? <>（≈ <span className="font-mono">{humanSeconds(Number(timeoutSeconds)) ?? '—'}</span>）</> : null}
                   </span>
                 </div>
                 {precheck === 'auto' ? (

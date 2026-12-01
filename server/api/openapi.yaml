@@ -3451,8 +3451,13 @@ components:
           type: object
           additionalProperties: true
           description: |
-            结构化细节，常见键：`task_id`、`attempt_no`、`seq`、`timeout_seconds`、`k8s_reason`、
+            结构化细节，常见键：`task_id`、`attempt_no`、`seq`、`k8s_reason`、
             `exit_code`、`image_digest`、`http_status`（pre_check 用）、`reason`（deploy 用，D-47）。
+            `RUNNER_TIMEOUT` 专有键（#160）：`timeout_seconds`（**到点的时限**，冻结值——来自提交体
+            `runners[].timeout_seconds` 或平台默认 `AG_RUNNER_TIMEOUT`）、`platform_max_seconds`
+            （平台上界 `AG_RUNNER_TIMEOUT_MAX`，默认 86400）、`source`（`watchdog` 权威判定 /
+            `executor` Job 侧兜底）、`runner_seq`；`message` 同时写明「超过时限 10m 被平台终止
+            （timeout_seconds=600）」，用户据此分清是自己设的还是平台默认的。
         retryable:
           type: boolean
           description: 实例级可重试判定；v2 中仅用于 §9.3 重放与告警分级

@@ -95,6 +95,34 @@ const COPY: Record<string, ErrorCopy> = {
   },
 }
 
+/** `errorCopy` 的可选上下文：失败实例的结构化细节（Failure.detail 原样）。 */
+export interface ErrorContext {
+  detail?: Record<string, unknown> | null
+}
+
+/** 秒数 → 人读形态（10m / 4h / 90s），只用于文案；非法值返回 null。 */
+export function humanSeconds(seconds: unknown): string | null {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return null
+  if (seconds % 3600 === 0) return `${seconds / 3600}h`
+  if (seconds % 60 === 0) return `${seconds / 60}m`
+  return `${seconds}s`
+}
+
+/**
+ * RUNNER_TIMEOUT 的 explain（#160）：后端在 detail 里给了**到点的时限**与平台上界，
+ * 文案把两个数都说出来——用户看到「10m 到点」能立刻分清是自己提交的 timeout_seconds
+ * 还是平台默认，而不是以为平台偷偷加了限制。detail 缺失时退回通用句，不编数字。
+ */
+function timeoutExplain(detail: Record<string, unknown> | null | undefined): string {
+  const limit = humanSeconds(detail?.timeout_seconds)
+  const max = humanSeconds(detail?.platform_max_seconds)
+  const source = typeof detail?.source === 'string' ? detail.source : ''
+  if (!limit) return '执行超过时限被平台终止，结果不完整。'
+  const who = source === 'watchdog' ? '平台 watchdog ' : '平台'
+  const maxPart = max ? `，平台上界 ${max}` : ''
+  return `执行超过时限 ${limit} 被${who}终止（该值来自提交的 timeout_seconds 或平台默认 AG_RUNNER_TIMEOUT${maxPart}），结果不完整。`
+}
+
 /** 兜底：后端出现了映射表之外的码 —— 只说事实，不猜根因。 */
 const FALLBACK: ErrorCopy = {
   stage: '执行失败',
@@ -102,7 +130,15 @@ const FALLBACK: ErrorCopy = {
   next: '需要时重试，持续失败联系平台管理员。'
 }
 
-export function errorCopy(code: string | null | undefined): ErrorCopy {
-  if (code && COPY[code]) return COPY[code]!
-  return FALLBACK
+export function errorCopy(code: string | null | undefined, ctx?: ErrorContext): ErrorCopy {
+  if (!code) return FALLBACK
+  const base = COPY[code]
+  if (!base) return FALLBACK
+  if (code === 'RUNNER_TIMEOUT' && ctx?.detail) {
+    const next = ctx.detail.source === 'executor'
+      ? '调大 timeout_seconds 后重新提交；若 runner 在等外部资源（如 metrics 上报），加时限只是延长等待。'
+      : base.next
+    return { ...base, explain: timeoutExplain(ctx.detail), next }
+  }
+  return base
 }

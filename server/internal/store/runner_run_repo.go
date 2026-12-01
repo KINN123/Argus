@@ -349,12 +349,16 @@ type ExpiredRunnerRun struct {
 	Key       domain.RunnerKey
 	JobName   string
 	StartedAt *time.Time
+	// TimeoutSeconds 是该执行记录冻结的时限（来自提交体 runners[].timeout_seconds 或平台默认
+	// AG_RUNNER_TIMEOUT）。带出来是为了让 RUNNER_TIMEOUT 的 Failure.detail 能说清
+	//「到点的是哪个时限」（#160：用户分不清是自己设的还是平台默认的）。
+	TimeoutSeconds int
 }
 
 // ExpiredRunnerRuns 返回 started_at + timeout_seconds 已到期的活跃执行记录。
 func (r *RunnerRunRepo) ExpiredRunnerRuns(ctx context.Context, tx pgx.Tx, now time.Time) ([]ExpiredRunnerRun, error) {
 	rows, err := r.s.db(tx).Query(ctx, `
-		SELECT task_id, attempt_no, seq, COALESCE(executor_ref->>'job', job_id, ''), started_at
+		SELECT task_id, attempt_no, seq, COALESCE(executor_ref->>'job', job_id, ''), started_at, timeout_seconds
 		  FROM task_runners
 		 WHERE status IN ('preparing','running')
 		   AND started_at IS NOT NULL
@@ -368,7 +372,7 @@ func (r *RunnerRunRepo) ExpiredRunnerRuns(ctx context.Context, tx pgx.Tx, now ti
 	for rows.Next() {
 		var e ExpiredRunnerRun
 		var k domain.RunnerKey
-		if err := rows.Scan(&k.TaskID, &k.AttemptNo, &k.Seq, &e.JobName, &e.StartedAt); err != nil {
+		if err := rows.Scan(&k.TaskID, &k.AttemptNo, &k.Seq, &e.JobName, &e.StartedAt, &e.TimeoutSeconds); err != nil {
 			return nil, fmt.Errorf("store: scan expired task_runner: %w", err)
 		}
 		e.Key = k

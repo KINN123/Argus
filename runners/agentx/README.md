@@ -208,7 +208,8 @@ Runner 在 `dataset_dir` 下按顺序找语料：
 |---|---|
 | 资源 | `4c / 8Gi`（重建按 CPU 并行）；2c/2Gi 能跑但明显更慢 |
 | 独占 | `concurrency.endpoint_exclusive: true`：并行测量会污染吞吐与前缀命中率（§6.7） |
-| 超时 | 冷启动 + warmup + `benchmark_duration_seconds` + drain；建议 `timeout_seconds ≥ duration + 1800`，正式 1800 s 跑建议 ≥ `5400` |
+| 超时 | 冷启动 + warmup + `benchmark_duration_seconds` + drain；建议 `timeout_seconds ≥ duration + 1800`，正式 1800 s 跑建议 ≥ `5400`。提交页「高级配置 → runner 超时」可填（留空 = 平台默认 4h）；到点后 `RUNNER_TIMEOUT` 的 `error.detail.timeout_seconds` 会写明到点的是哪个时限 |
+| **被测服务硬要求** | **必须暴露 profiling 指标**（agentx 的 Configure Profiling 阶段要等服务端上报）。mock LLM（`mock-llm`、纯 OpenAI 兼容桩）**不报这些指标，agentx 在 mock 上只会等到超时**——不是 agentx 或时限配置的问题，加 `timeout_seconds` 只是延长等待。验证 agentx 要接带 NPU / metrics exporter 的真实服务（vLLM / MindIE 等） |
 | 非 root | 以 uid 10001 运行（PSA restricted）；挂载属主由平台 `fsGroup` 或 `-u` 保证 |
 | 出网 | 语料与分词器都由挂载提供时不需要外网：打开 `offline=true` 把「不许出网」写成断言 |
 | 内部别名 | 服务端模型名不是可解析的 HF 仓库时**必须**注入 `AG_MODEL_PATH`（本地路径或 `builtin`） |
