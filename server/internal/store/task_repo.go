@@ -370,6 +370,33 @@ type CleanupRequiredTask struct {
 	DeployRelease string // tasks.deploy->>'release_name'（日志可读，可能为空）
 }
 
+// FindTaskIDByReleaseName 按 deploy->>'release_name' 反查最近的 Task
+// （观测层 `owned_by=argus` 判定用；反查不到就 external，不许瞎猜）。
+// 只读；release 名没有索引，tasks 表量级为个位数万以内，LIMIT 1 可接受。
+func (r *TaskRepo) FindTaskIDByReleaseName(ctx context.Context, tx pgx.Tx, release string) (string, bool, error) {
+	if strings.TrimSpace(release) == "" {
+		return "", false, nil
+	}
+	rows, err := r.s.db(tx).Query(ctx, `
+		SELECT t.id
+		  FROM tasks t
+		 WHERE t.deploy->>'release_name' = $1
+		 ORDER BY t.submitted_at DESC
+		 LIMIT 1`, release)
+	if err != nil {
+		return "", false, fmt.Errorf("store: find task by release_name: %w", err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return "", false, rows.Err()
+	}
+	var id string
+	if err := rows.Scan(&id); err != nil {
+		return "", false, fmt.Errorf("store: scan task by release_name: %w", err)
+	}
+	return id, true, nil
+}
+
 // ListCleanupRequired 扫描「Task 已终态 + tasks.deploy 非空 + 当前 attempt 没有
 // succeeded 的 clean 记录」的行（§9.3：deploy 泄漏候选）。
 //

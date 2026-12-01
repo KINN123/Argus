@@ -20,6 +20,9 @@ import type {
   Attempt,
   AuditEntry,
   AuditQuery,
+  BlockedDiagnosis,
+  BlockedItem,
+  BlockedStatus,
   CancelResult,
   Cluster,
   ClusterWrite,
@@ -38,7 +41,13 @@ import type {
   Identity,
   LogChunk,
   Meta,
+  ObserveSources,
+  ObserveSourceState,
   Page,
+  PGItem,
+  PGSummary,
+  PodGroupsStatus,
+  PoolStatus,
   PrecheckSpec,
   ProfileWrite,
   QueueStatus,
@@ -55,6 +64,9 @@ import type {
   RunnerStatus,
   RunnerWire,
   SecretWrite,
+  ServiceDetail,
+  ServiceItem,
+  ServicesStatus,
   SharedMount,
   SharedMountPatch,
   SharedMountWrite,
@@ -1650,6 +1662,302 @@ function mockRoleOverride(): string | null {
   return null
 }
 
+/* ================================================================ 观测层（资源池 / 服务 / 阻塞诊断） */
+
+/**
+ * mock 场景开关（与 mockRoleOverride 同一套约定，只用于本地验收 / Playwright）：
+ * `localStorage['argus:mock-pool']` 或 URL `?mock_pool=`，取值
+ *   - `blocked`（默认）：有阻塞——双源可用，服务表两条（一条 blocked + 一条 deployed）
+ *   - `empty`：空池——devices=[]、devices_known=false、池节点 0（红线：不得渲染成「0 卡」）
+ *   - `tls_error`：Genet 源降级（tls_error），K8s 源正常（红线：只降级 Genet 区块）
+ */
+function mockPoolScenario(): 'blocked' | 'empty' | 'tls_error' {
+  const pick = (value: string | null): 'blocked' | 'empty' | 'tls_error' | null =>
+    value === 'blocked' || value === 'empty' || value === 'tls_error' ? value : null
+  try {
+    const stored = pick(localStorage.getItem('argus:mock-pool'))
+    if (stored) return stored
+  } catch {
+    /* 隐私模式忽略 */
+  }
+  try {
+    const fromUrl = pick(new URLSearchParams(window.location.search).get('mock_pool'))
+    if (fromUrl) return fromUrl
+  } catch {
+    /* ignore */
+  }
+  return 'blocked'
+}
+
+function observeSourceState(
+  scenario: 'blocked' | 'empty' | 'tls_error',
+  which: 'genet' | 'k8s',
+): ObserveSourceState {
+  if (scenario === 'tls_error' && which === 'genet') {
+    return { available: false, detail: 'tls_error', stale: false }
+  }
+  return { available: true, detail: null, stale: false }
+}
+
+function observeSources(scenario: 'blocked' | 'empty' | 'tls_error'): ObserveSources {
+  return { genet: observeSourceState(scenario, 'genet'), k8s: observeSourceState(scenario, 'k8s') }
+}
+
+/** blocked 场景的诊断结论（evidence 三条：k8s_event → podgroup → genet_podgroup，§2.8 取值链）。 */
+function blockedDiagnosis(subject: string): BlockedDiagnosis {
+  return {
+    layer: 'node_resource',
+    kind: 'insufficient_device',
+    reason: '0/8 nodes are available: 8 Insufficient huawei.com/Ascend910.',
+    source: 'k8s_event',
+    since: iso(18),
+    hint: '需要 8 张 Ascend910（0/8 节点可调度）',
+    evidence: [
+      {
+        source: 'k8s_event',
+        at: iso(18),
+        text: `0/8 nodes are available: 8 Insufficient huawei.com/Ascend910. (pod ${subject}-engine-0)`,
+      },
+      { source: 'podgroup', at: iso(22), text: 'Unschedulable: 0/8 nodes are available: 8 Insufficient huawei.com/Ascend910.' },
+      { source: 'genet_podgroup', at: null, text: 'phase=Inqueue，等待 Volcano 调度反馈' },
+    ],
+    attribution: 'podgroup',
+  }
+}
+
+function mockPoolStatus(): PoolStatus {
+  const scenario = mockPoolScenario()
+  const genetDown = scenario === 'tls_error'
+  let devices: PoolStatus['pool']['devices'] = []
+  if (scenario === 'blocked') {
+    devices = [
+      {
+        type: 'huawei.com/Ascend910',
+        short: 'Ascend910',
+        is_share: false,
+        quota: -1,
+        physical: 64,
+        allocated: -1,
+        schedulable: 56,
+        overused: false,
+        mismatch: false,
+        sources: {
+          physical: 'k8s_node_allocatable',
+          quota: 'unknown',
+          allocated: 'unknown',
+          schedulable: 'k8s_node_allocatable_minus_requests',
+        },
+      },
+      {
+        type: 'genet.io/share-huawei.com-Ascend910',
+        short: 'share-Ascend910',
+        is_share: true,
+        quota: 32,
+        physical: 32,
+        allocated: 12,
+        schedulable: -1,
+        overused: false,
+        mismatch: false,
+        sources: { physical: 'genet_queue', quota: 'genet_queue', allocated: 'genet_queue', schedulable: 'unknown' },
+      },
+    ]
+  } else if (genetDown) {
+    // Genet 降级但 K8s 可用（红线：只降级 Genet 区块，K8s 数字仍在）——
+    // 与后端 BuildPool 的行为一致：设备口径来自 K8s 节点 allocatable。
+    devices = [
+      {
+        type: 'huawei.com/Ascend910',
+        short: 'Ascend910',
+        is_share: false,
+        quota: -1,
+        physical: 16,
+        allocated: -1,
+        schedulable: -1,
+        overused: false,
+        mismatch: false,
+        sources: { physical: 'k8s_node_allocatable', quota: 'unknown', allocated: 'unknown', schedulable: 'unknown' },
+      },
+    ]
+  } // empty → devices 保持 []
+  const genetCounts = genetDown
+    ? { running: -1, pending: -1, inqueue: -1, unknown: -1, completed: -1 }
+    : { running: 1, pending: 0, inqueue: 2, unknown: 0, completed: 5 }
+  return {
+    generated_at: nowIso(),
+    sources: observeSources(scenario),
+    pool: {
+      type: 'exclusive',
+      queue: genetDown ? '' : 'genet-exclusive',
+      queue_state: genetDown ? '' : 'Open',
+      enabled: !genetDown,
+      scheduler: genetDown ? '' : 'volcano',
+      metrics_available: !genetDown,
+      overused: false,
+      queue_present: !genetDown,
+      nodes:
+        scenario === 'empty'
+          ? { total: 0, ready: 0, selector: '', names: [] }
+          : { total: 9, ready: 9, selector: '', names: ['gpu-1', 'npu-1', 'npu-2', 'npu-3', 'npu-4', 'npu-5', 'npu-6', 'npu-7', 'npu-8'] },
+      devices,
+      devices_known: devices.length > 0,
+      workloads: {
+        genet: genetCounts,
+        // Genet 降级 → 池队列未知 → K8s 口径 -1（不给假 0，红线 #6 的推论）
+        k8s: genetDown ? { running: -1, pending: -1, inqueue: -1, unknown: -1 } : { running: 1, pending: 0, inqueue: 2, unknown: 0 },
+      },
+      allocated: genetDown ? {} : { cpu: '96', memory: '384Gi' },
+    },
+  }
+}
+
+function mockPodGroups(): PodGroupsStatus {
+  const scenario = mockPoolScenario()
+  const genetDown = scenario === 'tls_error'
+  const items: PGItem[] =
+    scenario === 'empty' || genetDown
+      ? []
+      : [
+          {
+            name: 'qwen3-32b-abc12-pg',
+            namespace: 'genet-xl',
+            phase: 'Inqueue',
+            queue: 'genet-exclusive',
+            reason: '0/8 nodes are available: 8 Insufficient huawei.com/Ascend910.',
+            since: iso(22),
+            blocked: blockedDiagnosis('qwen3-32b-abc12'),
+            conditions: [
+              {
+                type: 'Unschedulable',
+                status: 'True',
+                reason: 'Unschedulable',
+                message: '0/8 nodes are available: 8 Insufficient huawei.com/Ascend910.',
+                last_transition_time: iso(22),
+              },
+            ],
+            genet_reason: 'phase=Inqueue，等待 Volcano 调度反馈',
+            in_k8s: true,
+            in_genet: true,
+            attribution: 'podgroup',
+          },
+        ]
+  const summary: PGSummary = genetDown
+    ? { running: -1, inqueue: -1, pending: -1, unknown: -1 }
+    : { running: 1, inqueue: 1, pending: 0, unknown: 0 }
+  return {
+    generated_at: nowIso(),
+    sources: observeSources(scenario),
+    queue: genetDown ? '' : 'genet-exclusive',
+    pool_type: 'exclusive',
+    summary,
+    items,
+  }
+}
+
+function mockServices(): ServicesStatus {
+  const scenario = mockPoolScenario()
+  const genetDown = scenario === 'tls_error'
+  const items: ServiceItem[] =
+    scenario === 'empty' || genetDown
+      ? []
+      : [
+          {
+            name: 'qwen3-32b-abc12',
+            namespace: 'genet-xl',
+            status: 'deployed',
+            model: 'qwen3-32b',
+            description: '',
+            endpoint: { status: 'blocked', url: '', message: 'waiting for gpu' },
+            pods: [
+              {
+                name: 'qwen3-32b-abc12-engine-0',
+                namespace: 'genet-xl',
+                node: '',
+                ready: false,
+                phase: 'Pending',
+                restarts: 0,
+                waiting_reason: 'ContainerCreating',
+                scheduled: false,
+              },
+            ],
+            scheduled: false,
+            owned_by: 'external',
+            task_id: '',
+            blocked: blockedDiagnosis('qwen3-32b-abc12'),
+            attribution: 'podgroup',
+          },
+          {
+            name: 'llama-8b-eval',
+            namespace: 'genet-xl',
+            status: 'deployed',
+            model: 'llama-3.1-8b',
+            description: '',
+            endpoint: { status: 'ready', url: 'http://10.0.0.21:8000/v1', message: '' },
+            pods: [
+              {
+                name: 'llama-8b-eval-engine-0',
+                namespace: 'genet-xl',
+                node: 'npu-1',
+                ready: true,
+                phase: 'Running',
+                restarts: 0,
+                scheduled: true,
+              },
+            ],
+            scheduled: true,
+            owned_by: 'argus',
+            task_id: 't-20261201-0002',
+            blocked: null,
+            attribution: 'none',
+          },
+        ]
+  return {
+    generated_at: nowIso(),
+    sources: observeSources(scenario),
+    items,
+    summary: genetDown
+      ? { total: -1, ready: -1, blocked: -1, unknown: -1 }
+      : {
+          total: items.length,
+          ready: items.filter((s) => s.status === 'deployed').length,
+          blocked: items.filter((s) => s.blocked != null).length,
+          unknown: 0,
+        },
+  }
+}
+
+function mockBlocked(): BlockedStatus {
+  const scenario = mockPoolScenario()
+  const items: BlockedItem[] = scenario === 'empty' || scenario === 'tls_error' ? [] : [
+    {
+      layer: 'genet_release',
+      kind: 'endpoint_blocked',
+      subject: 'qwen3-32b-abc12',
+      namespace: 'genet-xl',
+      task_id: '',
+      blocked: {
+        layer: 'genet_release',
+        kind: 'endpoint_blocked',
+        reason: 'waiting for gpu',
+        source: 'genet_release',
+        since: iso(15),
+        hint: '服务端点被阻塞（Genet callInfo.endpoint.status=blocked）',
+        evidence: [{ source: 'genet_release', at: iso(15), text: 'callInfo.endpoint.status=blocked: waiting for gpu' }],
+        attribution: 'release',
+      },
+    },
+    {
+      layer: 'node_resource',
+      kind: 'insufficient_device',
+      subject: 'qwen3-32b-abc12',
+      namespace: 'genet-xl',
+      task_id: '',
+      blocked: blockedDiagnosis('qwen3-32b-abc12'),
+    },
+  ]
+  // 排序口径与后端一致：layer 排名 genet_release(2) < node_resource(4)，同层保持原序
+  return { generated_at: nowIso(), sources: observeSources(scenario), items }
+}
+
 export const mockApi: Api = {
   async getIdentity(): Promise<Identity> {
     await delay(80)
@@ -2342,6 +2650,62 @@ export const mockApi: Api = {
         ],
       },
     }
+  },
+
+  async getPool(): Promise<PoolStatus> {
+    await delay(90)
+    return mockPoolStatus()
+  },
+
+  async getPodGroups(): Promise<PodGroupsStatus> {
+    await delay(90)
+    return mockPodGroups()
+  },
+
+  async getServices(): Promise<ServicesStatus> {
+    await delay(90)
+    return mockServices()
+  },
+
+  async getService(name: string): Promise<ServiceDetail> {
+    await delay(120)
+    const svc = mockServices().items.find((s) => s.name === name)
+    if (!svc) throw new ApiClientError(404, { code: 'NOT_FOUND', message: `服务 ${name} 不存在`, retryable: false })
+    return {
+      ...svc,
+      raw: {
+        name: svc.name,
+        namespace: svc.namespace,
+        status: svc.status,
+        chart: 'uc-stack-1.2.3',
+        chart_version: '1.2.3',
+        callInfo: { endpoint: svc.endpoint, model: svc.model ?? '' },
+        pods: svc.pods,
+      },
+      podgroups: mockPodGroups().items.filter((pg) => pg.name.startsWith(svc.name)),
+      events:
+        svc.blocked == null
+          ? []
+          : [
+              {
+                namespace: 'genet-xl',
+                reason: 'FailedScheduling',
+                message: '0/8 nodes are available: 8 Insufficient huawei.com/Ascend910.',
+                kind: 'Pod',
+                object: `${svc.name}-engine-0`,
+                count: 12,
+                last_time: iso(18),
+              },
+            ],
+      failure_message: '',
+    }
+  },
+
+  async getBlocked(limit?: number): Promise<BlockedStatus> {
+    await delay(90)
+    const data = mockBlocked()
+    const n = limit != null && Number.isFinite(limit) && limit > 0 ? limit : 50
+    return { ...data, items: data.items.slice(0, n) }
   },
 
   async submitTask(manifest: TaskManifest): Promise<SubmitResult> {

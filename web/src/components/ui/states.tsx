@@ -96,7 +96,7 @@ export function ErrorState({ error, onRetry, className, compact = false }: Error
 
 /* ---------------------------------------------------------------- 横幅 */
 
-export interface BannerProps {
+export interface BannerProps extends Omit<HTMLAttributes<HTMLDivElement>, 'title'> {
   tone?: 'err' | 'warn' | 'info'
   /** 错误类横幅传 `alert`（断言式播报）；纯提示用默认 `status` */
   role?: 'status' | 'alert'
@@ -117,11 +117,12 @@ const BAR: Record<'err' | 'warn' | 'info', { bar: string; title: string }> = {
   info: { bar: 'border-primary', title: 'text-primary-text' },
 }
 
-export function Banner({ tone = 'warn', role = 'status', title, children, actions, className }: BannerProps) {
+export function Banner({ tone = 'warn', role = 'status', title, children, actions, className, ...rest }: BannerProps) {
   return (
     <div
       role={role}
       className={cn('flex flex-wrap items-start gap-x-3 gap-y-1 border-l-[3px] py-0.5 pl-3', BAR[tone].bar, className)}
+      {...rest}
     >
       <div className="min-w-0 flex-1">
         <p className={cn('text-sm font-medium', BAR[tone].title)}>{title}</p>

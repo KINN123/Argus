@@ -1114,3 +1114,289 @@ export interface SecretWrite {
   key: string
   description?: string | null
 }
+
+/* ================================================================ 观测层（资源池 / 服务 / 阻塞诊断） */
+
+/**
+ * `ObserveSourceState` schema：双源之一的可用性。
+ * 红线：available=false ≠ 0 卡/无服务/无阻塞——该源区块按 detail 渲染降级文案，
+ * 另一源数据保持正常显示并标注「诊断不完整」。数值 -1 = 未知（渲染 `—`）。
+ */
+export interface ObserveSourceState {
+  available: boolean
+  detail?: 'disabled' | 'auth_failed' | 'tls_error' | 'unreachable' | 'schema_error' | 'forbidden' | string | null
+  /** 「上一次成功、本次失败」置位；数据已清空，绝不回放旧值 */
+  stale?: boolean
+}
+
+/** `ObserveSources` schema：响应公共头的双源状态。 */
+export interface ObserveSources {
+  genet: ObserveSourceState
+  k8s: ObserveSourceState
+}
+
+/** `PoolNodes` schema：池节点计数（selector 空 = 自动识别带加速卡的节点）。 */
+export interface PoolNodes {
+  total: number
+  ready: number
+  selector?: string
+  /** 最多 10 个，自证 selector 是否圈对了节点 */
+  names?: string[]
+}
+
+/** `DeviceSources` schema：各口径的取值来源（genet_queue | k8s_node_allocatable | … | unknown）。 */
+export interface DeviceSources {
+  physical: string
+  quota: string
+  allocated: string
+  schedulable: string
+}
+
+/** `DeviceView` schema：一类设备的口径。-1 = 未知，绝不冒充 0（红线 #1）。 */
+export interface DeviceView {
+  type: string
+  short: string
+  /** genet.io/share-* 份额键：单独展示，绝不并入卡数（1 卡 = 4 份额） */
+  is_share: boolean
+  quota: number
+  physical: number
+  allocated: number
+  schedulable: number
+  overused?: boolean
+  mismatch?: boolean
+  sources: DeviceSources
+}
+
+/** `GenetWorkloadCounts` schema：队列整体口径（queue.*）。 */
+export interface GenetWorkloadCounts {
+  running: number
+  pending: number
+  inqueue: number
+  unknown: number
+  completed: number
+}
+
+/** `K8sWorkloadCounts` schema：本池 PodGroup 口径（按池队列过滤）。 */
+export interface K8sWorkloadCounts {
+  running: number
+  pending: number
+  inqueue: number
+  unknown: number
+}
+
+/** `Workloads` schema：两个口径**不得合并**（§2.7）。 */
+export interface Workloads {
+  genet: GenetWorkloadCounts
+  k8s: K8sWorkloadCounts
+}
+
+/** `PoolSnapshot` schema：池视图。 */
+export interface PoolSnapshot {
+  type?: string
+  queue?: string
+  queue_state?: string
+  enabled?: boolean
+  scheduler?: string
+  metrics_available?: boolean
+  overused?: boolean
+  /** false = 队列尚未创建（不是空闲）；前端三种空语义之一 */
+  queue_present?: boolean
+  nodes: PoolNodes
+  devices: DeviceView[]
+  devices_known: boolean
+  workloads: Workloads
+  allocated?: Record<string, string>
+}
+
+/** `PoolStatus` schema：`GET /pool`。 */
+export interface PoolStatus {
+  generated_at?: Timestamp
+  sources: ObserveSources
+  pool: PoolSnapshot
+}
+
+/** `ObserveEvidence` schema：一条证据原文（source + at + text）。 */
+export interface ObserveEvidence {
+  source: string
+  at?: Timestamp | null
+  text: string
+}
+
+/** 阻塞层（§3.3 规则表）。 */
+export type ObserveLayer =
+  | 'genet_disabled'
+  | 'genet_pool'
+  | 'genet_release'
+  | 'volcano_queue'
+  | 'node_resource'
+  | 'pod'
+  | 'unknown'
+
+/** 阻塞类别（§3.3 规则表 16 条）。 */
+export type ObserveKind =
+  | 'volcano_disabled'
+  | 'install_failed'
+  | 'release_failed'
+  | 'endpoint_blocked'
+  | 'endpoint_not_ready'
+  | 'image_pull'
+  | 'mount_failed'
+  | 'crash_loop'
+  | 'insufficient_device'
+  | 'insufficient_cpu_mem'
+  | 'taint_or_affinity'
+  | 'queue_closed'
+  | 'queue_capability_exceeded'
+  | 'queue_not_found'
+  | 'pool_empty'
+  | 'unclassified'
+
+/** 关联精确度（红线 #10：关联不精确必须如实标注）。 */
+export type ObserveAttribution = 'release' | 'podgroup' | 'namespace_only' | 'none'
+
+/** `BlockedDiagnosis` schema：诊断结论。reason/evidence 是原文，平台不翻译（红线 #9）。 */
+export interface BlockedDiagnosis {
+  layer: ObserveLayer | string
+  kind: ObserveKind | string
+  reason: string
+  source: string
+  since?: Timestamp | null
+  /** 中文解释（给人看）；reason/evidence 才是拿去问 Genet 的东西 */
+  hint: string
+  evidence: ObserveEvidence[]
+  attribution: ObserveAttribution | string
+}
+
+/** `PodGroupCondition` schema：condition 原文。 */
+export interface PGCondition {
+  type: string
+  status: string
+  reason?: string
+  message?: string
+  last_transition_time?: Timestamp | null
+}
+
+/** `PodGroupItem` schema：一条 PodGroup（双源合并）。 */
+export interface PGItem {
+  name: string
+  namespace: string
+  phase: string
+  queue?: string
+  reason: string
+  since?: Timestamp | null
+  blocked?: BlockedDiagnosis | null
+  conditions?: PGCondition[]
+  genet_reason?: string
+  in_k8s: boolean
+  in_genet: boolean
+  attribution: ObserveAttribution | string
+}
+
+/** `PodGroupSummaryCounts` schema：Genet 口径（不可用时全 -1）。 */
+export interface PGSummary {
+  running: number
+  inqueue: number
+  pending: number
+  unknown: number
+}
+
+/** `PodGroupsStatus` schema：`GET /podgroups`。 */
+export interface PodGroupsStatus {
+  generated_at?: Timestamp
+  sources: ObserveSources
+  queue?: string
+  pool_type?: string
+  summary: PGSummary
+  items: PGItem[]
+}
+
+/** `ServiceEndpoint` schema：Genet callInfo.endpoint 原文。 */
+export interface ServiceEndpoint {
+  status?: string
+  url?: string
+  message?: string
+}
+
+/** `ServicePod` schema：服务的一个 Pod（K8s 数据优先）。 */
+export interface ServicePod {
+  name: string
+  namespace?: string
+  node?: string
+  ready?: boolean
+  phase?: string
+  restarts?: number
+  waiting_reason?: string
+  scheduled?: boolean
+}
+
+/** `ServiceItem` schema：一个 Genet helm release + K8s Pod/事件合并视图。 */
+export interface ServiceItem {
+  name: string
+  namespace: string
+  status: string
+  model?: string
+  description?: string
+  endpoint: ServiceEndpoint
+  pods: ServicePod[]
+  /** 任一 Pod 有非空 nodeName（出队判定） */
+  scheduled: boolean
+  /** argus（能反查到任务）| external（反查不到就 external，不瞎猜） */
+  owned_by: 'argus' | 'external' | string
+  task_id?: string
+  blocked?: BlockedDiagnosis | null
+  attribution: ObserveAttribution | string
+}
+
+/** `ServiceSummary` schema：total/ready/blocked/unknown（Genet 不可用时全 -1）。 */
+export interface ServiceSummary {
+  total: number
+  ready: number
+  blocked: number
+  unknown: number
+}
+
+/** `ServicesStatus` schema：`GET /services`。 */
+export interface ServicesStatus {
+  generated_at?: Timestamp
+  sources: ObserveSources
+  items: ServiceItem[]
+  summary: ServiceSummary
+}
+
+/** `ObserveEvent` schema：K8s 事件投影（详情抽屉 events[]）。 */
+export interface ObserveEvent {
+  namespace: string
+  reason: string
+  message: string
+  kind: string
+  object: string
+  count?: number
+  last_time?: Timestamp | null
+}
+
+/** `ServiceDetail` schema：`GET /services/{release}` = ServiceItem + raw/podgroups/events/failure_message。 */
+export interface ServiceDetail extends ServiceItem {
+  /** Genet 原始 JSON 原样内联 */
+  raw?: unknown
+  podgroups: PGItem[]
+  events: ObserveEvent[]
+  /** release 未创建时的失败原因（Genet operation-history 的 helm 原文） */
+  failure_message?: string
+}
+
+/** `BlockedItem` schema：一条阻塞结论（subject = release 名 / PodGroup 名 / 池级空串）。 */
+export interface BlockedItem {
+  layer: ObserveLayer | string
+  kind: ObserveKind | string
+  subject: string
+  namespace?: string
+  task_id?: string
+  blocked: BlockedDiagnosis
+}
+
+/** `BlockedStatus` schema：`GET /blocked`。 */
+export interface BlockedStatus {
+  generated_at?: Timestamp
+  sources: ObserveSources
+  items: BlockedItem[]
+}

@@ -55,6 +55,8 @@ type Deps struct {
 	Version string
 	// Volcano 可选：不设时 /queue-status 的 volcano 块降级为 scheduler_unavailable。
 	Volcano VolcanoProvider
+	// Observe 可选：不设时 /pool /podgroups /services /blocked 降级 disabled（§3.4）。
+	Observe ObserveProvider
 	// Clock 是业务时间来源（05 §6.5）；nil 时用 domain.SystemClock。
 	Clock domain.Clock
 	// SharedMountsFn 是平台级统一共享挂载的**运行时来源**（D-65，读 shared_mounts 表）。
@@ -75,6 +77,7 @@ type Server struct {
 	assemble *orchestrator.Assembler
 	webui    fs.FS
 	volcano  VolcanoProvider
+	observe  ObserveProvider
 	metrics  *metricsRegistry
 	clock    domain.Clock
 	authn    *auth.Authenticator
@@ -101,6 +104,7 @@ func New(d Deps) *Server {
 		logger:   lg,
 		webui:    d.WebUI,
 		volcano:  d.Volcano,
+		observe:  d.Observe,
 		version:  d.Version,
 		now:      func() time.Time { return time.Now().UTC() },
 		metrics:  newMetricsRegistry(),
@@ -221,6 +225,13 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/models", s.handleListModels)
 		r.Get("/queue-status", s.handleQueueStatus)
 		r.Get("/shared-mounts", s.handleListSharedMounts)
+
+		// 观测层（只读，viewer+；降级返回 200，观测指南 §4）。
+		r.Get("/pool", s.handlePool)
+		r.Get("/podgroups", s.handlePodGroups)
+		r.Get("/services", s.handleObserveServices)
+		r.Get("/services/{release}", s.handleObserveService)
+		r.Get("/blocked", s.handleBlocked)
 	})
 
 	// 静态前端：只挂根路径，API 前缀不 fallback（05 §5.3、W-7）。

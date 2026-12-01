@@ -13,6 +13,7 @@ import type {
   Attempt,
   AuditEntry,
   AuditQuery,
+  BlockedStatus,
   CancelResult,
   Cluster,
   ClusterWrite,
@@ -27,6 +28,8 @@ import type {
   Meta,
   ModelListing,
   Page,
+  PodGroupsStatus,
+  PoolStatus,
   ProfileWrite,
   QueueStatus,
   Report,
@@ -35,6 +38,8 @@ import type {
   RunnerExecution,
   RunnerListQuery,
   SecretWrite,
+  ServiceDetail,
+  ServicesStatus,
   SharedMount,
   SharedMountPatch,
   SharedMountWrite,
@@ -425,5 +430,27 @@ export const realApi: Api = {
       total_tasks: items.length,
       runner_count: runners.length,
     }
+  },
+
+  /* ---------------------------------------------------------------- 观测层（只读） */
+
+  async getPool(): Promise<PoolStatus> {
+    return request<PoolStatus>('/pool')
+  },
+
+  async getPodGroups(): Promise<PodGroupsStatus> {
+    return request<PodGroupsStatus>('/podgroups')
+  },
+
+  async getServices(): Promise<ServicesStatus> {
+    return request<ServicesStatus>('/services')
+  },
+
+  async getService(name: string): Promise<ServiceDetail> {
+    return request<ServiceDetail>(`/services/${encodeURIComponent(name)}`)
+  },
+
+  async getBlocked(limit?: number): Promise<BlockedStatus> {
+    return request<BlockedStatus>(`/blocked${qs({ limit })}`)
   },
 }

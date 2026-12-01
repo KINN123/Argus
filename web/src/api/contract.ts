@@ -5,6 +5,7 @@ import type {
   Attempt,
   AuditEntry,
   AuditQuery,
+  BlockedStatus,
   CancelResult,
   Cluster,
   ClusterWrite,
@@ -20,6 +21,8 @@ import type {
   Meta,
   ModelListing,
   Page,
+  PodGroupsStatus,
+  PoolStatus,
   ProfileWrite,
   QueueStatus,
   Report,
@@ -28,6 +31,8 @@ import type {
   RunnerExecution,
   RunnerListQuery,
   SecretWrite,
+  ServiceDetail,
+  ServicesStatus,
   SharedMount,
   SharedMountPatch,
   SharedMountWrite,
@@ -126,6 +131,19 @@ export interface Api {
   /* 集群与队列（只读） */
   listClusters(): Promise<Cluster[]>
   getQueueStatus(): Promise<QueueStatus>
+
+  /* 观测层（资源池/服务/阻塞诊断，只读；降级是数据不是错误——降级返回 200，
+     只有对象不存在 404；未知数值 -1，页面渲染 `—`，绝不冒充 0） */
+  /** `GET /pool`：卡数三口径分开（配额/物理/实际可调度）+ 队列水位双口径 */
+  getPool(): Promise<PoolStatus>
+  /** `GET /podgroups`：池内 PodGroup 双源并集（reason 原文 + 诊断） */
+  getPodGroups(): Promise<PodGroupsStatus>
+  /** `GET /services`：Genet release 清单 + K8s Pod/事件合并 */
+  getServices(): Promise<ServicesStatus>
+  /** `GET /services/{release}`：详情（Genet 原始 JSON 内联）；不存在 404 */
+  getService(name: string): Promise<ServiceDetail>
+  /** `GET /blocked?limit=`：阻塞面板（按 layer 排序；limit 非法忽略，默认 50） */
+  getBlocked(limit?: number): Promise<BlockedStatus>
 
   /* 提交（不做幂等 D-37：每次 POST 都创建新 Task） */
   submitTask(manifest: TaskManifest): Promise<SubmitResult>

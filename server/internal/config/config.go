@@ -136,6 +136,36 @@ type Config struct {
 	// ModelProbeTTL 是目录列表缓存 TTL（AG_MODEL_PROBE_TTL，默认 5m；模型目录很少变化）。
 	ModelProbeTTL time.Duration
 
+	// ---- 观测层（资源池/服务/阻塞诊断，观测指南 §3.5）----
+
+	// ObserveEnabled 是观测总开关（AG_OBSERVE_ENABLED，默认 true）；
+	// false 时全部观测端点降级 disabled。
+	ObserveEnabled bool
+	// GenetObserveURL 是 Genet 只读 baseURL（AG_GENET_URL）。**不要复用
+	// AG_GENET_BASE_URL**（后者注入 deploy/clean runner，两个受控面，红线 #12）。
+	GenetObserveURL string
+	// GenetObserveAPIKey 从 Secret 注入（AG_GENET_API_KEY）。
+	GenetObserveAPIKey string
+	// GenetObserveCAFile 是自签 CA 路径（AG_GENET_CA_FILE）。
+	GenetObserveCAFile string
+	// GenetObserveInsecure 仅排障（AG_GENET_INSECURE，默认 false）；true 时启动 WARN。
+	GenetObserveInsecure bool
+	// GenetObservePollInterval 是 Genet 快照 TTL（AG_GENET_POLL_INTERVAL，默认 20s）。
+	GenetObservePollInterval time.Duration
+	// GenetObserveTimeout 是单次 Genet 采集超时（AG_GENET_TIMEOUT，默认 15s）。
+	GenetObserveTimeout time.Duration
+	// K8sObserveNamespaces 是观测 ns 列表（AG_K8S_OBSERVE_NAMESPACES，逗号分隔，
+	// 空 = 全部）。**必须包含 Genet 服务所在 ns**。
+	K8sObserveNamespaces []string
+	// K8sPoolNodeSelector 是池节点 labelSelector（AG_K8S_POOL_NODE_SELECTOR）；
+	// 空 = 自动识别带加速卡的节点。
+	K8sPoolNodeSelector string
+	// K8sReserveRatio 是可调度余量的预留比例（AG_K8S_RESERVE_RATIO，默认 0；
+	// 0~0.5，非法值启动报错）。
+	K8sReserveRatio float64
+	// ObserveEventWindow 是 Event 回看窗口（AG_OBSERVE_EVENT_WINDOW，默认 30m）。
+	ObserveEventWindow time.Duration
+
 	// ---- 以下为实现细节配置，默认值即设计值 ----
 
 	// DBMaxConns 是连接池上限（AG_DB_MAX_OPEN_CONNS，默认 20）。
@@ -192,61 +222,70 @@ type Config struct {
 // Load 从环境变量装载配置并校验。任何非法值都返回错误（调用方直接退出）。
 func Load() (*Config, error) {
 	c := &Config{
-		HTTPAddr:             env("AG_LISTEN", ":8080"),
-		DatabaseURL:          env("AG_DB_DSN", ""),
-		StorageRoot:          env("AG_STORAGE_ROOT", "/storage-root"),
-		StoragePVC:           env("AG_STORAGE_PVC", "argus-storage"),
-		ClusterName:          env("AG_DEFAULT_CLUSTER", "cluster-01"),
-		Role:                 Role(strings.ToLower(env("AG_ROLE", string(RoleAll)))),
-		LogLevel:             strings.ToLower(env("AG_LOG_LEVEL", "info")),
-		RunnersDir:           env("AG_RUNNERS_DIR", "./runners"),
-		Namespace:            env("AG_EXECUTOR_NAMESPACE", "argus"),
-		MaxGlobalConcurrency: 20,
-		TaskMaxRunners:       200,
-		AttemptMax:           3,
-		RunnerTimeoutDefault: 4 * time.Hour,
-		RunnerTimeoutMax:     24 * time.Hour,
-		DeployTimeout:        72 * time.Hour,
-		GenetBaseURL:         env("AG_GENET_BASE_URL", ""),
-		RetentionDays:        30,
-		ResultMaxBytes:       100 << 20,
-		ArtifactMaxBytes:     10 << 30,
-		LogSegmentMaxBytes:   200 << 20,
-		LogTailLines:         2000,
-		ReconcileInterval:    30 * time.Second,
-		Kubeconfig:           env("AG_KUBECONFIG", ""),
-		K8sInCluster:         envBool("AG_K8S_IN_CLUSTER", true),
-		ClustersDir:          env("AG_CLUSTERS_DIR", "/etc/argus/clusters"),
-		MetricsEnabled:       envBool("AG_METRICS_ENABLED", true),
-		VolcanoEnabled:       envBool("AG_VOLCANO_ENABLED", true),
-		VolcanoTTL:           15 * time.Second,
-		DBMaxConns:           20,
-		SSEHeartbeat:         15 * time.Second,
-		SSEReplayWindow:      24 * time.Hour,
-		AuthMode:             strings.ToLower(env("AG_AUTH_MODE", "dev")),
-		Env:                  strings.ToLower(env("AG_ENV", "dev")),
-		OIDCIssuer:           strings.TrimRight(env("AG_OIDC_ISSUER", ""), "/"),
-		OIDCClientID:         env("AG_OIDC_CLIENT_ID", ""),
-		OIDCClientSecret:     env("AG_OIDC_CLIENT_SECRET", ""),
-		OIDCClientAuth:       strings.ToLower(env("AG_OIDC_CLIENT_AUTH", "basic")),
-		OIDCRedirectURL:      env("AG_OIDC_REDIRECT_URL", ""),
-		OIDCScopes:           splitList(env("AG_OIDC_SCOPES", "openid profile email groups")),
-		OIDCRoleClaim:        env("AG_OIDC_ROLE_CLAIM", "groups"),
-		AdminUsers:           splitList(env("AG_ADMIN_USERS", "")),
-		OAuth2AuthorizeURL:   env("AG_OAUTH2_AUTHORIZE_URL", ""),
-		OAuth2TokenURL:       env("AG_OAUTH2_TOKEN_URL", ""),
-		OAuth2UserinfoURL:    env("AG_OAUTH2_USERINFO_URL", ""),
-		OAuth2LogoutURL:      env("AG_OAUTH2_LOGOUT_URL", ""),
-		OAuth2SubjectField:   env("AG_OAUTH2_SUBJECT_FIELD", ""),
-		OAuth2DisplayField:   env("AG_OAUTH2_DISPLAY_FIELD", ""),
-		OAuth2GroupsField:    env("AG_OAUTH2_GROUPS_FIELD", ""),
-		SessionSecret:        []byte(env("AG_SESSION_KEY", "")),
-		SessionCookie:        env("AG_SESSION_COOKIE", "ag_session"),
-		SessionTTL:           8 * time.Hour, // 下面按 AG_SESSION_TTL 覆盖
-		SessionSecure:        envBool("AG_SESSION_SECURE", true),
-		RoleMap:              parseRoleMap(env("AG_ROLE_MAP", "")),
-		JobGCEnabled:         envBool("AG_JOB_GC_ENABLED", true),
-		APIPrefix:            "/api/v1",
+		HTTPAddr:                 env("AG_LISTEN", ":8080"),
+		DatabaseURL:              env("AG_DB_DSN", ""),
+		StorageRoot:              env("AG_STORAGE_ROOT", "/storage-root"),
+		StoragePVC:               env("AG_STORAGE_PVC", "argus-storage"),
+		ClusterName:              env("AG_DEFAULT_CLUSTER", "cluster-01"),
+		Role:                     Role(strings.ToLower(env("AG_ROLE", string(RoleAll)))),
+		LogLevel:                 strings.ToLower(env("AG_LOG_LEVEL", "info")),
+		RunnersDir:               env("AG_RUNNERS_DIR", "./runners"),
+		Namespace:                env("AG_EXECUTOR_NAMESPACE", "argus"),
+		MaxGlobalConcurrency:     20,
+		TaskMaxRunners:           200,
+		AttemptMax:               3,
+		RunnerTimeoutDefault:     4 * time.Hour,
+		RunnerTimeoutMax:         24 * time.Hour,
+		DeployTimeout:            72 * time.Hour,
+		GenetBaseURL:             env("AG_GENET_BASE_URL", ""),
+		RetentionDays:            30,
+		ResultMaxBytes:           100 << 20,
+		ArtifactMaxBytes:         10 << 30,
+		LogSegmentMaxBytes:       200 << 20,
+		LogTailLines:             2000,
+		ReconcileInterval:        30 * time.Second,
+		Kubeconfig:               env("AG_KUBECONFIG", ""),
+		K8sInCluster:             envBool("AG_K8S_IN_CLUSTER", true),
+		ClustersDir:              env("AG_CLUSTERS_DIR", "/etc/argus/clusters"),
+		MetricsEnabled:           envBool("AG_METRICS_ENABLED", true),
+		VolcanoEnabled:           envBool("AG_VOLCANO_ENABLED", true),
+		VolcanoTTL:               15 * time.Second,
+		ObserveEnabled:           envBool("AG_OBSERVE_ENABLED", true),
+		GenetObserveURL:          env("AG_GENET_URL", ""),
+		GenetObserveAPIKey:       env("AG_GENET_API_KEY", ""),
+		GenetObserveCAFile:       env("AG_GENET_CA_FILE", ""),
+		GenetObserveInsecure:     envBool("AG_GENET_INSECURE", false),
+		GenetObservePollInterval: 20 * time.Second,
+		GenetObserveTimeout:      15 * time.Second,
+		K8sPoolNodeSelector:      env("AG_K8S_POOL_NODE_SELECTOR", ""),
+		ObserveEventWindow:       30 * time.Minute,
+		DBMaxConns:               20,
+		SSEHeartbeat:             15 * time.Second,
+		SSEReplayWindow:          24 * time.Hour,
+		AuthMode:                 strings.ToLower(env("AG_AUTH_MODE", "dev")),
+		Env:                      strings.ToLower(env("AG_ENV", "dev")),
+		OIDCIssuer:               strings.TrimRight(env("AG_OIDC_ISSUER", ""), "/"),
+		OIDCClientID:             env("AG_OIDC_CLIENT_ID", ""),
+		OIDCClientSecret:         env("AG_OIDC_CLIENT_SECRET", ""),
+		OIDCClientAuth:           strings.ToLower(env("AG_OIDC_CLIENT_AUTH", "basic")),
+		OIDCRedirectURL:          env("AG_OIDC_REDIRECT_URL", ""),
+		OIDCScopes:               splitList(env("AG_OIDC_SCOPES", "openid profile email groups")),
+		OIDCRoleClaim:            env("AG_OIDC_ROLE_CLAIM", "groups"),
+		AdminUsers:               splitList(env("AG_ADMIN_USERS", "")),
+		OAuth2AuthorizeURL:       env("AG_OAUTH2_AUTHORIZE_URL", ""),
+		OAuth2TokenURL:           env("AG_OAUTH2_TOKEN_URL", ""),
+		OAuth2UserinfoURL:        env("AG_OAUTH2_USERINFO_URL", ""),
+		OAuth2LogoutURL:          env("AG_OAUTH2_LOGOUT_URL", ""),
+		OAuth2SubjectField:       env("AG_OAUTH2_SUBJECT_FIELD", ""),
+		OAuth2DisplayField:       env("AG_OAUTH2_DISPLAY_FIELD", ""),
+		OAuth2GroupsField:        env("AG_OAUTH2_GROUPS_FIELD", ""),
+		SessionSecret:            []byte(env("AG_SESSION_KEY", "")),
+		SessionCookie:            env("AG_SESSION_COOKIE", "ag_session"),
+		SessionTTL:               8 * time.Hour, // 下面按 AG_SESSION_TTL 覆盖
+		SessionSecure:            envBool("AG_SESSION_SECURE", true),
+		RoleMap:                  parseRoleMap(env("AG_ROLE_MAP", "")),
+		JobGCEnabled:             envBool("AG_JOB_GC_ENABLED", true),
+		APIPrefix:                "/api/v1",
 	}
 	shared, smErr := ParseSharedMounts(env("AG_SHARED_MOUNTS", "[]"))
 	if smErr != nil {
@@ -287,6 +326,44 @@ func Load() (*Config, error) {
 		c.ReconcileInterval = d
 	}
 	c.VolcanoNamespaces = volcanoNamespacesFromEnv()
+	c.K8sObserveNamespaces = observeNamespacesFromEnv()
+
+	if raw := env("AG_GENET_POLL_INTERVAL", ""); raw != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(raw))
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("config: AG_GENET_POLL_INTERVAL=%q 非法（如 20s）", raw)
+		}
+		c.GenetObservePollInterval = d
+	}
+	if raw := env("AG_GENET_TIMEOUT", ""); raw != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(raw))
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("config: AG_GENET_TIMEOUT=%q 非法（如 15s）", raw)
+		}
+		c.GenetObserveTimeout = d
+	}
+	if raw := env("AG_OBSERVE_EVENT_WINDOW", ""); raw != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(raw))
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("config: AG_OBSERVE_EVENT_WINDOW=%q 非法（如 30m）", raw)
+		}
+		c.ObserveEventWindow = d
+	}
+	if raw := env("AG_K8S_RESERVE_RATIO", ""); raw != "" {
+		f, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+		if err != nil {
+			return nil, fmt.Errorf("config: AG_K8S_RESERVE_RATIO=%q 不是数字", raw)
+		}
+		c.K8sReserveRatio = f
+	}
+	if c.K8sReserveRatio < 0 || c.K8sReserveRatio > 0.5 {
+		return nil, fmt.Errorf("config: AG_K8S_RESERVE_RATIO=%v 超出范围 [0,0.5]", c.K8sReserveRatio)
+	}
+	// 排障开关留痕（观测指南 §3.1：Insecure=true 时调用方必须打 WARN；
+	// config 层不依赖 logger，交给 cmd 层在启动时按本标志打 WARN）。
+	if c.GenetObserveInsecure && c.GenetObserveURL == "" {
+		c.GenetObserveInsecure = false // 没有 Genet 接入点时该开关无意义
+	}
 
 	if c.Role == "" {
 		c.Role = RoleAll
@@ -485,6 +562,21 @@ func volcanoNamespacesFromEnv() []string {
 		return []string{env("AG_EXECUTOR_NAMESPACE", "argus")}
 	}
 	if raw == "*" || strings.EqualFold(raw, "all") {
+		return nil
+	}
+	if list := splitList(raw); len(list) > 0 {
+		return list
+	}
+	return nil
+}
+
+// observeNamespacesFromEnv 解析 AG_K8S_OBSERVE_NAMESPACES（观测指南 §3.5）：
+//   - 未配置 / 空 → nil（全部 namespace）；
+//   - `*` / `all` → nil（全部）；
+//   - 否则逗号分隔的列表（**必须包含 Genet 服务所在 ns**）。
+func observeNamespacesFromEnv() []string {
+	raw := strings.TrimSpace(env("AG_K8S_OBSERVE_NAMESPACES", ""))
+	if raw == "" || raw == "*" || strings.EqualFold(raw, "all") {
 		return nil
 	}
 	if list := splitList(raw); len(list) > 0 {

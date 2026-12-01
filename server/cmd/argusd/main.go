@@ -28,8 +28,10 @@ import (
 	"github.com/ucm-system/testplane/server/internal/config"
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/executor"
+	"github.com/ucm-system/testplane/server/internal/genet"
 	"github.com/ucm-system/testplane/server/internal/k8s"
 	"github.com/ucm-system/testplane/server/internal/modelprobe"
+	"github.com/ucm-system/testplane/server/internal/observe"
 	"github.com/ucm-system/testplane/server/internal/orchestrator"
 	"github.com/ucm-system/testplane/server/internal/registry"
 	"github.com/ucm-system/testplane/server/internal/report"
@@ -227,6 +229,10 @@ func run() error {
 		logger.Warn("模型目录探针未接线（GET /models 降级 available:false）", "err", err)
 	}
 
+	// ---- 观测层（资源池 / 服务 / 阻塞诊断；观测指南 §3.5）----
+	// 降级互不连坐：Genet 配置缺失只降 Genet 源，K8s 源照常（§3.3）。
+	observeProvider := buildObserveProvider(cfg, st, logger)
+
 	// ---- HTTP ----
 	srv := api.New(api.Deps{
 		Config: cfg, Store: st, Machines: machines,
@@ -235,6 +241,7 @@ func run() error {
 		Logger:        logger,
 		WebUI:         webui.FS(), Version: version,
 		Volcano:        volcanoProvider,
+		Observe:        observeProvider,
 		SharedMountsFn: sharedMountsFn,
 		ModelProbe:     modelProber,
 	})
@@ -383,6 +390,84 @@ func (b *volcanoBridge) VolcanoSnapshot(ctx context.Context) api.VolcanoSnapshot
 		})
 	}
 	return out
+}
+
+// buildObserveProvider 装配观测层（观测指南 §3.5 / B4）：
+// Genet 只读客户端 + 20s TTL 快照 + K8s 采集器 → observe.Composer。
+// 任何一处构造失败只降对应源（降级互不连坐），不让 argusd 拒绝启动。
+func buildObserveProvider(cfg *config.Config, st *store.Store, logger *slog.Logger) api.ObserveProvider {
+	if !cfg.ObserveEnabled {
+		logger.Info("观测层已关闭（AG_OBSERVE_ENABLED=false），观测端点降级 disabled")
+		return observe.NewComposer(nil, nil, nil, observe.Options{})
+	}
+
+	var (
+		genetSource observe.GenetSnapshooter
+		direct      observe.GenetDirect
+	)
+	if cfg.GenetObserveURL != "" {
+		if cfg.GenetObserveInsecure {
+			logger.Warn("AG_GENET_INSECURE=true：跳过 Genet 证书校验（仅排障用，正式环境请配置 AG_GENET_CA_FILE）")
+		}
+		client, err := genet.NewClient(genet.Options{
+			BaseURL: cfg.GenetObserveURL, APIKey: cfg.GenetObserveAPIKey,
+			CAFile: cfg.GenetObserveCAFile, Insecure: cfg.GenetObserveInsecure,
+			Timeout: cfg.GenetObserveTimeout,
+		})
+		if err != nil {
+			logger.Warn("Genet 观测客户端构造失败（Genet 源降级 disabled）", "err", err)
+		} else {
+			genetSource = genet.NewSnapshooter(client, genet.SnapshotOptions{
+				Enabled: true,
+				TTL:     cfg.GenetObservePollInterval,
+				Timeout: cfg.GenetObserveTimeout,
+				Logger:  logger,
+			})
+			direct = client
+			logger.Info("Genet 观测源就绪", "url", cfg.GenetObserveURL,
+				"poll_interval", cfg.GenetObservePollInterval, "insecure", cfg.GenetObserveInsecure)
+		}
+	} else {
+		logger.Info("AG_GENET_URL 未配置：Genet 观测源降级 disabled（与 runner 的 AG_GENET_BASE_URL 是两个配置，红线 #12）")
+	}
+
+	var k8sSource observe.K8sSnapshooter
+	if obs, err := k8s.NewObserverFromEnv(k8s.Options{Kubeconfig: cfg.Kubeconfig}, k8s.ObserveOptions{
+		Enabled:          true,
+		Namespaces:       cfg.K8sObserveNamespaces,
+		PoolNodeSelector: cfg.K8sPoolNodeSelector,
+		ReserveRatio:     cfg.K8sReserveRatio,
+		EventWindow:      cfg.ObserveEventWindow,
+		Logger:           logger,
+	}); err != nil {
+		logger.Warn("K8s 观测采集器构造失败（K8s 源降级 disabled）", "err", err)
+	} else {
+		k8sSource = obs
+		logger.Info("K8s 观测源就绪", "namespaces", cfg.K8sObserveNamespaces,
+			"pool_node_selector", cfg.K8sPoolNodeSelector, "event_window", cfg.ObserveEventWindow)
+	}
+
+	return observe.NewComposer(genetSource, k8sSource, direct, observe.Options{
+		ReserveRatio:  cfg.K8sReserveRatio,
+		TaskByRelease: taskByReleaseFn(st),
+	})
+}
+
+// taskByReleaseFn 把 store 的 release 反查适配成观测层的 owned_by 判定（§4.3）。
+// 查询失败/查不到都返回 false（owned_by=external，不瞎猜）。
+func taskByReleaseFn(st *store.Store) func(context.Context, string) (string, bool) {
+	if st == nil {
+		return nil
+	}
+	return func(ctx context.Context, release string) (string, bool) {
+		qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		id, ok, err := st.Tasks.FindTaskIDByReleaseName(qctx, nil, release)
+		if err != nil || !ok {
+			return "", false
+		}
+		return id, true
+	}
 }
 
 // resolveRunnersDir 在默认相对路径不存在时向上找仓库里的 runners/（本地 go run 友好）。

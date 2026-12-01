@@ -60,7 +60,9 @@ subjects:
 
 {{- if .Values.rbac.clusterRead }}
 ---
-{{- /* 集群级**只读**：队列看板与 waiting_reason 的数据源（Volcano Queue / PodGroup） */}}
+{{- /* 集群级**只读**：队列看板与 waiting_reason 的数据源（Volcano Queue / PodGroup），
+     以及观测层（资源池/服务/阻塞诊断）的 pods / events 只读采集。
+     红线：只读四动词之一都不多给——不碰 pods/exec，不写 events。 */}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -70,6 +72,9 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods", "events"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["scheduling.volcano.sh"]
     resources: ["queues", "podgroups"]

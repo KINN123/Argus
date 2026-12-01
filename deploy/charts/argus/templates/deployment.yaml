@@ -73,7 +73,16 @@ spec:
                   name: {{ include "argus.fullname" . }}-db
                   key: dsn
                   {{- end }}
-            {{- if eq .Values.config.deployProvider "genet" }}
+            {{- /* AG_GENET_API_KEY 只注入一次（观测红线 #13：观测与 runner 是两个
+                 受控面）：观测配置了自己的 Secret 时优先用观测的；否则沿用
+                 genet.apiKeySecretRef（deployProvider=genet 的既有行为）。 */}}
+            {{- if and .Values.observe.enabled .Values.observe.genet.apiKeySecretRef.name }}
+            - name: AG_GENET_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.observe.genet.apiKeySecretRef.name }}
+                  key: {{ .Values.observe.genet.apiKeySecretRef.key }}
+            {{- else if eq .Values.config.deployProvider "genet" }}
             - name: AG_GENET_API_KEY
               valueFrom:
                 secretKeyRef:
@@ -110,6 +119,12 @@ spec:
             {{- if and (eq .Values.config.deployProvider "genet") .Values.genet.caConfigMap }}
             - name: genet-ca
               mountPath: /etc/argus/genet-ca
+              readOnly: true
+            {{- end }}
+            {{- /* 观测 CA 与 runner CA 是两处独立挂载（红线 #13），目录不同不互相覆盖。 */}}
+            {{- if and .Values.observe.enabled .Values.observe.genet.caConfigMap }}
+            - name: genet-observe-ca
+              mountPath: /etc/argus/genet-observe-ca
               readOnly: true
             {{- end }}
             {{- if .Values.clustersSecret.name }}
@@ -154,6 +169,11 @@ spec:
         - name: genet-ca
           configMap:
             name: {{ .Values.genet.caConfigMap }}
+        {{- end }}
+        {{- if and .Values.observe.enabled .Values.observe.genet.caConfigMap }}
+        - name: genet-observe-ca
+          configMap:
+            name: {{ .Values.observe.genet.caConfigMap }}
         {{- end }}
         {{- if .Values.clustersSecret.name }}
         - name: clusters

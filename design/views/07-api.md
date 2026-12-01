@@ -416,6 +416,24 @@ volumeMount**，不是多条 volume（与 §6.8 output/input 复用同一卷声�
 
 `GET /healthz`（进程存活）、`GET /readyz`（DB + 存储可写 + 迁移版本；不含 K8s）、`GET /metrics`（Prometheus）。
 
+### 5.6 观测（只读，viewer+）
+
+Genet + K8s 双源只读快照与阻塞诊断（2026-12-01）。全部 **降级 200**：`sources.{genet,k8s}.available=false`
+时对应区块按「未知（-1）」渲染，前端**不得**把未知当作 0 / 无服务 / 无阻塞；单源降级只降对应区块，
+另一源数字照常并标注「诊断不完整」。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/api/v1/pool` | 资源池快照：设备三口径（物理 / 已分配 / 配额 / 可调度，mismatch 双值保留）、workload 双口径（Genet 队列整体 vs 集群本池 PodGroup，不得合并）、池节点与队列状态；TTL+单飞缓存 |
+| `GET` | `/api/v1/podgroups` | 本池 PodGroup 列表（含 conditions 原文） |
+| `GET` | `/api/v1/services` | 服务（release）清单：状态、端点、Pod 就绪比、阻塞层/原因、归属（argus/外部） |
+| `GET` | `/api/v1/services/{release}` | 单服务详情：Pod 明细、PG conditions、白名单内 K8s 事件、failure_message、Genet 原始快照 |
+| `GET` | `/api/v1/blocked` | 阻塞诊断：16 条规则表命中项（layer/kind/subject/reason 原文/hint/evidence），按层排序 |
+
+数据契约：计数 `-1` 表示来源未提供该口径（未知），与 `0` 严格区分；事件只收白名单类别与时间窗；
+快照带 `generated_at` 与 `sources.*.stale` 角标。配置见 `AG_OBSERVE_*` / `AG_GENET_URL`（deploy/README
+观测层章节有降级排查表，`tls_error` 先查 CA）。
+
 ---
 
 ## 6. 分页、过滤与排序

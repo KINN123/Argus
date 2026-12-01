@@ -139,6 +139,29 @@ genet:
     name: ""
     key: api-key
 
+# ---- 观测层（资源池 / 服务 / 阻塞诊断，只读）----
+# 与上面的 genet 块**相互独立**（观测红线 #13：deploy runner 的 CA/Key 与
+# 观测的 CA/Key 各自独立，两个受控面别互相覆盖）。
+# url 走 AG_GENET_URL，**不复用** genet.baseURL（runner 用途，红线 #12）。
+observe:
+  enabled: true
+  genet:
+    url: ""            # Genet 只读 baseURL（如 https://genet.dev.huawei.com）；空 = Genet 源降级 disabled
+    insecure: false    # 仅排障；true 时服务端启动打 WARN
+    caConfigMap: ""    # 自签 CA ConfigMap，挂到 /etc/argus/genet-observe-ca（只读；与 genet.caConfigMap 独立）
+    caFile: ""         # CA 文件路径（AG_GENET_CA_FILE；空 = 系统根证书）
+    apiKeySecretRef:
+      name: ""         # 观测 API Key 的 Secret（注入 AG_GENET_API_KEY）
+      key: api-key
+    pollInterval: 20s  # 快照 TTL（AG_GENET_POLL_INTERVAL）
+    timeout: 15s       # 单次采集超时（AG_GENET_TIMEOUT）
+  k8s:
+    # 观测 namespace 列表（AG_K8S_OBSERVE_NAMESPACES，逗号分隔渲染；空 = 全部）。
+    # **必须包含 Genet 服务所在 ns**，否则服务侧 Pod/Event 采不到。
+    namespaces: []
+    poolNodeSelector: ""  # 池节点 labelSelector；空 = 自动识别带加速卡的节点
+    reserveRatio: 0       # 可调度余量预留比例（0~0.5，非法值启动报错）
+
 # ---- 数据库 ----
 database:
   # 推荐：预先建好 Secret，键名 dsn（`kubectl create secret generic argus-db --from-literal=dsn=...`）

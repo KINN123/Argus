@@ -37,10 +37,34 @@ data:
   AG_SSE_REPLAY_HOURS: {{ .Values.config.sseReplayHours | quote }}
   {{- if eq .Values.config.deployProvider "genet" }}
   AG_GENET_BASE_URL: {{ .Values.genet.baseURL | quote }}
-  AG_GENET_INSECURE: {{ .Values.genet.insecure | quote }}
   {{- if .Values.genet.caFile }}
   AG_GENET_CA_FILE: {{ .Values.genet.caFile | quote }}
   {{- end }}
+  {{- end }}
+  {{- /* 观测层（观测指南 §3.5）：与 genet 块相互独立（红线 #12/#13）。
+       API Key 是敏感项，走 deployment 的 secretKeyRef，不进 ConfigMap。
+       AG_GENET_INSECURE 整张 ConfigMap 只渲染一次：观测已配置 URL 时以
+       observe.genet.insecure 为准，否则沿用 genet.insecure（无消费者时的兼容回退）。 */}}
+  AG_OBSERVE_ENABLED: {{ .Values.observe.enabled | quote }}
+  {{- if and .Values.observe.enabled .Values.observe.genet.url }}
+  AG_GENET_URL: {{ .Values.observe.genet.url | quote }}
+  AG_GENET_INSECURE: {{ .Values.observe.genet.insecure | quote }}
+  {{- if .Values.observe.genet.caFile }}
+  AG_GENET_CA_FILE: {{ .Values.observe.genet.caFile | quote }}
+  {{- end }}
+  AG_GENET_POLL_INTERVAL: {{ .Values.observe.genet.pollInterval | quote }}
+  AG_GENET_TIMEOUT: {{ .Values.observe.genet.timeout | quote }}
+  {{- else if eq .Values.config.deployProvider "genet" }}
+  AG_GENET_INSECURE: {{ .Values.genet.insecure | quote }}
+  {{- end }}
+  {{- if and .Values.observe.enabled .Values.observe.k8s.namespaces }}
+  AG_K8S_OBSERVE_NAMESPACES: {{ join "," .Values.observe.k8s.namespaces | quote }}
+  {{- end }}
+  {{- if and .Values.observe.enabled .Values.observe.k8s.poolNodeSelector }}
+  AG_K8S_POOL_NODE_SELECTOR: {{ .Values.observe.k8s.poolNodeSelector | quote }}
+  {{- end }}
+  {{- if and .Values.observe.enabled (not (typeIs "invalid" .Values.observe.k8s.reserveRatio)) }}
+  AG_K8S_RESERVE_RATIO: {{ .Values.observe.k8s.reserveRatio | quote }}
   {{- end }}
   {{- if or (eq .Values.config.authMode "oidc") (eq .Values.config.authMode "oauth2") }}
   # 通用身份项：oidc 与 oauth2 共用（oauth2 复用 AG_OIDC_* 的 client/回调/scope/角色映射）。

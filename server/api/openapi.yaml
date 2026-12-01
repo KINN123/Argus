@@ -104,6 +104,12 @@ tags:
     description: 集群概要（07 §5.3，不返回凭据）
   - name: queue
     description: 队列与槽位可见性（07 §5.3、C-4.7，不读凭据）
+  - name: observe
+    description: |
+      观测层（资源池 / 服务 / 阻塞诊断）：Genet Open API + K8s 双源只读快照，
+      回答三个问题——池里有多少卡（配额/物理/实际可调度分开）、现在跑着哪些服务、
+      谁被阻塞且阻塞在哪一层（证据原文透传）。观测层未接线或单源降级一律返回 200
+      （降级是数据不是错误）；未知数值用 -1，前端渲染 `—`；不可用 ≠ 0 卡/无阻塞。
   - name: profiles
     description: Execution Profile 与挂载能力（07 §5.3、06 §3，只读）
   - name: artifacts
@@ -2029,6 +2035,175 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/QueueStatus'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  # ======================================================================
+  # 观测层（观测功能实施指南 §4）：5 个只读端点，viewer 及以上。
+  # 降级是数据不是错误：单源不可用返回 200 + sources.*.available=false + detail
+  # 枚举（红线 #11）；只有对象不存在返回 404。未知数值 -1（前端渲染 —）。
+  # ======================================================================
+  /api/v1/pool:
+    get:
+      operationId: getPool
+      summary: 资源池视图（卡数三口径分开 + 队列水位双口径）
+      description: |
+        回答"池里有多少卡"：配额（`capability`）、物理（`physicalCapacity`，
+        缺省回退 K8s `Σ allocatable`）、**实际可调度**（`allocatable − 全集群 Pod 请求 −
+        预留`，下限 0）三个数分开。`workloads` 两列并排：`genet` 是队列整体口径
+        （`queue.*`），`k8s` 是本池 PodGroup 口径（按池队列过滤）——**两个口径不得合并**
+        （§2.7）。`mismatch=true` 表示 Genet 与 K8s 的物理口径不一致，两个数都保留，
+        不自动选边。份额键（`genet.io/share-*`）单独展示，绝不并入卡数。
+        池空时 Genet 会省略 `capability`/`physicalCapacity`/`overused`（红线 #3），
+        缺字段 = 未知（-1），不是 0。
+      tags: [observe]
+      responses:
+        '200':
+          description: 池快照（观测未接线时为全 disabled + `devices_known=false`，不是 0 卡）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PoolStatus'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/podgroups:
+    get:
+      operationId: listPodGroups
+      summary: 池内 PodGroup（双源并集 + 诊断）
+      description: |
+        K8s（按池队列过滤，红线 #6：不按池队列过滤会把集群其它业务算进池负载）与
+        Genet（API Key 绑定的池范围，只有摘要、可能漏采）的并集：同一 `(namespace,name)`
+        合并并保留两边标记（`in_k8s` / `in_genet`）。`reason` 按 §2.8 取值链
+        （K8s Event → K8s PG condition → Genet PG condition，第一个非空胜出），
+        其余全部保留为 `blocked.evidence[]`。排序 `namespace` → `name`。
+      tags: [observe]
+      responses:
+        '200':
+          description: PodGroup 快照
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PodGroupsStatus'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/services:
+    get:
+      operationId: listServices
+      summary: 正在运行的服务（Genet release 清单 + K8s Pod/事件合并）
+      description: |
+        Genet helm release 清单为底，K8s 侧补 Pod 相位/等待原因/节点与事件。
+        `scheduled` = 任一 Pod 有非空 `nodeName`（出队判定，§2.9）。
+        `owned_by`：`argus`（能按 release 名反查到平台任务）| `external`——
+        反查不到就 `external`，不瞎猜。`blocked` 是诊断结论（layer/kind/证据链）。
+        Genet 不可用时 `items=[]` 且 `sources.genet.available=false`——
+        **不是"当前无服务"**（红线：前端按 sources 区分三种空语义）。
+      tags: [observe]
+      responses:
+        '200':
+          description: 服务清单
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServicesStatus'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/services/{release}:
+    get:
+      operationId: getService
+      summary: 服务详情（Genet 原始 JSON 内联 + PodGroup conditions + K8s 事件）
+      description: |
+        §4.3 单项 + 额外字段：`raw`（Genet 原始 JSON 原样内联）、`podgroups`、
+        `events`、`failure_message`。release 不存在（404）且操作历史有失败原文时，
+        返回 200 + `failure_message`（helm 原文）+ `blocked.kind=install_failed`——
+        这是"release 没建出来时的唯一失败原因"（§2.10）；404 且没有失败记录才返回
+        404 NOT_FOUND。
+      tags: [observe]
+      parameters:
+        - name: release
+          in: path
+          required: true
+          description: helm release 名
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 服务详情
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceDetail'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/blocked:
+    get:
+      operationId: listBlocked
+      summary: 阻塞面板（按 layer 排序的诊断结论汇总）
+      description: |
+        汇集服务 / PodGroup 的阻塞结论 + 池级结论（`genet_disabled` / `pool_empty`，
+        仅在无其它结论时给）。排序按 layer：
+        `genet_disabled(0) → genet_pool(1) → genet_release(2) → volcano_queue(3) →
+        node_resource(4) → pod(5) → unknown(6)`，同层保持原序。
+        `limit` 非法忽略（默认 50）。`reason`/`evidence` 是运维唯一能拿去问
+        Genet 的东西——原文透传，平台不翻译（红线 #9）。
+      tags: [observe]
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: 返回条数上限（非法忽略，默认 50）
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: 阻塞条目
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlockedStatus'
         '401':
           $ref: '#/components/responses/Unauthenticated'
         '403':
@@ -5406,6 +5581,634 @@ components:
             `0/1 nodes are available: 1 insufficient nvidia.com/gpu`），因此**不是**枚举。
             需要结构化分类看 `waiting.by_reason`（那里四个键才是枚举）。
           example: '0/1 nodes are available: 1 insufficient nvidia.com/gpu'
+
+    # ---- 观测层 schemas（观测指南 §4，字段名逐字 snake_case）---------------------
+
+    ObserveSources:
+      type: object
+      description: 观测双源各自的状态。降级互不连坐：一源不可用不影响另一源的数据（§3.3）。
+      required: [genet, k8s]
+      additionalProperties: true
+      properties:
+        genet:
+          $ref: '#/components/schemas/ObserveSourceState'
+        k8s:
+          $ref: '#/components/schemas/ObserveSourceState'
+
+    ObserveSourceState:
+      type: object
+      description: |
+        单源状态。**红线：available=false ≠ 0 卡/无服务/无阻塞**——该源对应区块
+        按降级文案渲染，另一源数据保持正常显示并标注"诊断不完整"。
+        `detail` 枚举（§3.3/§3.5 逐字）：Genet 侧 `disabled`（未配置/关闭）、
+        `auth_failed`（401/403）、`tls_error`（自签 CA 不受信任——必须单列，
+        否则证书问题会被当网络问题查半天）、`unreachable`（超时/网络/5xx）、
+        `schema_error`（响应不是预期 JSON）；K8s 侧 `disabled` / `forbidden`
+        （RBAC）/ `unreachable`。
+      required: [available]
+      additionalProperties: true
+      properties:
+        available:
+          type: boolean
+        detail:
+          type: [string, 'null']
+          enum: [disabled, auth_failed, tls_error, unreachable, schema_error, forbidden, null]
+        stale:
+          type: boolean
+          default: false
+          description: |
+            上一次刷新成功、本次失败时置 true（只表达"曾采到过"）。
+            置位时数据为空——**绝不回放上一轮数字**（验收 7.2-5）。
+
+    PoolStatus:
+      type: object
+      description: '`GET /pool` 的应答（§4.1）。'
+      required: [generated_at, sources, pool]
+      additionalProperties: true
+      properties:
+        generated_at:
+          type: string
+          format: date-time
+          description: 快照生成时间（UTC）；Genet 部分缓存 20s
+        sources:
+          $ref: '#/components/schemas/ObserveSources'
+        pool:
+          $ref: '#/components/schemas/PoolSnapshot'
+
+    PoolSnapshot:
+      type: object
+      description: 池视图。观测未接线时只保证 `devices=[]` + `devices_known=false`（不是 0 卡）。
+      required: [nodes, devices, devices_known, workloads]
+      additionalProperties: true
+      properties:
+        type:
+          type: string
+          description: 池类型（Genet `poolType`，如 exclusive）
+        queue:
+          type: string
+          description: 池队列名
+        queue_state:
+          type: string
+          description: 队列状态（Open/Closed）；`queue_present=false` 时为空
+        enabled:
+          type: boolean
+          description: 平台是否启用 Volcano 调度；false ≠ 0 排队（§2.5）
+        scheduler:
+          type: string
+          description: 调度器名（Genet `schedulerName`）
+        metrics_available:
+          type: boolean
+          description: Genet 侧监控指标是否可用
+        overused:
+          type: boolean
+          description: 队列是否超用（Volcano 超额分配，提示级）
+        queue_present:
+          type: boolean
+          description: |
+            队列对象是否存在。false = "队列尚未创建"（Genet `queue=null`），
+            **不是空闲**（§2.6）；前端三种空语义之一。
+        nodes:
+          $ref: '#/components/schemas/PoolNodes'
+        devices:
+          type: array
+          description: 设备口径列表（物理键在前、份额键在后，按 type 字典序）
+          items:
+            $ref: '#/components/schemas/DeviceView'
+        devices_known:
+          type: boolean
+          description: 是否拿到了任何加速卡口径；false 时前端渲染"无设备口径"而不是 0 卡
+        workloads:
+          $ref: '#/components/schemas/Workloads'
+        allocated:
+          type: object
+          additionalProperties:
+            type: string
+          description: 非加速卡资源（cpu/memory 等）的已分配原文（Genet queue.allocated 透传）
+
+    PoolNodes:
+      type: object
+      description: 池节点计数（K8s 口径；selector 为空 = 自动识别带加速卡的节点）。
+      required: [total, ready, selector, names]
+      additionalProperties: true
+      properties:
+        total:
+          type: integer
+          minimum: 0
+        ready:
+          type: integer
+          minimum: 0
+        selector:
+          type: string
+          description: '`AG_K8S_POOL_NODE_SELECTOR` 原文（空 = 自动识别）'
+        names:
+          type: array
+          maxItems: 10
+          description: 节点名（最多 10 个，自证 selector 是否圈对了节点）
+          items:
+            type: string
+
+    DeviceView:
+      type: object
+      description: |
+        一类设备的口径。所有数值 -1 = 未知（解析失败/字段缺省），**永远不用 0 表示
+        未知**（红线 #1）；前端渲染 `—`。`is_share=true` 是 Genet 份额键
+        （1 卡 = 4 份额），单独展示、绝不并入卡数（红线 #4）。
+      required: [type, short, is_share, quota, physical, allocated, schedulable, overused, mismatch, sources]
+      additionalProperties: true
+      properties:
+        type:
+          type: string
+          description: 原始键，如 `huawei.com/Ascend910`
+        short:
+          type: string
+          description: 去前缀短名，如 `Ascend910`
+        is_share:
+          type: boolean
+        quota:
+          type: integer
+          description: 配额（Genet capability）；-1 = 未知
+        physical:
+          type: integer
+          description: 物理卡数（Genet physicalCapacity，缺省回退 K8s Σ allocatable）；-1 = 未知
+        allocated:
+          type: integer
+          description: 已用（Genet allocated）；-1 = 未知
+        schedulable:
+          type: integer
+          description: |
+            实际可调度 = K8s `allocatable − 全集群 Pod 请求 − floor(allocatable×reserve)`，
+            下限 0；池里没有该键或全集群请求量未知 → -1（红线 #7：不许虚高）。
+        overused:
+          type: boolean
+        mismatch:
+          type: boolean
+          description: Genet 与 K8s 的物理口径都有且不等；两个数都保留，不自动选边
+        sources:
+          $ref: '#/components/schemas/DeviceSources'
+
+    DeviceSources:
+      type: object
+      description: 各口径的取值来源。`genet_queue`（Genet 队列）| `k8s_node_allocatable` |
+        `k8s_node_allocatable_minus_requests` | `unknown`。
+      required: [physical, quota, allocated, schedulable]
+      additionalProperties: true
+      properties:
+        physical:
+          type: string
+        quota:
+          type: string
+        allocated:
+          type: string
+        schedulable:
+          type: string
+
+    Workloads:
+      type: object
+      description: 两个 workload 口径**分开**（§2.7 红线 #5）：队列整体 vs 本池 PodGroup。
+      required: [genet, k8s]
+      additionalProperties: true
+      properties:
+        genet:
+          $ref: '#/components/schemas/GenetWorkloadCounts'
+        k8s:
+          $ref: '#/components/schemas/K8sWorkloadCounts'
+
+    GenetWorkloadCounts:
+      type: object
+      description: 队列整体口径（Genet queue.*）；Genet 不可用/queue 未创建时全 -1。
+      required: [running, pending, inqueue, unknown, completed]
+      additionalProperties: true
+      properties:
+        running: { type: integer }
+        pending: { type: integer }
+        inqueue: { type: integer }
+        unknown: { type: integer }
+        completed: { type: integer }
+
+    K8sWorkloadCounts:
+      type: object
+      description: |
+        本池 PodGroup 口径（K8s，按池队列过滤；红线 #6）。池队列未知
+        （Genet 不可用）时全 -1——不给假 0。
+      required: [running, pending, inqueue, unknown]
+      additionalProperties: true
+      properties:
+        running: { type: integer }
+        pending: { type: integer }
+        inqueue: { type: integer }
+        unknown: { type: integer }
+
+    PodGroupsStatus:
+      type: object
+      description: '`GET /podgroups` 的应答（§4.2）。'
+      required: [generated_at, sources, queue, pool_type, summary, items]
+      additionalProperties: true
+      properties:
+        generated_at:
+          type: string
+          format: date-time
+        sources:
+          $ref: '#/components/schemas/ObserveSources'
+        queue:
+          type: string
+          description: 池队列名（Genet queueName）
+        pool_type:
+          type: string
+        summary:
+          $ref: '#/components/schemas/PodGroupSummaryCounts'
+        items:
+          type: array
+          description: 双源并集（同一 (namespace,name) 合并），排序 namespace → name
+          items:
+            $ref: '#/components/schemas/PodGroupItem'
+
+    PodGroupSummaryCounts:
+      type: object
+      description: |
+        Genet 可用 → Genet 口径（API Key 绑定的池范围）；不可用 → K8s 池队列过滤后
+        计数；都拿不到 → 全 -1。Genet `podGroups=[]` 既可能"没作业"也可能"没采到"
+        （§1.3），单看 Genet 无法区分。
+      required: [running, inqueue, pending, unknown]
+      additionalProperties: true
+      properties:
+        running: { type: integer }
+        inqueue: { type: integer }
+        pending: { type: integer }
+        unknown: { type: integer }
+
+    PodGroupItem:
+      type: object
+      description: 一条 PodGroup（双源合并）。
+      required: [name, namespace, phase, reason, genet_reason, in_k8s, in_genet, attribution]
+      additionalProperties: true
+      properties:
+        name:
+          type: string
+        namespace:
+          type: string
+        phase:
+          type: string
+          description: PodGroup 相位（Inqueue/Pending/Running/Succeeded/Failed/Unknown）
+        queue:
+          type: string
+        reason:
+          type: string
+          description: §2.8 取值链的第一个非空原文
+        since:
+          type: [string, 'null']
+          format: date-time
+          description: 卡住时刻（最后一个 condition 的 lastTransitionTime）
+        blocked:
+          type: [object, 'null']
+          $ref: '#/components/schemas/BlockedDiagnosis'
+        conditions:
+          type: array
+          description: K8s PodGroup 的完整 conditions（Genet 只有摘要）
+          items:
+            $ref: '#/components/schemas/PodGroupCondition'
+        genet_reason:
+          type: string
+          description: Genet 侧 conditions 的 reason 原文（单独保留，不与 K8s 合并）
+        in_k8s:
+          type: boolean
+        in_genet:
+          type: boolean
+        attribution:
+          type: string
+          $ref: '#/components/schemas/ObserveAttribution'
+
+    PodGroupCondition:
+      type: object
+      description: condition 原文（透传，不翻译）。
+      required: [type, status]
+      additionalProperties: true
+      properties:
+        type:
+          type: string
+        status:
+          type: string
+        reason:
+          type: string
+        message:
+          type: string
+        last_transition_time:
+          type: [string, 'null']
+          format: date-time
+
+    ServicesStatus:
+      type: object
+      description: '`GET /services` 的应答（§4.3）。'
+      required: [generated_at, sources, items, summary]
+      additionalProperties: true
+      properties:
+        generated_at:
+          type: string
+          format: date-time
+        sources:
+          $ref: '#/components/schemas/ObserveSources'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ServiceItem'
+        summary:
+          $ref: '#/components/schemas/ServiceSummary'
+
+    ServiceSummary:
+      type: object
+      description: |
+        total/ready/blocked/unknown。`ready` = status=deployed；`unknown` = 状态为空或
+        unknown。**available=false 时 items=[] 不是"当前无服务"**——三种空语义
+        （池内无可用节点 / 队列尚未创建 / 当前无服务）由前端按 sources 与
+        pool 字段区分（§5.3 红线）。
+      required: [total, ready, blocked, unknown]
+      additionalProperties: true
+      properties:
+        total: { type: integer }
+        ready: { type: integer }
+        blocked: { type: integer }
+        unknown: { type: integer }
+
+    ServiceItem:
+      type: object
+      description: 一个 Genet helm release（服务）与 K8s Pod/事件合并后的视图。
+      required: [name, namespace, status, endpoint, pods, scheduled, owned_by, attribution]
+      additionalProperties: true
+      properties:
+        name:
+          type: string
+          description: release 名
+        namespace:
+          type: string
+        status:
+          type: string
+          description: helm status 原文（deployed/failed/pending-*/…）
+        model:
+          type: string
+        description:
+          type: string
+        endpoint:
+          $ref: '#/components/schemas/ServiceEndpoint'
+        pods:
+          type: array
+          description: Pod 合并视图（Genet 打底，K8s 命中的补相位/等待/节点）
+          items:
+            $ref: '#/components/schemas/ServicePod'
+        scheduled:
+          type: boolean
+          description: 任一 Pod 有非空 nodeName（出队判定，§2.9）
+        owned_by:
+          type: string
+          enum: [argus, external]
+          description: 能按 release 名反查到平台任务 → argus；反查不到就 external，不瞎猜
+        task_id:
+          type: string
+          description: owned_by=argus 时的任务 ID；否则空
+        blocked:
+          type: [object, 'null']
+          $ref: '#/components/schemas/BlockedDiagnosis'
+        attribution:
+          type: string
+          $ref: '#/components/schemas/ObserveAttribution'
+
+    ServiceEndpoint:
+      type: object
+      description: Genet callInfo.endpoint 原文。
+      required: [status, url, message]
+      additionalProperties: true
+      properties:
+        status:
+          type: string
+          description: '`ready` / `blocked` / 其它（以 Genet 为准）'
+        url:
+          type: string
+        message:
+          type: string
+
+    ServicePod:
+      type: object
+      description: 服务的一个 Pod（K8s 数据优先）。
+      required: [name, namespace, node, ready, phase, restarts, scheduled]
+      additionalProperties: true
+      properties:
+        name:
+          type: string
+        namespace:
+          type: string
+        node:
+          type: string
+          description: 调度到的节点（空 = 未调度）
+        ready:
+          type: boolean
+        phase:
+          type: string
+        restarts:
+          type: integer
+        waiting_reason:
+          type: string
+          description: 容器 waiting.reason（如 ContainerCreating / CrashLoopBackOff）
+        scheduled:
+          type: boolean
+
+    ServiceDetail:
+      type: object
+      description: |
+        `GET /services/{release}` 的应答（§4.4）：ServiceItem 全部字段 +
+        `raw` / `podgroups` / `events` / `failure_message`。release 不存在但
+        操作历史有失败原文 → 200 + failure_message + `blocked.kind=install_failed`。
+      required: [name, namespace, status, endpoint, pods, scheduled, owned_by, attribution, podgroups, events]
+      additionalProperties: true
+      properties:
+        name:
+          type: string
+        namespace:
+          type: string
+        status:
+          type: string
+        model:
+          type: string
+        description:
+          type: string
+        endpoint:
+          $ref: '#/components/schemas/ServiceEndpoint'
+        pods:
+          type: array
+          items:
+            $ref: '#/components/schemas/ServicePod'
+        scheduled:
+          type: boolean
+        owned_by:
+          type: string
+          enum: [argus, external]
+        task_id:
+          type: string
+        blocked:
+          type: [object, 'null']
+          $ref: '#/components/schemas/BlockedDiagnosis'
+        attribution:
+          type: string
+          $ref: '#/components/schemas/ObserveAttribution'
+        raw:
+          type: [object, 'null']
+          description: Genet 原始 JSON 原样内联（Genet 升级不炸的逃生口）
+        podgroups:
+          type: array
+          description: 关联的 PodGroup（K8s 侧，按 namespace 收窄 + 名字前缀/包含匹配）
+          items:
+            $ref: '#/components/schemas/PodGroupItem'
+        events:
+          type: array
+          description: 关联 Pod 的 K8s 事件（白名单内、30m 窗口）
+          items:
+            $ref: '#/components/schemas/ObserveEvent'
+        failure_message:
+          type: string
+          description: release 未创建时的失败原因（Genet operation-history 的 helm 原文）
+
+    ObserveEvent:
+      type: object
+      description: K8s 事件投影（§4.4 events[]）。
+      required: [namespace, reason, message, kind, object, count]
+      additionalProperties: true
+      properties:
+        namespace:
+          type: string
+        reason:
+          type: string
+          description: 事件 reason（白名单：FailedScheduling/FailedMount/…）
+        message:
+          type: string
+        kind:
+          type: string
+          description: involvedObject.kind（Pod / PodGroup）
+        object:
+          type: string
+        count:
+          type: integer
+        last_time:
+          type: [string, 'null']
+          format: date-time
+
+    BlockedStatus:
+      type: object
+      description: '`GET /blocked` 的应答（§4.5）。'
+      required: [generated_at, sources, items]
+      additionalProperties: true
+      properties:
+        generated_at:
+          type: string
+          format: date-time
+        sources:
+          $ref: '#/components/schemas/ObserveSources'
+        items:
+          type: array
+          description: 按 layer 排序（genet_disabled → genet_pool → genet_release →
+            volcano_queue → node_resource → pod → unknown），同层保持原序
+          items:
+            $ref: '#/components/schemas/BlockedItem'
+
+    BlockedItem:
+      type: object
+      description: 一条阻塞结论（subject 可以是 release、PodGroup 或池级空串）。
+      required: [layer, kind, subject, namespace, task_id, blocked]
+      additionalProperties: true
+      properties:
+        layer:
+          type: string
+          $ref: '#/components/schemas/ObserveLayer'
+        kind:
+          type: string
+          $ref: '#/components/schemas/ObserveKind'
+        subject:
+          type: string
+          description: release 名 / PodGroup 名；池级结论为空串
+        namespace:
+          type: string
+        task_id:
+          type: string
+          description: owned_by=argus 时的任务 ID
+        blocked:
+          $ref: '#/components/schemas/BlockedDiagnosis'
+
+    BlockedDiagnosis:
+      type: object
+      description: |
+        诊断结论（§3.3 证据链对外统一结构）。**kind 只是索引；reason/evidence 是运维
+        唯一能拿去问 Genet 的东西**——原文透传，平台不翻译（红线 #9）。hint 是给人看的
+        中文解释，另列。
+      required: [layer, kind, reason, source, hint, evidence, attribution]
+      additionalProperties: true
+      properties:
+        layer:
+          type: string
+          $ref: '#/components/schemas/ObserveLayer'
+        kind:
+          type: string
+          $ref: '#/components/schemas/ObserveKind'
+        reason:
+          type: string
+          description: 阻塞原因原文（K8s Event / condition / Genet 端点消息 / helm 原文）
+        source:
+          type: string
+          $ref: '#/components/schemas/ObserveEvidenceSource'
+        since:
+          type: [string, 'null']
+          format: date-time
+        hint:
+          type: string
+          description: 中文解释（如"需要 8 张 Ascend910（0/8 节点可调度）"）
+        evidence:
+          type: array
+          description: 证据链（§2.8 取值链的其余全部保留；每条 source + at + text）
+          items:
+            $ref: '#/components/schemas/ObserveEvidence'
+        attribution:
+          type: string
+          $ref: '#/components/schemas/ObserveAttribution'
+
+    ObserveEvidence:
+      type: object
+      description: 一条证据原文。
+      required: [source, at, text]
+      additionalProperties: true
+      properties:
+        source:
+          type: string
+          $ref: '#/components/schemas/ObserveEvidenceSource'
+        at:
+          type: [string, 'null']
+          format: date-time
+        text:
+          type: string
+
+    ObserveLayer:
+      type: string
+      description: 阻塞层（§3.3 规则表）
+      enum: [genet_disabled, genet_pool, genet_release, volcano_queue, node_resource, pod, unknown]
+
+    ObserveKind:
+      type: string
+      description: 阻塞类别（§3.3 规则表 16 条）
+      enum: [volcano_disabled, install_failed, release_failed, endpoint_blocked,
+        endpoint_not_ready, image_pull, mount_failed, crash_loop, insufficient_device,
+        insufficient_cpu_mem, taint_or_affinity, queue_closed, queue_capability_exceeded,
+        queue_not_found, pool_empty, unclassified]
+
+    ObserveEvidenceSource:
+      type: string
+      description: |
+        证据来源：`k8s_event`（K8s Event）| `pod`（容器 waiting 状态，非事件但也是
+        K8s 一手事实）| `podgroup`（K8s PodGroup condition）| `genet_podgroup`
+        （Genet 摘要）| `genet_release`（release 状态/端点）| `genet_operation_history`
+        （helm 失败原文）| `genet_queue`（队列状态）。
+      enum: [k8s_event, pod, podgroup, genet_podgroup, genet_release, genet_operation_history, genet_queue]
+
+    ObserveAttribution:
+      type: string
+      description: |
+        关联精确度（红线 #10，关联不精确必须如实标注）：`release`（release 层规则，
+        不涉 PodGroup 关联）| `podgroup`（release↔PodGroup 按名字关联成功）|
+        `namespace_only`（只在 namespace 层面收窄到唯一 PG）| `none`（关联不上）。
+      enum: [release, podgroup, namespace_only, none]
 
     ExecutionProfile:
       type: object

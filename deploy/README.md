@@ -479,7 +479,73 @@ docker volume rm argus-pg-data        # 连数据一起删；只想清集群就�
 
 ---
 
-## 8 坑与约定（踩过才写下来）
+## 8 观测层（资源池 / 服务 / 阻塞诊断，只读）
+
+> 规格来源：观测功能实施指南（Genet Open API + K8s 双源，回答三个问题：
+> 池里有多少卡、现在跑着哪些服务、谁被阻塞且在哪一层）。
+
+### 8.1 端点清单（全部只读，`viewer` 及以上；降级返回 200）
+
+| 端点 | 回答什么 |
+|---|---|
+| `GET /api/v1/pool` | 池里有多少卡：配额（capability）/ 物理（physicalCapacity，缺省回退 K8s Σ allocatable）/ **实际可调度**（allocatable − 全集群 Pod 请求 − 预留）三个数分开；`workloads` 两列并排（Genet 队列口径 vs 按池队列过滤的 PodGroup 口径） |
+| `GET /api/v1/podgroups` | 池内 PodGroup（双源并集，`reason` 原文） |
+| `GET /api/v1/services` | 正在运行的服务（Genet release + K8s Pod/事件合并，`scheduled` = 任一 Pod 有 nodeName） |
+| `GET /api/v1/services/{release}` | 服务详情（Genet 原始 JSON 内联 + PodGroup conditions + K8s 事件 + `failure_message`） |
+| `GET /api/v1/blocked?limit=50` | 阻塞面板（按 layer 排序：genet_disabled → genet_pool → genet_release → volcano_queue → node_resource → pod → unknown） |
+
+联调速查（登录后拿会话 Cookie）：
+
+```bash
+B=http://argus.test.huawei.com/api/v1
+curl -s -o /dev/null -w '%{http_code}\n' $B/pool                      # 未登录 → 401
+curl -s $B/pool       | jq '.sources, .pool.devices, .pool.devices_known'
+curl -s $B/podgroups  | jq '.summary, (.items|length)'
+curl -s $B/services   | jq '.summary'
+curl -s $B/blocked    | jq '[.items[].layer]'
+curl -s -o /dev/null -w '%{http_code}\n' $B/services/not-exist       # → 404
+```
+
+### 8.2 配置项（chart `observe:` 块，与 `genet:` 块相互独立）
+
+| 环境变量 | 默认 | 说明 |
+|---|---|---|
+| `AG_OBSERVE_ENABLED` | `true` | 总开关；false 时全部观测端点降级 disabled |
+| `AG_GENET_URL` | 空 | 观测用 Genet 只读 baseURL。**不要复用 `AG_GENET_BASE_URL`**（那是注入 deploy/clean runner 的） |
+| `AG_GENET_API_KEY` | 空 | 从 Secret 注入（`observe.genet.apiKeySecretRef`；与 runner 的 Key 是两个受控面） |
+| `AG_GENET_CA_FILE` | 空 | 自签 CA 路径（ConfigMap 挂到 `/etc/argus/genet-observe-ca`，与 runner 的 `/etc/argus/genet-ca` 独立） |
+| `AG_GENET_INSECURE` | `false` | 仅排障；true 时启动打 WARN |
+| `AG_GENET_POLL_INTERVAL` / `AG_GENET_TIMEOUT` | `20s` / `15s` | 快照 TTL / 单次采集超时 |
+| `AG_K8S_OBSERVE_NAMESPACES` | 空=全部 | 逗号分隔；**必须包含 Genet 服务所在 ns** |
+| `AG_K8S_POOL_NODE_SELECTOR` | 空 | labelSelector；空 = 自动识别带加速卡的节点 |
+| `AG_K8S_RESERVE_RATIO` | `0` | 0~0.5，非法值启动报错 |
+| `AG_OBSERVE_EVENT_WINDOW` | `30m` | K8s Event 回看窗口 |
+
+RBAC：`rbac.clusterRead=true`（默认）时 ClusterRole 已含 `pods` / `events` 的
+`get,list,watch`（只读，不碰 exec/写事件）。
+
+### 8.3 降级态排查（先看 `sources.*.detail`，再对号入座）
+
+| detail | 含义 | 排查顺序 |
+|---|---|---|
+| `tls_error` | Genet 证书不受信任 | **先查 CA**：`observe.genet.caConfigMap`/`caFile` 是否配置且与 Genet 当前证书一致（自签证书问题别当网络问题查半天） |
+| `auth_failed` | Genet 鉴权失败（401/403） | 检查 `observe.genet.apiKeySecretRef` 指的 Secret/key 与 Key 的池范围 |
+| `unreachable` | Genet 不可达 / 5xx / 超时 | 网络/代理/DNS；`http://` 访问 Genet 会 308 跳 https，属正常 |
+| `schema_error` | Genet 返回了非预期 JSON | 看服务端日志里的原始响应片段（HTML 登录页 = 网关劫持/会话过期） |
+| `disabled` | 未配置或总开关关闭 | 配 `observe.genet.url` 或开 `observe.enabled` |
+| `forbidden`（K8s 源） | 缺集群只读权限 | `kubectl auth can-i list pods --as=system:serviceaccount:<ns>:<sa>`；确认 `rbac.clusterRead=true` |
+
+两条硬规则，排障时先记住：
+
+1. **不可用 ≠ 0**：任何降级都不会显示 0 卡/无服务/无阻塞——响应里是
+   `available=false` + `-1`（前端渲染 `—`）+ `devices_known=false`；
+   页面显示"0 卡"才是 bug。
+2. **stale=true**：上一次成功、本次失败。数字已清空（不回放旧值），
+   页面右上角会标"上次快照"。
+
+---
+
+## 9 坑与约定（踩过才写下来）
 
 | 坑 | 现象 | 处理 |
 |---|---|---|
@@ -496,7 +562,7 @@ docker volume rm argus-pg-data        # 连数据一起删；只想清集群就�
 
 ---
 
-## 9 目录结构
+## 10 目录结构
 
 ```text
 deploy/
@@ -537,7 +603,7 @@ deploy/
 
 ---
 
-## 10 待办 / 未做
+## 11 待办 / 未做
 
 - Helm chart（`deploy/helm/argus/`）：P0 用原生清单 + kustomize 就够，chart 等要发版时再拆（W-9）。
 - 真 RWX：多节点必须换 NFS CSI（06 §5.5）；单节点 hostPath 只是等价物，`accessModes: ReadWriteMany` 在单节点下事实成立、跨节点无保证。
