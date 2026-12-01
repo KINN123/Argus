@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/input'
 import { useToast } from '@/components/ui/toast'
-import { BotAvatar } from '@/components/app/BotAvatar'
+import { GrotBotAvatar } from '@/components/app/GrotBotAvatar'
 import { useIdentity } from '@/hooks/useIdentity'
 import { cn } from '@/lib/utils'
 
@@ -117,7 +117,7 @@ export function UserMenu() {
         className="flex items-center gap-2 rounded-md py-1 pl-3 pr-1.5 transition-colors hover:bg-surface-2"
         title={oidc ? '登录会话' : 'dev 部署'}
       >
-        <BotAvatar seed={avatarSeed} size={26} className="shrink-0" />
+        <GrotBotAvatar seed={avatarSeed} size={26} className="shrink-0" />
         <span className="hidden max-w-[10rem] truncate text-xs text-fg-2 sm:inline">{subject || '未登录'}</span>
         {USE_MOCK ? <span className="text-2xs text-fg-3" title="当前为 mock 数据">mock</span> : null}
         <RoleBadge role={auth.role} />
@@ -130,7 +130,7 @@ export function UserMenu() {
           className="absolute right-0 top-full z-50 mt-1.5 w-60 rounded-md border border-line bg-surface p-1 shadow-overlay"
         >
           <div className="flex items-start gap-2 px-2 py-1.5">
-            <BotAvatar seed={avatarSeed} size={36} className="mt-0.5 shrink-0" />
+            <GrotBotAvatar seed={avatarSeed} size={36} className="mt-0.5 shrink-0" />
             <div className="min-w-0">
               <p className="truncate text-xs font-medium text-fg">{subject || '未登录'}</p>
               <p className="mt-0.5 flex items-center gap-1.5 text-2xs text-fg-3">

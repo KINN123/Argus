@@ -18,7 +18,7 @@
 | `12-three-columns-1280-mock.png` | 1280 三列 | mock | 页头分隔线正对 240 / vw−288，三列等高 |
 | `13-two-columns-900-mock.png` | 900 收右栏 | mock | 768–1024 隐右栏，左栏仍钉住 |
 | `14-stacked-480-mock.png` | 480 堆叠 | mock | <768 单列 + 抽屉导航 |
-| `20-bot-avatars.png` | 用户头像（程序化） | 组件预览 | 用户名哈希 → 稳定的形状/配色/表情；不同用户自然分散 |
+| `20-bot-avatars.png` | 用户头像（GrotBot 风格） | 组件预览 | 渲染器照搬 BotStyle Studio（viyozc，Apache-2.0）：用户名哈希从 12 套原版预设里确定性选一套（形状/配色/眼睛几何照搬），同一用户稳定 |
 | `21-user-menu-avatar.png` | 顶栏用户菜单 | mock | 26px 头像 + 角色徽章；下拉里 36px 头像、身份来源与 groups 排障 |
 
 > 截图里的 Run ID（`r-20261105-*`）是当次演示的真实记录，集群重置后无法复现；看形态而非复现数据。

@@ -57,6 +57,7 @@ const COLOR_LITERAL = /(#(?![0-9]+\b)[0-9a-fA-F]{3,8}\b|\brgba?\(|\boklch\()/
 /** 允许例外：品牌 SVG 插画需要真实颜色；CodeMirror 主题在 JS 里必须给字面色。 */
 const COLOR_ALLOW_FILES = new Set([
   'src/components/app/Wordmark.tsx',
+  'src/components/app/GrotBotAvatar.tsx',
   'src/components/ui/yaml-editor.tsx',
 ])
 
