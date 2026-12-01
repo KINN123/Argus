@@ -58,6 +58,9 @@ test('③ 有阻塞：服务表出现阻塞层徽标，抽屉展示 evidence 三
   await page.goto('/')
   await expect(page.getByTestId('pool-panel')).toBeVisible({ timeout: 15_000 })
 
+  // 服务区默认折叠：先展开再断言行内徽标与抽屉入口
+  await page.getByTestId('pool-services-toggle').click()
+
   // 服务表：阻塞层徽标（节点资源）+ 截断的原因原文
   const row = page.getByTestId('pool-service-row').first()
   await expect(row).toBeVisible()
