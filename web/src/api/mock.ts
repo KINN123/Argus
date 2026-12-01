@@ -91,7 +91,7 @@ import type {
   WaitingTask,
 } from './types'
 import { normalizeRunner } from './normalize'
-import { applyIdentity, clearAuth, getAuthState } from './auth'
+import { applyIdentity, getAuthState } from './auth'
 
 /* ================================================================ 基础工具 */
 
@@ -1980,11 +1980,6 @@ export const mockApi: Api = {
     const identity: Identity = { user: getCurrentUser(), role: 'operator' }
     applyIdentity(identity)
     return identity
-  },
-
-  async logout(): Promise<void> {
-    await delay(60)
-    clearAuth()
   },
 
   /* 访问令牌 PAT（D-79）：mock 内存态，用于前端联调（创建 → 明文只回一次 → 吊销） */

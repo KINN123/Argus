@@ -39,7 +39,7 @@ function titleFor(pathname: string): { title: string; sub: string } {
  * 左起：侧栏折叠按钮（移动端就是汉堡，点开 sheet）→ 面包屑（当前页名）；**不显示页面副标题**（用户 2026-11-09：
  * "集群忙不忙、谁在排队……"这类副标题是自说自话，删掉；面包屑本身就够说明在哪一页）；
  * 右端：命令面板入口（Ctrl/⌘+K，窄屏只留图标）→「新建 Task」（概览 / 提交 / Task 详情页不放，这些页自己有主行动）→ 用户菜单
- * （角色徽章 / 登出 / dev 身份切换都还在 UserMenu 里）。
+ * （角色徽章 / 刷新登录状态 / dev 身份切换都还在 UserMenu 里）。
  * 折叠按钮的 `aria-label` 与移动端 sheet 的标题/描述由 sidebar 组件自己兜住。
  */
 export function SiteHeader() {

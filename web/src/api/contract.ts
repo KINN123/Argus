@@ -80,8 +80,8 @@ export interface Api {
   /* 身份与元信息（OIDC 会话时 getIdentity 会把 csrf_token 收进内存） */
   getIdentity(): Promise<Identity>
   getMeta(): Promise<Meta>
-  /** 登出：`POST /auth/logout`（带 X-CSRF-Token），随后清空内存身份 */
-  logout(): Promise<void>
+  // 没有 logout：平台不自建会话体系（§12.1），`/auth/logout` 只在 OIDC 模式存在、dev 部署
+  // 必然 404——「登出」已改为「刷新登录状态」（重新 getIdentity，#161）。
 
   /* 访问令牌 PAT（D-79 / 07 §2.5）：Agent / CLI / MCP 的机器凭据，管理**自己的** */
   /** `GET /api/v1/tokens`：自己的令牌列表（无明文，preview 前 12 字符；含已吊销） */

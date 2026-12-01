@@ -351,13 +351,18 @@ export function SubmitPage() {
   const precheckRunner = runnerList.find((r) => r.role === 'pre_check')
   /** deploy 角色的 runner 目录（服务来源下拉的选项；平台不感知具体名字，列表即真相） */
   const deployRunners = runnerList.filter((r) => r.role === 'deploy')
-  /** 默认服务来源：genet-deploy（用户裁决 Genet 默认）；目录没有时取第一个 deploy runner */
-  const defaultDeployRunnerName = deployRunners.some((r) => r.name === 'genet-deploy')
-    ? 'genet-deploy'
-    : (deployRunners[0]?.name ?? '')
-  const deployRunnerObj = deployRunners.find((r) => r.name === deployRunnerName)
-  /** 内置「已有服务接入」runner（D-79）：有它时 service 形态走 runner，没有则回退 service 三元组 */
+  /**
+   * 内置「已有服务接入」runner（D-79）：有它时 service 形态走 runner，没有则回退 service 三元组。
+   * 它只属于「已有服务」卡片，**不进「平台部署」下拉**（#163：同一个东西出现在两层让人困惑）。
+   */
   const existDeployRunner = deployRunners.find((r) => r.name === 'exist-deploy')
+  /** 「平台部署」下拉的选项：真正会拉起并管理服务的 deploy runner（排除已有服务承载者） */
+  const platformDeployRunners = deployRunners.filter((r) => r !== existDeployRunner)
+  /** 默认服务来源：genet-deploy（用户裁决 Genet 默认）；目录没有时取第一个平台部署 runner */
+  const defaultDeployRunnerName = platformDeployRunners.some((r) => r.name === 'genet-deploy')
+    ? 'genet-deploy'
+    : (platformDeployRunners[0]?.name ?? '')
+  const deployRunnerObj = deployRunners.find((r) => r.name === deployRunnerName)
   /** 本次提交是「已有服务 · exist-deploy」形态（UI 分组 + 提交体映射都看它） */
   const serviceViaRunner = sourceMode === 'service' && !!existDeployRunner && deployRunnerName === existDeployRunner.name
   /** yaml 输入（genet-deploy）→ YAML 编辑器；jsonl（exist-deploy / mock-deploy）→ 表单或 JSONL 编辑器 */
@@ -968,10 +973,11 @@ export function SubmitPage() {
                       onChange={(e) => setDeployRunnerName(e.target.value)}
                       className="h-10 w-full text-sm"
                     >
-                      {runners.loading && deployRunners.length === 0 ? <option value="">（Runner 目录加载中…）</option> : null}
-                      {deployRunners.map((runner: Runner) => (
+                      {runners.loading && platformDeployRunners.length === 0 ? <option value="">（Runner 目录加载中…）</option> : null}
+                      {/* #162：选项不带版本号——下拉里每个 name 只出现最新版本（D-60），版本号是冗余信息，只会让人以为要自己挑版本 */}
+                      {platformDeployRunners.map((runner: Runner) => (
                         <option key={runner.name} value={runner.name}>
-                          {runner.display_name || runner.name}{runner.name === defaultDeployRunnerName ? '（默认）' : ''} · {runner.name} v{runner.version}
+                          {runner.display_name || runner.name}{runner.name === defaultDeployRunnerName ? '（默认）' : ''} · {runner.name}
                         </option>
                       ))}
                     </Select>
@@ -979,6 +985,8 @@ export function SubmitPage() {
                   {deployRunnerObj ? (
                     <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-fg-3">
                       <span className="font-mono">{deployRunnerObj.input_format}</span><span aria-hidden>·</span>
+                      {/* 版本号在这里给（#162）：下拉不带版本，选中后想看的人能找到 */}
+                      <span data-testid="deploy-runner-version" title="提交体自动带上该目录最新版本（D-60）">v{deployRunnerObj.version}</span><span aria-hidden>·</span>
                       <span data-testid="deploy-clean-tag">{deployRunnerObj.clean_runner ? `完成后自动清理：${deployRunnerObj.clean_runner}` : '无 clean 阶段'}</span>
                       <span className="ml-auto flex items-center gap-1">
                         {deployRunnerObj?.placeholder ? (
@@ -1294,7 +1302,8 @@ export function SubmitPage() {
                       }}
                     >
                       {runnerOptions.length === 0 ? <option value="">（还没有 Runner）</option> : null}
-                      {runnerOptions.map((runner) => <option key={runner.name} value={runner.name}>{runner.name} v{runner.version}</option>)}
+                      {/* #162：选项不带版本号——下拉里每个 name 只出现最新版本（D-60），版本号是冗余信息，只会让人以为要自己挑版本 */}
+                      {runnerOptions.map((runner) => <option key={runner.name} value={runner.name}>{runner.name}</option>)}
                     </Select>
                   </Field>
                   <Button
@@ -1305,7 +1314,8 @@ export function SubmitPage() {
                     onClick={() => { if (!resolvedRunner) return; setActiveKey(draft.key); setDetailRunner(resolvedRunner.name) }}
                   >参数与详情</Button>
                 </div>
-                {resolvedRunner ? <p className="mt-2 text-2xs text-fg-3">{resolvedRunner.input_format} · {resolvedRunner.on_failure}{resolvedRunner.exclusive ? ' · 独占 Endpoint' : ''}</p> : null}
+                {/* 版本号在这里给（#162）：提交体自动带目录最新版本，下拉不带它 */}
+                {resolvedRunner ? <p className="mt-2 text-2xs text-fg-3"><span className="font-mono" data-testid={`runner-version-${index + 1}`}>{resolvedRunner.name} v{resolvedRunner.version}</span> · {resolvedRunner.input_format} · {resolvedRunner.on_failure}{resolvedRunner.exclusive ? ' · 独占 Endpoint' : ''}</p> : null}
                 {nameIssue ? (
                   <p data-testid={`runner-name-error-${index + 1}`} role="alert" className="mt-1.5 text-2xs text-danger-text">
                     {nameIssue}

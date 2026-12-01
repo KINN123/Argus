@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, KeyRound, LogOut, UserRound } from 'lucide-react'
-import { USE_MOCK, api } from '@/api'
+import { ChevronDown, KeyRound, RefreshCw, UserRound } from 'lucide-react'
+import { api, USE_MOCK } from '@/api'
 import { toApiError } from '@/api/client'
 import { roleTone } from '@/api/auth'
 import { AccessTokenDialog } from '@/components/app/AccessTokenDialog'
@@ -52,18 +52,22 @@ function MenuItem({
 
 /**
  * 顶栏用户区：头像 + 用户名 + 角色徽章 + 下拉。
- * - OIDC 会话：下拉里有「访问令牌」（PAT 弹层，D-83）与「登出」；
+ * - OIDC 会话：下拉里有「访问令牌」（PAT 弹层，D-83）与「刷新登录状态」；
  * - dev 部署（无 `/auth/*`）：下拉里是「切换 dev 身份」（Bearer subject）；
  *   dev 模式鉴权不消费 PAT（07 §2.5），所以不显示令牌入口。
+ *
+ * 「登出」改为「刷新登录状态」（#161，用户裁决 2026-12-01）：`POST /auth/logout` 只在
+ * OIDC 模式存在，dev 部署点了只会报「登出失败」；且平台没有自己的会话体系
+ * （不自建账号，§12.1），"登出"语义不成立。统一改为重新拉 /me 刷新身份与角色。
  */
 export function UserMenu() {
-  const { auth, subject, setSubject } = useIdentity()
+  const { auth, subject, setSubject, reload } = useIdentity()
   const toast = useToast()
   const [open, setOpen] = useState(false)
   const [switchOpen, setSwitchOpen] = useState(false)
   const [tokensOpen, setTokensOpen] = useState(false)
   const [draft, setDraft] = useState(subject)
-  const [loggingOut, setLoggingOut] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => setDraft(subject), [subject])
@@ -84,15 +88,21 @@ export function UserMenu() {
     }
   }, [open])
 
-  const logout = async () => {
-    setLoggingOut(true)
+  const refreshIdentity = async () => {
+    setRefreshing(true)
     try {
-      await api.logout()
-      window.location.assign('/')
+      const identity = await api.getIdentity()
+      setSubject(identity.user)
+      reload()
+      toast({
+        title: '登录状态已刷新',
+        description: `${identity.user} · 角色 ${identity.role}${identity.groups?.length ? ` · ${identity.groups.length} 个组` : ''}`,
+        tone: 'ok',
+      })
     } catch (e) {
-      toast({ title: '登出失败', description: toApiError(e).message, tone: 'err' })
+      toast({ title: '刷新失败', description: toApiError(e).message, tone: 'err' })
     } finally {
-      setLoggingOut(false)
+      setRefreshing(false)
       setOpen(false)
     }
   }
@@ -172,8 +182,12 @@ export function UserMenu() {
               >
                 访问令牌
               </MenuItem>
-              <MenuItem onClick={() => void logout()} disabled={loggingOut} icon={<LogOut className="size-3.5" aria-hidden />}>
-                {loggingOut ? '登出中…' : '登出'}
+              <MenuItem
+                onClick={() => void refreshIdentity()}
+                disabled={refreshing}
+                icon={<RefreshCw className={cn('size-3.5', refreshing && 'animate-spin')} aria-hidden />}
+              >
+                {refreshing ? '刷新中…' : '刷新登录状态'}
               </MenuItem>
             </>
           ) : (

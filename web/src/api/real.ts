@@ -5,7 +5,7 @@
 import type { Api, LogOptions } from './contract'
 import { API_BASE, ApiClientError, authHeaders, normalizeErrorBody, qs, request, requestText } from './client'
 import { asArray, asPage, normalizeRunner } from './normalize'
-import { applyIdentity, clearAuth } from './auth'
+import { applyIdentity } from './auth'
 import type {
   AdminCluster,
   AdminSecret,
@@ -96,11 +96,6 @@ export const realApi: Api = {
     // 有 csrf_token 即 OIDC 会话；没有即 dev 模式（判定逻辑集中在 api/auth.ts）
     applyIdentity(identity)
     return identity
-  },
-
-  async logout(): Promise<void> {
-    await request<unknown>('/auth/logout', { method: 'POST' })
-    clearAuth()
   },
 
   /* 访问令牌 PAT（D-79 / 07 §2.5） */
