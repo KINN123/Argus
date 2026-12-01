@@ -1,4 +1,4 @@
-# 发版：多架构镜像（server / web / 各 Runner）→ GHCR
+# 发版：控制面多架构镜像（server / web）→ GHCR
 #
 # 触发：
 #   - push tag `v*`（例如 v0.2.0）→ 构建并推送 **linux/amd64 + linux/arm64** 两个平台
@@ -19,7 +19,10 @@
 # 镜像落点（GHCR，公开仓库用 GITHUB_TOKEN 即可，无需额外 Secret）：
 #   ghcr.io/<owner>/argus-server:<tag>  +  :sha-<12>
 #   ghcr.io/<owner>/argus-web:<tag>     +  :sha-<12>
-#   ghcr.io/<owner>/argus-runner-<name>:<tag> + :sha-<12>
+#
+# **Runner 镜像不在平台 release 里**：runner 镜像 tag 取各自 `runner.yaml.version`
+# （05-development-view §8），由 `.github/workflows/runner.yml` 在 runners/** 变化时
+# 独立发布——平台版本与 Runner 版本是两套号，不再互相套。
 #
 # 需要的权限：packages: write（本文件已声明）；repository 设置里无需任何 Secret。
 name: release
@@ -53,9 +56,10 @@ env:
   OWNER: ${{ github.repository_owner }}
 
 jobs:
-  # 先枚举 runners/ 下所有 Runner，避免矩阵写死（加一个 Runner 不用改 workflow）
+  # 枚举要发布的镜像并生成「镜像 × 平台」矩阵（只有 server / web 两件——Runner 镜像见
+  # .github/workflows/runner.yml，tag 取各自 runner.yaml.version，不跟平台版本走）
   discover:
-    name: 发现 Runner 并生成矩阵
+    name: 发现镜像并生成矩阵
     runs-on: ubuntu-latest
     outputs:
       # build 矩阵：镜像 × 平台（每条腿一个 job，原生 runner）
@@ -65,7 +69,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: list
-        name: 生成发布矩阵（server + web + 所有 Runner × 双架构）
+        name: 生成发布矩阵（server + web × 双架构）
         run: |
           # 平台过滤放在**矩阵生成期**：job 级 `if` 不允许引用 `matrix` 上下文
           #（GitHub 在 strategy 展开前求值，写进去会让整个 workflow 启动失败——
@@ -84,19 +88,6 @@ jobs:
             entry server deploy/docker/server.Dockerfile . linux/arm64 arm64 ubuntu-24.04-arm
             entry web deploy/docker/web.Dockerfile . linux/amd64 amd64 ubuntu-latest
             entry web deploy/docker/web.Dockerfile . linux/arm64 arm64 ubuntu-24.04-arm
-            # Runner：上下文是 runners/<name>/（不是仓库根）
-            # build/Dockerfile 是该 Runner 的唯一发布镜像。若将来确有变体，可加 build/Dockerfile.<variant>，
-            # 镜像名会带后缀 runner-<name>-<variant>，不和默认镜像抢同一个 tag。
-            for d in $(ls -1 runners); do
-              if [ -f "runners/$d/build/Dockerfile" ]; then
-                entry "runner-$d" "runners/$d/build/Dockerfile" "runners/$d" linux/amd64 amd64 ubuntu-latest
-                entry "runner-$d" "runners/$d/build/Dockerfile" "runners/$d" linux/arm64 arm64 ubuntu-24.04-arm
-              fi
-              for v in $(ls -1 "runners/$d/build"/Dockerfile.* 2>/dev/null | sed 's#.*/Dockerfile\.##'); do
-                entry "runner-$d-$v" "runners/$d/build/Dockerfile.$v" "runners/$d" linux/amd64 amd64 ubuntu-latest
-                entry "runner-$d-$v" "runners/$d/build/Dockerfile.$v" "runners/$d" linux/arm64 arm64 ubuntu-24.04-arm
-              done
-            done
             echo ""
           } > /tmp/build-items.txt
           # merge 维：同一镜像只留一行（注意 build items 是单行文件，
@@ -115,7 +106,6 @@ jobs:
           cat /tmp/build-items.txt; echo
           echo "合并矩阵（镜像维）："
           cat /tmp/merge-items.txt; echo
-          echo "Runner 数量：$(ls -1 runners | wc -l)"
 
   # PR 上只验证 Dockerfile 还能构建（amd64，原生，不推送）
   build-only:
@@ -248,11 +238,10 @@ jobs:
           echo "version=${ver}" >> "$GITHUB_OUTPUT"
           echo "short=${short}" >> "$GITHUB_OUTPUT"
           echo "ref=${ref}" >> "$GITHUB_OUTPUT"
-          # :latest 只允许由 tag 触发更新；workflow_dispatch 从任意 ref 触发时绝不动 latest（W-8）
+          # 不打 :latest（W-8：避免隐式漂移，部署一律钉 digest / 显式 tag）
           {
             echo "${ref}:${ver}"
             echo "${ref}:sha-${short}"
-            if [ "${{ github.ref_type }}" = "tag" ]; then echo "${ref}:latest"; fi
           } > "$RUNNER_TEMP/tags.txt"
           echo "tags:"; cat "$RUNNER_TEMP/tags.txt"
 
@@ -288,15 +277,13 @@ jobs:
 
       - name: 写 job summary
         run: |
-          latest=""
-          if [ "${{ github.ref_type }}" = "tag" ]; then latest=' / `latest`'; fi
           {
             echo "### ${{ matrix.image }}"
             echo ""
             echo "| 项 | 值 |"
             echo "|---|---|"
             echo "| 镜像 | \`${{ steps.meta.outputs.ref }}\` |"
-            echo "| tag | \`${{ steps.meta.outputs.version }}\` / \`sha-${{ steps.meta.outputs.short }}\`$latest |"
+            echo "| tag | \`${{ steps.meta.outputs.version }}\` / \`sha-${{ steps.meta.outputs.short }}\` |"
             echo "| 平台 | \`${{ inputs.platforms || 'linux/amd64,linux/arm64' }}\` |"
             echo "| index digest | \`${{ steps.merge.outputs.index_digest }}\` |"
             echo ""

@@ -164,6 +164,9 @@ CI（`.github/workflows/**`，仓库维护者负责）与本脚本用**同一套
 | `runner:endpoint-probe` | `-Component runner:endpoint-probe` | `ghcr.io/ucm-system/argus-runner-endpoint-probe` | `runners/endpoint-probe/build/Dockerfile` | `runners/endpoint-probe/` |
 | `runner:agentx` | `-Component runner:agentx` | `ghcr.io/ucm-system/argus-runner-agentx` | `runners/agentx/build/Dockerfile` | `runners/agentx/` |
 
+server / web 在 `release.yml`（平台 tag 触发）；**Runner 组件在 `runner.yml`**（`runners/**` 变化触发，
+tag 取该目录 `runner.yaml.version`，与平台版本两套号）。CI 的 runner 行用 `component=runner:<name>`。
+
 每个镜像都打两个 tag（`:<tag>`、`:sha-<12>`）；CI 解析脚本输出的 `DIGEST=` 写 job summary，
 Helm chart 的 `image.digest`、Runner 的 `runner.yaml` 都用它。
 
@@ -183,10 +186,12 @@ Helm chart 的 `image.digest`、Runner 的 `runner.yaml` 都用它。
 `runners/<name>/runner.yaml` 是 **Runner 契约**，`image:` 是契约内容的一部分（K-3：版本钉死、注册表会校验）。
 镜像换了但 `version` 没换 = 同一版本号指向不同内容，注册表校验/复现都会出问题。
 
-正确流程（对应设计里的 G-15「版本升级流程」）：
+正确流程（对应设计里的 G-15「版本升级流程」；runner.yml 已把版本钉死闸搬到 CI）：
 
 ```text
-1. CI 产出新镜像：ghcr.io/ucm-system/argus-runner-<name>@sha256:<digest>（+ :sha-<12> tag）
+1. 改 runner.yaml.version（任何内容变化都要升，含 description/placeholder）→
+   合入 main 后 runner.yml 产出 ghcr.io/ucm-system/argus-runner-<name>:<新版本号>（+ :sha-<12>）；
+   GHCR 上同版本 tag 已存在且内容不同时 workflow 直接拒绝（RUNNER_VERSION_PINNED，§5.7）
 2. Runner 维护者改 runner.yaml：
      image:   ghcr.io/ucm-system/argus-runner-<name>@sha256:<digest>   # 建议用 digest 而不是 tag
      version: <新版本号>                                                    # 必须一起改

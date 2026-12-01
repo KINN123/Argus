@@ -179,10 +179,11 @@ git tag -a v0.1.0 -m "Argus v0.1.0" && git push origin v0.1.0
 |---|---|
 | `ghcr.io/ucm-system/argus-server` | 控制面（前端已内嵌，单端口） |
 | `ghcr.io/ucm-system/argus-web` | 可选：纯静态前端镜像（需要单独托管前端时用） |
-| `ghcr.io/ucm-system/argus-runner-<name>` | 各 Runner（`runners/<name>/build/Dockerfile` 自动发现） |
+| `ghcr.io/ucm-system/argus-runner-<name>` | 各 Runner——**不在平台 release 里**，由 runner.yml 在 `runners/**` 变化时独立发布 |
 
-每个镜像都有 `:<version>` / `:sha-<12>` / `:latest` 三个 tag，**双架构** `linux/amd64` + `linux/arm64`；
-digest 在 Actions 的 job summary 里，直接填 `image.digest`。
+平台镜像（server / web）随 `v*` tag 发布，有 `:<version>` / `:sha-<12>` 两个 tag，**双架构**
+`linux/amd64` + `linux/arm64`，**不打 `:latest`**（W-8）；Runner 镜像的 tag 取各自
+`runner.yaml.version`（与平台版本是两套号）。digest 在 Actions 的 job summary 里，直接填 `image.digest`。
 
 > 首次发版后去 **Packages → Package settings → Change visibility → Public**，否则匿名拉取 401。
 > CI 用 `GHCR_TOKEN`（PAT，`write:packages`）：本组织把默认 workflow 权限锁成 `read`，`GITHUB_TOKEN` 拿不到 `packages: write`。

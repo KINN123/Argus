@@ -1,0 +1,333 @@
+# Runner 镜像独立流水线（实现 design/impl/web-and-delivery.md §8「Runner 镜像流水线」、
+# design/views/05-development-view.md §8「Runner 镜像 tag 取该目录 runner.yaml.version」）
+#
+# 与平台 release（release.yml）解耦——v0.2.0 的教训：runner 镜像曾跟着平台 tag 打 argus
+# 版本号，两套版本号挤在同一根 tag 轴上（argus-runner-endpoint-probe:0.2.0 装的是
+# endpoint-probe 1.0.3），镜像 tag 失去版本含义。本工作流把口径收敛回设计：
+#
+#   - 触发：runners/** 变化（PR 只构建不推送）+ 手工 dispatch（补发 / 指定 Runner / 指定平台）
+#   - 镜像落点：ghcr.io/<owner>/argus-runner-<name>:<runner.yaml.version> + :sha-<12>
+#   - 版本钉死闸（K-3 / §5.7 的 CI 前置）：GHCR 上该版本 tag 已存在且 index digest 不同 →
+#     拒绝发布——改了内容（含 description/placeholder）必须升 runner.yaml.version
+#   - 不打 :latest（W-8：避免隐式漂移）
+#   - 冒烟只验 runner.yaml.entry[0] 在镜像里存在且可执行（§5.6）；不在 CI 里跑真实测试
+#     （那是各 Runner 自己 tests/ 的职责）
+#
+# 构建策略与 release.yml 同款（2026-11-27 起双 job 原生 runner，不走 QEMU）：
+#   discover 生成「runner × 平台」叉积矩阵，amd64 腿 `ubuntu-latest`、arm64 腿
+#   `ubuntu-24.04-arm` 各自原生构建、`push-by-digest`；merge job 用 imagetools create
+#   合成 manifest list，**先打 :sha-<12>（内容地址）→ 钉死闸 → 再打 :<version>**。
+#   aisbench-* 这类要 pip install torch 的镜像在 QEMU 下要几十分钟，原生 arm 是分钟级。
+name: runner
+
+on:
+  pull_request:
+    paths: ['runners/**']
+  push:
+    branches: [main]
+    paths: ['runners/**']
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: '只发这一个 Runner（留空 = 全部有 build/Dockerfile 的 Runner）'
+        required: false
+        type: string
+      platforms:
+        description: '目标平台（逗号分隔；默认双架构。单平台只用于临时验证）'
+        required: false
+        default: 'linux/amd64,linux/arm64'
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: runner-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  OWNER: ${{ github.repository_owner }}
+
+jobs:
+  # 枚举本次要发布的 Runner：目录名 = name；version / entry[0] 解析自该目录 runner.yaml。
+  # runner.yaml 的 version / entry 由注册表校验器（15 条）把关，这里解析失败要 **响亮地失败**
+  # （宁可不发，不带病打镜像）。
+  discover:
+    name: 发现 Runner 并生成矩阵
+    runs-on: ubuntu-latest
+    outputs:
+      build_matrix: ${{ steps.list.outputs.build_matrix }}
+      merge_matrix: ${{ steps.list.outputs.merge_matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0     # 变更集对比要完整历史
+      - id: list
+        name: 解析变更集 + runner.yaml（version / entry）→ 矩阵
+        run: |
+          set -euo pipefail
+          # ---- 变更集：动了哪些 runners/<name>/（dispatch 指定 Runner 时用它）----
+          case "${{ github.event_name }}" in
+            pull_request)
+              git diff --name-only "${{ github.event.pull_request.base.sha }}...HEAD" -- runners/ > /tmp/changed.txt || true ;;
+            push)
+              before="${{ github.event.before }}"
+              if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ] \
+                 || ! git cat-file -e "$before" 2>/dev/null; then
+                git ls-files -- runners/ > /tmp/changed.txt
+              else
+                git diff --name-only "$before...HEAD" -- runners/ > /tmp/changed.txt \
+                  || git ls-files -- runners/ > /tmp/changed.txt
+              fi ;;
+            *)
+              if [ -n "${{ inputs.runner }}" ]; then
+                echo "runners/${{ inputs.runner }}" > /tmp/changed.txt
+              else
+                git ls-files -- runners/ > /tmp/changed.txt
+              fi ;;
+          esac
+          # 平台过滤放在矩阵生成期（job 级 if 不允许引用 matrix 上下文，strategy 展开前求值）
+          platforms="${{ inputs.platforms }}"
+          want_platform() {  # want_platform <platform>
+            [ -z "$platforms" ] && return 0
+            printf '%s' "$platforms" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep -qx "$1"
+          }
+          # ---- 逐 Runner 解析 ----
+          rm -f /tmp/build-items.txt /tmp/merge-items.txt
+          for d in $(cut -d/ -f2 /tmp/changed.txt | sort -u); do
+            [ -d "runners/$d" ] || continue
+            [ -f "runners/$d/build/Dockerfile" ] || continue   # build/Dockerfile 是该 Runner 的唯一发布镜像
+            ver="$(grep -E '^version:' "runners/$d/runner.yaml" | head -n1 \
+              | awk '{print $2}' | tr -d '"' || true)"
+            [ -n "$ver" ] || { echo "❌ runners/$d/runner.yaml 缺少顶层 version（附录 C）"; exit 1; }
+            # entry 必须是行内 exec 数组（现行全部如此）；先剥 `]` 之后的行内注释再取首元素，
+            # 多行数组解析不出来会在此响亮失败
+            entry="$(grep -E '^entry:' "runners/$d/runner.yaml" | head -n1 | cut -d: -f2- \
+              | sed -e 's/^[[:space:]]*//' -e 's/^\[//' -e 's/\].*$//' \
+              | awk -F',' '{print $1}' | tr -d '"' \
+              | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' || true)"
+            [ -n "$entry" ] || { echo "❌ runners/$d/runner.yaml 的 entry 必须是行内 exec 数组（§5.2 / 附录 C）"; exit 1; }
+            image="runner-$d"
+            if want_platform linux/amd64; then
+              printf '{"name":"%s","image":"%s","dockerfile":"%s","context":"%s","platform":"linux/amd64","arch":"amd64","runner":"ubuntu-latest","version":"%s","entry":"%s"},' \
+                "$d" "$image" "runners/$d/build/Dockerfile" "runners/$d" "$ver" "$entry" >> /tmp/build-items.txt
+            fi
+            if want_platform linux/arm64; then
+              printf '{"name":"%s","image":"%s","dockerfile":"%s","context":"%s","platform":"linux/arm64","arch":"arm64","runner":"ubuntu-24.04-arm","version":"%s","entry":"%s"},' \
+                "$d" "$image" "runners/$d/build/Dockerfile" "runners/$d" "$ver" "$entry" >> /tmp/build-items.txt
+            fi
+            printf '{"name":"%s","image":"%s","version":"%s","entry":"%s"},' \
+              "$d" "$image" "$ver" "$entry" >> /tmp/merge-items.txt
+          done
+          build_items="$(cat /tmp/build-items.txt 2>/dev/null || true)"
+          merge_items="$(cat /tmp/merge-items.txt 2>/dev/null || true)"
+          # entry() 恒带尾逗号，统一剥掉最后一个，否则 fromJSON 会静默炸掉整条流水线
+          echo "build_matrix={\"include\":[${build_items%,}]}" >> "$GITHUB_OUTPUT"
+          echo "merge_matrix={\"include\":[${merge_items%,}]}" >> "$GITHUB_OUTPUT"
+          echo "构建矩阵（runner × 平台）："; echo "$build_items"; echo
+          echo "合并矩阵（runner 维）："; echo "$merge_items"; echo
+          if [ -z "$merge_items" ]; then
+            echo "⚠️ 本次没有需要发布的 Runner（变更集为空或 inputs.runner 没匹配到 build/Dockerfile）"
+          fi
+
+  # PR 上只验证还能构建 + entry 冒烟（不推送，设计 §8 原文）
+  build-only:
+    name: 构建验证（PR，amd64，不推送）
+    if: github.event_name == 'pull_request'
+    needs: discover
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.discover.outputs.build_matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: 构建（amd64，不推送）
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: argus-${{ matrix.image }}:pr
+          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
+      - name: 冒烟：entry 存在且可执行（§5.6）
+        run: |
+          docker run --rm --entrypoint test "argus-${{ matrix.image }}:pr" -x "${{ matrix.entry }}" \
+            || { echo "❌ entry 不可执行：${{ matrix.entry }}（runner.yaml entry 与镜像内文件不一致）"; exit 1; }
+
+  # 每条腿：原生 runner 构建单个平台并按 digest 推送（不产生可变 tag，tag 由 merge 统一打）
+  build:
+    name: 构建（${{ matrix.image }} / ${{ matrix.arch }}，原生）
+    needs: discover
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.discover.outputs.build_matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      # 组织策略把默认 workflow 权限锁成 read 时，GITHUB_TOKEN 拿不到 packages:write
+      # （报 `denied: permission_denied: write_package`）。所以优先用带 write:packages 的
+      # PAT（仓库 secret GHCR_TOKEN），没有才退回 GITHUB_TOKEN。
+      - name: 登录 GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.GHCR_USERNAME || github.actor }}
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: preflight
+        run: echo "GHCR push credential = repo secret GHCR_TOKEN if present, else GITHUB_TOKEN"
+
+      - name: 构建并按 digest 推送
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platform }}
+          push: true
+          provenance: false        # attestation manifest 会搅乱 imagetools 合并，发版镜像不需要
+          sbom: false
+          outputs: type=image,push-by-digest=true,name=${{ env.REGISTRY }}/${{ env.OWNER }}/argus-${{ matrix.image }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ matrix.version }}
+          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
+
+      - name: 导出 digest
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          digest="${{ steps.build.outputs.digest }}"
+          touch "$RUNNER_TEMP/digests/${digest#sha256:}"
+          echo "digest=$digest"
+
+      # artifact 名不能带 '/'，用 arch；merge 按精确名下载
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.image }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # 两腿 digest → imagetools create 合成 manifest list → 先打 :sha-<12> → 钉死闸 → 打 :<version>
+  merge:
+    name: 合并清单、钉死闸、打 tag（${{ matrix.image }}）
+    needs: [discover, build]
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.discover.outputs.merge_matrix) }}
+    steps:
+      - name: 下载 amd64 digest
+        if: inputs.platforms == '' || contains(inputs.platforms, 'linux/amd64')
+        uses: actions/download-artifact@v4
+        with:
+          name: digests-${{ matrix.image }}-amd64
+          path: ${{ runner.temp }}/digests
+      - name: 下载 arm64 digest
+        if: inputs.platforms == '' || contains(inputs.platforms, 'linux/arm64')
+        uses: actions/download-artifact@v4
+        with:
+          name: digests-${{ matrix.image }}-arm64
+          path: ${{ runner.temp }}/digests
+      - name: 登录 GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.GHCR_USERNAME || github.actor }}
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: 计算引用
+        id: meta
+        run: |
+          short="${GITHUB_SHA::12}"
+          ref="${{ env.REGISTRY }}/${{ env.OWNER }}/argus-${{ matrix.image }}"
+          echo "short=${short}" >> "$GITHUB_OUTPUT"
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+
+      # 先只打 :sha-<12>（内容地址、重推幂等），拿到 index digest 后再过钉死闸
+      - name: 合成清单并打 :sha-<12>
+        id: merge
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          ref="${{ steps.meta.outputs.ref }}"
+          args=( -t "$ref:sha-${{ steps.meta.outputs.short }}" )
+          for d in *; do args+=( "$ref@sha256:$d" ); done
+          docker buildx imagetools create "${args[@]}"
+          index_digest="$(docker buildx imagetools inspect "$ref:sha-${{ steps.meta.outputs.short }}" \
+            --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          echo "index_digest=$index_digest" >> "$GITHUB_OUTPUT"
+          echo "index digest：$index_digest"
+
+      # 同版本不同内容 = RUNNER_VERSION_PINNED（§5.7）：注册表会拒启动，镜像层先挡一道。
+      # 放行条件：版本 tag 不存在，或已存在且 index digest 与本次一致（幂等补发）。
+      - name: 版本钉死闸
+        run: |
+          ref="${{ steps.meta.outputs.ref }}"
+          ver_ref="${ref}:${{ matrix.version }}"
+          ours="${{ steps.merge.outputs.index_digest }}"
+          remote="$(docker buildx imagetools inspect "$ver_ref" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || true)"
+          if [ -n "$remote" ] && [ "$remote" != "$ours" ]; then
+            echo "❌ RUNNER_VERSION_PINNED（§5.7）：${ver_ref} 已存在且内容不同"
+            echo "    已存在：${remote}"
+            echo "    本次：  ${ours}（在 ${ref}:sha-${{ steps.meta.outputs.short }}，可复核）"
+            echo "    改了 Runner 内容（含 description/placeholder）就必须升 runner.yaml.version；"
+            echo "    确认只是补发同一内容时，先排查基础镜像/Dockerfile 漂移再 dispatch。"
+            exit 1
+          fi
+          echo "版本 tag 落点：${ver_ref} → ${ours}"
+
+      - name: 把 :<version> 指到本次清单
+        run: |
+          docker buildx imagetools create \
+            -t "${{ steps.meta.outputs.ref }}:${{ matrix.version }}" \
+            "${{ steps.meta.outputs.ref }}@${{ steps.merge.outputs.index_digest }}"
+
+      - name: 校验平台清单（不许静默降级）
+        run: |
+          ref="${{ steps.meta.outputs.ref }}:${{ matrix.version }}"
+          expected="${{ inputs.platforms }}"
+          [ -z "$expected" ] && expected="linux/amd64,linux/arm64"
+          out="$(docker buildx imagetools inspect "$ref")"
+          echo "$out"
+          rc=0
+          IFS=',' read -ra PLAT <<< "$expected"
+          for p in "${PLAT[@]}"; do
+            p="$(echo "$p" | xargs)"
+            echo "$out" | grep -q "$p" || { echo "❌ 缺 $p"; rc=1; }
+          done
+          [ $rc -eq 0 ] && echo "✅ 平台齐了：$expected"
+          exit $rc
+
+      - name: 冒烟：entry 存在且可执行（§5.6，amd64 腿）
+        run: |
+          docker run --platform linux/amd64 --rm --entrypoint test \
+            "${{ steps.meta.outputs.ref }}@${{ steps.merge.outputs.index_digest }}" -x "${{ matrix.entry }}" \
+            || { echo "❌ entry 不可执行：${{ matrix.entry }}（runner.yaml entry 与镜像内文件不一致）"; exit 1; }
+
+      - name: 写 job summary
+        run: |
+          {
+            echo "### runner:${{ matrix.name }}"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "|---|---|"
+            echo "| 镜像 | \`${{ steps.meta.outputs.ref }}\` |"
+            echo "| tag | \`${{ matrix.version }}\`（来自 runner.yaml.version）/ \`sha-${{ steps.meta.outputs.short }}\` |"
+            echo "| 平台 | \`${{ inputs.platforms || 'linux/amd64,linux/arm64' }}\` |"
+            echo "| index digest | \`${{ steps.merge.outputs.index_digest }}\` |"
+            echo ""
+            echo '让 `runners/${{ matrix.name }}/runner.yaml` 的 `image:` 指向该产物（digest 优先，§5.6）；'
+            echo '`image:` 变了 `version:` 必须一起变（deploy/docker/README.md「Runner 发版流程约束」）。'
+          } >> "$GITHUB_STEP_SUMMARY"

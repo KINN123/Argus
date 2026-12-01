@@ -13,25 +13,38 @@ description: Argus 发版流程——chart 版本三件套、tag 触发多架构
    - `docs/runbook/release-X.Y.Z.md`：发布说明（镜像表 digest 留占位）；
    - 验证：`.tools/helm.exe lint deploy/charts/argus` + `helm template argus -f values-kind.yaml`（应渲染 `:kind-local`）。
 2. **合并后打 tag**：`git tag vX.Y.Z origin/main && git push origin vX.Y.Z` →
-   `.github/workflows/release.yml` 自动发 **9 镜像 × amd64/arm64**
-   （server、web + `runners/*/build/Dockerfile` 自动发现的 7 个 runner；加 runner 不用改 workflow）。
+   `.github/workflows/release.yml` 自动发 **2 镜像 × amd64/arm64**（server、web）。
+   **Runner 镜像不在平台 release 里**：`runners/**` 变化由 `.github/workflows/runner.yml`
+   独立发布，tag 取该目录 `runner.yaml.version`（加 runner 不用改任何 workflow）。
    构建策略（2026-11-27 起）：**双 job 原生 runner，不走 QEMU**——amd64 腿 `ubuntu-latest`、
    arm64 腿 `ubuntu-24.04-arm`（public 仓库免费）各自 `push-by-digest`，`merge` job 用
-   `imagetools create` 合 manifest list 并打 tag。digest 提取改从 `merge` job 的
-   `steps.merge.outputs.index_digest`；`aisbench-sla` 因基镜像单架构，arm 腿上仍需 binfmt
-   （workflow 里已装）。`platforms` 输入单平台时 verify 只校验请求的平台。
+   `imagetools create` 合 manifest list 并打 tag。`platforms` 输入单平台时 verify 只校验请求的平台。
 3. **提取 digest**：merge job 的 job summary 直接给出 index digest（或
    `gh run view <id> --log | grep index_digest`），用
    `docker buildx imagetools inspect ghcr.io/ucm-system/argus-<name>:<tag>` 复核 index digest 一致。
 4. **digest 回填 PR**（沿 #89/#107 模式）：`values.yaml` 钉 argus-server 的 index digest +
-   发布说明镜像表补全 7 个 digest。
+   发布说明镜像表补全 server / web 两个 digest。
 5. **GitHub Release**：`gh release create vX.Y.Z --notes-file …`，标题风格
    `vX.Y.Z · 主题一 / 主题二`。
+
+## Runner 发版（与平台发版各自独立）
+
+- 触发：改了 `runners/<name>/**` 合入 main → `runner.yml` 自动发 `argus-runner-<name>:<runner.yaml.version>`；
+  手工补发用 workflow_dispatch（可指定 Runner 与平台）。
+- **改内容必须升 `runner.yaml.version`**（含 description/placeholder/display_name）——
+  workflow 里有版本钉死闸：GHCR 上同版本 tag 已存在且 digest 不同 → 拒绝发布
+  （`RUNNER_VERSION_PINNED`，§5.7；注册表同版本不同内容也会拒启动）。
+- 镜像 tag 一套两件：`:<runner.yaml.version>` + `:sha-<12>`，不打 `:latest`（W-8）。
+- 发布后按 deploy/docker/README.md「Runner 发版流程约束」回填 `runner.yaml.image`（digest 优先），
+  `image:` 变了 `version:` 必须一起变。
 
 ## 语义与坑
 
 - **digest 优先于 tag**（`_helpers.tpl`：digest 非空就用 digest）——回填前 release values
   部署的仍是上一个 digest，别在那个窗口用生产 values。
+- **两套版本号各走各的**：平台 `vX.Y.Z`（chart + server/web 镜像）与 Runner `runner.yaml.version`
+  （runner 镜像）互不引用——别再按平台 tag 给 runner 打号（v0.2.0 的 `argus-runner-*:0.2.0`
+  装的是 endpoint-probe 1.0.3，教训）。
 - **GHCR 包由 Actions 推送默认 internal（仅组织成员可拉）**，不会自动跟仓库公开；
   REST API 没有改可见性的端点（PATCH 404），要逐包在
   `github.com/orgs/ucm-system/packages/container/<name>/settings` → Danger Zone 手动改 Public，
@@ -39,4 +52,5 @@ description: Argus 发版流程——chart 版本三件套、tag 触发多架构
 - **镜像名随 v2 更名是 `argus-*`**；改名/换代时旧 ghcr 路径停在最后版本不再更新——升级说明必须写。
 - chart 版本没发过的号可以跳过（v0.1.3 从未发版，直接 0.1.3 → 0.2.0）；
   mock-llm 子 chart 的版本独立维护，别顺手改。
-- tag 指向发布 PR 的 squash commit；后续 digest 回填 PR 不追改 tag（v0.1.2/v0.2.0 同款口径）。
+- 平台镜像**不打 `:latest`**（W-8）；tag 指向发布 PR 的 squash commit；后续 digest 回填 PR
+  不追改 tag（v0.1.2/v0.2.0 同款口径）。

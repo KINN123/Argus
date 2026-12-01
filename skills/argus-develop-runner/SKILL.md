@@ -9,9 +9,9 @@ description: 开发/适配一个 Argus Runner——runners/ 目录结构、runne
 
 ```
 runners/<name>/
-  runner.yaml        # 契约声明（注册表的内容 sha 源之一）
+  runner.yaml        # 契约声明（注册表的内容 sha 源之一；version 就是镜像 tag）
   run.sh             # 入口脚本（entry 指向它）
-  build/Dockerfile   # 唯一发布镜像；release.yml 自动发现 runners/*/build/Dockerfile
+  build/Dockerfile   # 唯一发布镜像；runner.yml 在 runners/** 变化时发布（tag = runner.yaml.version）
   run-local.sh       # 可选：本地联调
   tests/ tool/       # 可选
 ```
@@ -58,7 +58,8 @@ runners/<name>/
 
 - **任何内容变化（含 description/placeholder/display_name）都必须 bump `version`**——注册表按
   name+version 钉内容 sha（normalize(runner.yaml)+normalize(run.sh)），同版本不同内容启动即拒
-  （`RUNNER_VERSION_PINNED`）。镜像 tag 可以不动（脚本没变就不用重推）。
+  （`RUNNER_VERSION_PINNED`）；CI（runner.yml）也有版本钉死闸：GHCR 上同版本 tag 内容不同直接拒发。
+  **镜像 tag 就是 runner.yaml.version**（runner.yml 发布口径）——升了版本才会出新镜像 tag。
 - **注册 = argusd 启动时扫描 runners/ 目录落库（K-3），无运行时注册**。新 runner = 建目录 +
   重启 argusd（本地 kind 重灌动线见 `argus-local-dev` 技能）。
 
