@@ -37,9 +37,14 @@ kubectl --kubeconfig .data/kubeconfig-argus.yaml rollout restart deploy/argusd -
 
 ## 排障判据（都是实翻过的车）
 
+- **Docker Desktop 重启后 kind 节点 NotReady（`Kubelet stopped posting node status`）**：容器重新拿了 IP（如 `.2` → `.5`），
+  kind 更新了 admin/controller-manager/scheduler/bootstrap 四个 kubeconfig，**唯独漏了 `/etc/kubernetes/kubelet.conf`**
+  的 `server:`——kubelet 一直连旧 IP 的 6443。修法：`docker exec argus-control-plane sh -c 'sed -i "s#https://<旧IP>:6443#https://<新IP>:6443#" /etc/kubernetes/kubelet.conf && systemctl restart kubelet'`
+  （新 IP 用 `hostname -I` / `crictl inspect kube-apiserver | grep advertise-address`）。随后 **CoreDNS 会 `0/1`**（连 ClusterIP
+  `10.96.0.1:443` 超时，kube-proxy 端点缓存过期）：`kubectl rollout restart ds/kube-proxy deploy/coredns -n kube-system` 即好。
 - **DNS 通 + connect timeout**：先查 NetworkPolicy（`argus-default-deny` 全拒，端口要显式放行，
   参考 `mock-llm-allow-ingress`），再怀疑**对端进程僵死**——Pod Running + endpoint Ready ≠ 服务活着
-  （mock-llm 僵死 44h 才被发现，`rollout restart` 即好；它还没有 liveness probe）。
+  （mock-llm 僵死 44h 才被发现，`rollout restart` 即好；它还没有 liveness probe。2026-12-01 再次僵死 27h，同款）。
 - **port-forward 抢 8080 bind 失败**：先 `powershell "Get-Process kubectl | Stop-Process"` 清干净再起一个。
 - **argus ns PSA restricted**：临时 Pod 必须带完整 securityContext（runAsNonRoot+seccomp+caps drop），
   且 kubectl run 的 --overrides 不可靠；**裸 managed Pod/Job 会被 argusd 对账回收**——
@@ -47,6 +52,16 @@ kubectl --kubeconfig .data/kubeconfig-argus.yaml rollout restart deploy/argusd -
 - **产物清单是 DB 行不是活扫描**：task finish 时 collector 写 artifacts 表；事后往存储目录投文件
   不会出现在清单里（演示补录要手 INSERT）。
 - **registry 版本钉死**：同 name+version 不同内容启动即拒（见 `argus-develop-runner`）。
+- **argusd 启动即拒 `entry file must exist / must be executable`**：Runner 目录里 `entry[0]` 的文件必须存在且
+  （Linux 上）有可执行位，`TestRepoRunnersDirLoads` 会在 CI 拦——Windows 上开发时 `core.filemode` 可能没记 `+x`，
+  新建 `run.sh` 后 `git update-index --chmod=+x` 再提交。
+- **本地 kind 的 runner 镜像**：`registry.dev.huawei.com` 内网 registry 本机解析不到。按 `deploy/README.md` 的约定
+  **本地构建后多打一个 tag = runner.yaml 里的引用名，再 load-image**：
+  `build-push.ps1 -Component runner:<name> -Tag kind-<name>` → `docker tag ghcr.io/ucm-system/argus-runner-<name>:kind-<name> <runner.yaml 里的 image>` → `load-image.ps1 -Image <同上>`。
+  管道骨架 4 个必须有：genet-deploy / genet-clean / exist-deploy（mock-deploy 共用）/ endpoint-probe。
+- **mock-llm 模型名对不上**：本地 `argus/gptzero:dev` 的模型是 `gpt-3.5-turbo` / `qwen3-32b`…，而 mock-deploy 预设
+  `AG_ENDPOINT_MODEL=mock-llm`（chart 内置 mock-llm 的缺省）。接本地 mock-llm 要用 `deploy.input` 的
+  `model_name`（如 `{"model_name":"qwen3-32b"}`）——**别用 Task env**，会撞 #171（exports 凭据保护误拦公开参数）。
 
 ## 测试与联调
 
