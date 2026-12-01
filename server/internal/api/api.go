@@ -57,6 +57,8 @@ type Deps struct {
 	Volcano VolcanoProvider
 	// Observe 可选：不设时 /pool /podgroups /services /blocked 降级 disabled（§3.4）。
 	Observe ObserveProvider
+	// RunnerPods 可选（#178）：不设时 /runners/{seq}/pod 永远回 available=false（disabled）。
+	RunnerPods RunnerPodProvider
 	// Clock 是业务时间来源（05 §6.5）；nil 时用 domain.SystemClock。
 	Clock domain.Clock
 	// SharedMountsFn 是平台级统一共享挂载的**运行时来源**（D-65，读 shared_mounts 表）。
@@ -78,11 +80,13 @@ type Server struct {
 	webui    fs.FS
 	volcano  VolcanoProvider
 	observe  ObserveProvider
-	metrics  *metricsRegistry
-	clock    domain.Clock
-	authn    *auth.Authenticator
-	version  string
-	now      func() time.Time
+	// runnerPods 是 runner Pod 快照出口（nil → /runners/{seq}/pod 回 available=false，#178）。
+	runnerPods RunnerPodProvider
+	metrics    *metricsRegistry
+	clock      domain.Clock
+	authn      *auth.Authenticator
+	version    string
+	now        func() time.Time
 	// sharedMounts 是 D-65 的运行时挂载来源（nil → 用 cfg.SharedMounts）。
 	sharedMounts func(ctx context.Context) ([]domain.SharedMountSpec, error)
 	// modelProbe 是模型目录探针（nil → GET /models 返回 available:false）。
@@ -96,18 +100,19 @@ func New(d Deps) *Server {
 		lg = slog.Default()
 	}
 	s := &Server{
-		cfg:      d.Config,
-		st:       d.Store,
-		machines: d.Machines,
-		catalog:  d.Catalog,
-		replay:   d.CleanReplayer,
-		logger:   lg,
-		webui:    d.WebUI,
-		volcano:  d.Volcano,
-		observe:  d.Observe,
-		version:  d.Version,
-		now:      func() time.Time { return time.Now().UTC() },
-		metrics:  newMetricsRegistry(),
+		cfg:        d.Config,
+		st:         d.Store,
+		machines:   d.Machines,
+		catalog:    d.Catalog,
+		replay:     d.CleanReplayer,
+		logger:     lg,
+		webui:      d.WebUI,
+		volcano:    d.Volcano,
+		observe:    d.Observe,
+		runnerPods: d.RunnerPods,
+		version:    d.Version,
+		now:        func() time.Time { return time.Now().UTC() },
+		metrics:    newMetricsRegistry(),
 	}
 	s.clock = d.Clock
 	if s.clock == nil {
@@ -211,12 +216,14 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/tasks/{task_id}/runners/{seq}", s.handleGetTaskRunner)
 		r.Get("/tasks/{task_id}/runners/{seq}/result", s.handleTaskRunnerResult)
 		r.Get("/tasks/{task_id}/runners/{seq}/logs", s.handleTaskRunnerLogs)
+		r.Get("/tasks/{task_id}/runners/{seq}/pod", s.handleTaskRunnerPod)
 		r.Get("/tasks/{task_id}/runners/{seq}/artifacts", s.handleTaskRunnerArtifacts)
 		r.Get("/tasks/{task_id}/attempts", s.handleListTaskAttempts)
 		r.Get("/tasks/{task_id}/attempts/{attempt_no}/runners", s.handleListAttemptRunners)
 		r.Get("/tasks/{task_id}/attempts/{attempt_no}/runners/{seq}", s.handleGetAttemptRunner)
 		r.Get("/tasks/{task_id}/attempts/{attempt_no}/runners/{seq}/result", s.handleAttemptRunnerResult)
 		r.Get("/tasks/{task_id}/attempts/{attempt_no}/runners/{seq}/logs", s.handleAttemptRunnerLogs)
+		r.Get("/tasks/{task_id}/attempts/{attempt_no}/runners/{seq}/pod", s.handleAttemptRunnerPod)
 		r.Get("/tasks/{task_id}/attempts/{attempt_no}/runners/{seq}/artifacts", s.handleAttemptRunnerArtifacts)
 		r.Get("/tasks/{task_id}/artifacts", s.handleTaskArtifacts)
 		r.Get("/tasks/{task_id}/bundle", s.handleTaskBundle)

@@ -35,6 +35,7 @@ import (
 	"github.com/ucm-system/testplane/server/internal/orchestrator"
 	"github.com/ucm-system/testplane/server/internal/registry"
 	"github.com/ucm-system/testplane/server/internal/report"
+	"github.com/ucm-system/testplane/server/internal/runnerpod"
 	"github.com/ucm-system/testplane/server/internal/store"
 	"github.com/ucm-system/testplane/server/internal/webui"
 )
@@ -233,6 +234,17 @@ func run() error {
 	// 降级互不连坐：Genet 配置缺失只降 Genet 源，K8s 源照常（§3.3）。
 	observeProvider := buildObserveProvider(cfg, st, logger)
 
+	// ---- runner Pod 快照（#178：Pod 未就绪时「在等什么」）----
+	// 只读 pods/events list；与 executor 同源取 client + namespace（runner Job 就在那个 ns）。
+	// 未接 K8s 时端点回 available=false，不影响主流程。
+	var runnerPods *runnerpod.Observer
+	if podClient, podNS, err := k8s.New(k8s.Options{Kubeconfig: cfg.Kubeconfig}); err == nil {
+		runnerPods = runnerpod.New(runnerpod.NewClientSource(podClient), podNS)
+		logger.Info("runner Pod 快照就绪", "namespace", podNS)
+	} else {
+		logger.Warn("runner Pod 快照未接线（GET /runners/{seq}/pod 降级 available:false）", "err", err)
+	}
+
 	// ---- HTTP ----
 	srv := api.New(api.Deps{
 		Config: cfg, Store: st, Machines: machines,
@@ -242,6 +254,7 @@ func run() error {
 		WebUI:         webui.FS(), Version: version,
 		Volcano:        volcanoProvider,
 		Observe:        observeProvider,
+		RunnerPods:     runnerPods,
 		SharedMountsFn: sharedMountsFn,
 		ModelProbe:     modelProber,
 	})

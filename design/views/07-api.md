@@ -334,6 +334,7 @@ task:
 | `GET` | `/tasks/{id}/runners/{seq}` | runner 执行详情（默认最新 attempt） | 200 |
 | `GET` | `/tasks/{id}/runners/{seq}/result` | 该 runner 的机器可读结果 `result.json`（默认最新 attempt，`?attempt=` 切历史；产物三选一，D-74——未产出 `result.json`（仅 html/csv）或三选一全缺时 404，`detail.produced[]` 列实际产物） | 200 |
 | `GET` | `/tasks/{id}/runners/{seq}/logs` | `?stream=stdout|stderr&offset=&limit=`（默认最新 attempt） | 200 |
+| `GET` | `/tasks/{id}/runners/{seq}/pod` | 该 runner 对应 Pod 的只读快照（默认最新 attempt，#178）：`phase` / `blocking`（卡在哪：容器等待原因 > 调度条件 > 阶段）/ `pod{name,namespace,node,ready,queued_for_seconds,containers[]}` / `events[]`（最近 30 分钟、最多 20 条）。**降级是数据不是错误**：K8s 未接线 / 不可达 / 无权限 → 200 + `available=false` + `reason`；只有 Task / runner 不存在 404 | 200 |
 | `GET` | `/tasks/{id}/runners/{seq}/artifacts` | 该 runner 的产物清单（默认最新 attempt） | 200 |
 | `GET` | `/tasks/{id}/attempts` | attempt 列表 | 200 |
 | `GET` | `/tasks/{id}/attempts/{n}/runners` | 指定 attempt 的 runner 列表（按 seq） | 200 |

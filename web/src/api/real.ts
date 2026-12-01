@@ -38,6 +38,7 @@ import type {
   Result,
   Runner,
   RunnerExecution,
+  RunnerPodSnapshot,
   RunnerListQuery,
   SecretWrite,
   ServiceDetail,
@@ -195,6 +196,10 @@ export const realApi: Api = {
       { headers: { Accept: 'text/plain' } },
     )
     return { text: text.text, offset: text.offset, coverage: text.coverage }
+  },
+
+  async getRunnerPod(taskId: string, seq: number, query: { attempt?: number } = {}): Promise<RunnerPodSnapshot> {
+    return request<RunnerPodSnapshot>(`/tasks/${encodeURIComponent(taskId)}/runners/${seq}/pod${qs({ attempt: query.attempt })}`)
   },
 
   async listRunnerArtifacts(

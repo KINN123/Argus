@@ -32,6 +32,7 @@ import type {
   Runner,
   RunnerExecution,
   RunnerListQuery,
+  RunnerPodSnapshot,
   SecretWrite,
   ServiceDetail,
   ServicesStatus,
@@ -120,6 +121,8 @@ export interface Api {
   getRunnerResult(taskId: string, seq: number, query?: { attempt?: number }): Promise<Result>
   /** `GET /tasks/{id}/runners/{seq}/logs`：runner 日志明文（offset 字节游标） */
   getRunnerLogs(taskId: string, seq: number, opts?: LogOptions): Promise<LogChunk>
+  /** `GET /tasks/{id}/runners/{seq}/pod`（#178）：Pod 快照——未就绪时「在等什么」；available=false 是数据不是错误 */
+  getRunnerPod(taskId: string, seq: number, query?: { attempt?: number }): Promise<RunnerPodSnapshot>
   /** `GET /tasks/{id}/runners/{seq}/artifacts`：runner 级产物清单 */
   listRunnerArtifacts(taskId: string, seq: number, query?: { attempt?: number }): Promise<ArtifactList>
 

@@ -390,6 +390,29 @@ export interface ExecutorRef {
 }
 
 /**
+ * `RunnerPodSnapshot` schema（#178）：runner 对应 Pod 的只读快照。
+ * `available=false` 是观测不可用（未接 K8s / 不可达 / 无权限），**是数据不是错误**。
+ */
+export interface RunnerPodSnapshot {
+  available: boolean
+  reason?: 'disabled' | 'unreachable' | 'forbidden' | null
+  /** Pod 阶段；空串 = Job 还没建或 Pod 还没起来 */
+  phase: string
+  /** 卡在哪（最具体的那个原因）；空 = 没在卡 */
+  blocking?: string | null
+  pod?: {
+    name: string
+    namespace: string
+    node?: string | null
+    ready: boolean
+    created_at: string | null
+    queued_for_seconds: number
+    containers: { name: string; ready: boolean; reason?: string | null; restart_count: number }[]
+  } | null
+  events: { at: string | null; reason: string; message: string; count: number; type: 'Normal' | 'Warning' }[]
+}
+
+/**
  * `RunnerExecution` schema：runner 执行记录投影（`task_runners` 表，D-68）。
  * 定位键 `(task_id, attempt_no, seq)`；attempt 内按序执行恰好一次，没有自己的重试（D-69）。
  * `result_ref` 可空：产物三选一（D-74），仅产出 html/csv 或 deploy/clean 角色为 null。

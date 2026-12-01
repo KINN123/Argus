@@ -5,7 +5,7 @@ import { api, writeBlockedReason } from '@/api'
 import { toApiError } from '@/api/client'
 import type { ApiErrorBody, Deploy, RunnerExecution, TaskDetail } from '@/api/types'
 import { EventTimeline, connectionStateOf } from '@/components/app/EventTimeline'
-import { LogViewer } from '@/components/app/LogViewer'
+import { LogViewer, isLogNotReady } from '@/components/app/LogViewer'
 import { TaskResultView } from '@/components/app/TaskResultView'
 import { InputSnapshot } from '@/components/app/InputSnapshot'
 import { DeployStateBadge, RunnerStatusBadge, TaskStatusBadge } from '@/components/app/StatusBadge'
@@ -18,6 +18,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Banner, ErrorState } from '@/components/ui/states'
 import { stripErrorCodePrefix } from '@/lib/error-format'
 import { fileViewerUrl } from '@/lib/file-viewer'
+import { podPendingEvents, podPendingLines } from '@/lib/runner-pod'
 import { Table, TBody, TD, TH, THead, TR, TableWrap } from '@/components/ui/table'
 import { Tabs, tabPanelProps } from '@/components/ui/tabs'
 import { useToast } from '@/components/ui/toast'
@@ -395,11 +396,20 @@ function RunnerDetailPanel({
   attemptNo: number
   live: boolean
 }) {
+  // 轮询在 preparing 也要开（#178）：Pod 起来 → 写第一行日志，轮询自动拿到；否则 pending 期间的
+  // 404（log_not_ready）会一直停在那，用户切走再回来才刷新
   const logs = useLogTail({
     streamKey: `${task.id}:${attemptNo}:${runner.seq}`,
-    live: live && runner.status === 'running',
+    live: live && (runner.status === 'running' || runner.status === 'preparing'),
     load: (offset) => api.getRunnerLogs(task.id, runner.seq, { attempt: attemptNo, offset }),
   })
+  // 日志还没就绪 → 拉 Pod 快照，告诉用户「在等什么」（Pod 名 / ns / 阶段 / 卡在哪 / 事件）
+  const notReady = isLogNotReady(logs.error)
+  const pod = useAsync(
+    () => (notReady ? api.getRunnerPod(task.id, runner.seq, { attempt: attemptNo }) : Promise.resolve(null)),
+    [task.id, runner.seq, attemptNo, notReady],
+  )
+  const pendingInfo = useMemo(() => podPendingLines(pod.data), [pod.data])
 
   const fileHref = (path: string | null | undefined): string | null =>
     path
@@ -505,12 +515,13 @@ function RunnerDetailPanel({
           loading={logs.loading}
           error={logs.error}
           coverage={logs.coverage}
-          live={live && runner.status === 'running'}
+          live={live && (runner.status === 'running' || runner.status === 'preparing')}
           ended={!live}
           lastUpdatedAt={logs.lastUpdatedAt}
           appended={logs.appended}
           onRetry={logs.reload}
           source={{ label: 'stdout.log', href: fileHref(logPath), testId: 'runner-log-link' }}
+          pending={notReady ? { ...(pendingInfo ?? { title: '等待 Pod 就绪，暂无日志' }), events: podPendingEvents(pod.data) } : null}
           testIdPrefix="runner-log"
         />
       </div>

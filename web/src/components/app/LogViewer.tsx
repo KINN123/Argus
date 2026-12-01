@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { ErrorState } from '@/components/ui/states'
+import { Banner, ErrorState } from '@/components/ui/states'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useToast } from '@/components/ui/toast'
 import { LogToolbar } from '@/components/app/LogToolbar'
@@ -7,6 +7,12 @@ import type { ApiErrorBody } from '@/api/types'
 import { useFollowScroll } from '@/hooks/useFollowScroll'
 import { logMarkerTone } from '@/lib/log-markers'
 import { cn, copyText } from '@/lib/utils'
+
+/** 后端 404 的 `detail.reason`：Pod 还没起来 / 还没写日志——不是错误，是「等」（#D）。 */
+export function isLogNotReady(error: ApiErrorBody | null | undefined): boolean {
+  const reason = (error?.detail as { reason?: string } | undefined)?.reason
+  return error?.code === 'NOT_FOUND' && reason === 'log_not_ready'
+}
 
 type LineKind = 'plain' | 'time' | 'error' | 'restart' | 'gap' | 'ok'
 
@@ -53,6 +59,11 @@ export function LogViewer({
   /** 整页查看器用：滚动区吃满可用高度（44rem 上限只在嵌入形态保留） */
   stretch = false,
   testIdPrefix = 'log',
+  /**
+   * 日志还没就绪时「在等什么」（#D）：Pod 名 / 命名空间 / 阶段 / 阻塞原因。
+   * 后端返回 `log_not_ready` 时渲染成黄色等待态（不是红色错误），把这些信息一并给出。
+   */
+  pending = null,
 }: {
   text: string
   loading?: boolean
@@ -71,10 +82,13 @@ export function LogViewer({
   stretch?: boolean
   /** 同页可能有多个日志面板（Deploy / Attempt），测试钩子用前缀区分 */
   testIdPrefix?: string
+  /** 等待 Pod 就绪的说明（标题 + 可选的 Pod 定位信息行 + 最近事件） */
+  pending?: { title: string; lines?: string[]; events?: string[] } | null
 }) {
   const toast = useToast()
   const lines = useMemo(() => (text ? text.split('\n') : []), [text])
   const follow = useFollowScroll(text, lines.length > 0)
+  const notReady = isLogNotReady(error)
 
   const copyAll = async () => {
     const ok = await copyText(text)
@@ -98,7 +112,42 @@ export function LogViewer({
       />
 
       {error && lines.length === 0 ? (
-        <ErrorState error={error} onRetry={onRetry} compact />
+        notReady ? (
+          // #D：Pod 还没起来 / 还没写日志。是「等」不是「错」——黄色、带轮询提示与 Pod 定位信息，
+          // 不给「重试」按钮（useLogTail 自己会按拍重拉；点了也只是提前一拍）
+          <div data-testid={`${testIdPrefix}-pending`} role="status">
+            <Banner tone="warn" title={pending?.title ?? '等待 Pod 就绪，暂无日志'}>
+              <span className="block">
+                runner 的 Pod 尚未就绪或尚未写入日志，面板会自动刷新。
+              </span>
+              {pending?.lines?.length ? (
+                <dl className="mt-2 grid gap-x-6 gap-y-1 font-mono text-2xs sm:grid-cols-2">
+                  {pending.lines.map((line) => {
+                    const [k, ...rest] = line.split('=')
+                    return (
+                      <div key={line} className="flex gap-2">
+                        <dt className="shrink-0 text-fg-3">{k}</dt>
+                        <dd className="min-w-0 break-all text-fg">{rest.join('=')}</dd>
+                      </div>
+                    )
+                  })}
+                </dl>
+              ) : null}
+              {pending?.events?.length ? (
+                <ul className="mt-2 space-y-0.5 text-2xs text-fg-2" data-testid={`${testIdPrefix}-pending-events`}>
+                  {pending.events.map((e) => (
+                    <li key={e} className="break-all">
+                      <span className="text-fg-3" aria-hidden>· </span>
+                      {e}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </Banner>
+          </div>
+        ) : (
+          <ErrorState error={error} onRetry={onRetry} compact />
+        )
       ) : (
         <>
           {error ? (

@@ -61,6 +61,7 @@ import type {
   ResultMetric,
   Runner,
   RunnerExecution,
+  RunnerPodSnapshot,
   RunnerListQuery,
   RunnerRole,
   RunnerStatus,
@@ -2534,6 +2535,16 @@ export const mockApi: Api = {
     const attemptNo = taskAttemptOf(task, opts.attempt)
     const runner = findRunner(task, seq, attemptNo)
     const key = `${taskId}:${attemptNo}:${seq}`
+    // 与后端同口径（#178）：Pod 还没起来（pending/queued）→ 404 + reason=log_not_ready + retryable，
+    // 前端渲染成「等待 Pod 就绪」的黄色态而不是红叉
+    if (runner.status === 'pending' || runner.status === 'queued') {
+      throw new ApiClientError(404, {
+        code: 'NOT_FOUND',
+        message: '日志尚未产出',
+        detail: { reason: 'log_not_ready', task_id: taskId, attempt_no: attemptNo, runner_seq: seq, stream: 'stdout' },
+        retryable: true,
+      })
+    }
     let text = state.logs[key] ?? '（该 runner 还没有日志）'
     const offset = Math.max(0, opts.offset ?? 0)
 
@@ -2547,6 +2558,60 @@ export const mockApi: Api = {
 
     const chunk = text.slice(Math.min(offset, text.length))
     return { text: chunk, offset: text.length, coverage: null }
+  },
+
+  /** #178：runner Pod 快照（mock）。pending → Pending Pod（按状态给 blocking 原因）；终态 → 无 Pod。 */
+  async getRunnerPod(taskId: string, seq: number, opts: { attempt?: number } = {}): Promise<RunnerPodSnapshot> {
+    await delay(60)
+    const task = findTask(taskId)
+    const attemptNo = taskAttemptOf(task, opts.attempt)
+    const runner = findRunner(task, seq, attemptNo)
+    if (runner.status === 'pending') {
+      return {
+        available: true,
+        phase: '',
+        blocking: 'job_not_submitted_or_pod_not_created',
+        events: [],
+      }
+    }
+    if (runner.status === 'queued') {
+      const created = runner.started_at ? new Date(runner.started_at) : new Date()
+      return {
+        available: true,
+        phase: 'Pending',
+        blocking: 'unscheduled: Unschedulable',
+        pod: {
+          name: `argus-${taskId.toLowerCase()}-${attemptNo}-${seq}-mock`,
+          namespace: 'argus',
+          node: null,
+          ready: false,
+          created_at: created.toISOString(),
+          queued_for_seconds: Math.max(1, Math.round((Date.now() - created.getTime()) / 1000)),
+          containers: [{ name: 'runner', ready: false, reason: 'ContainerCreating', restart_count: 0 }],
+        },
+        events: [
+          { at: new Date().toISOString(), reason: 'FailedScheduling', message: '0/1 nodes are available: 1 Insufficient nvidia.com/gpu. preemption: 0/1 nodes are available', count: 3, type: 'Warning' },
+          { at: new Date().toISOString(), reason: 'Scheduled', message: 'Successfully assigned argus/argus-mock to node-1', count: 1, type: 'Normal' },
+        ],
+      }
+    }
+    if (runner.status === 'running') {
+      return {
+        available: true,
+        phase: 'Running',
+        pod: {
+          name: `argus-${taskId.toLowerCase()}-${attemptNo}-${seq}-mock`,
+          namespace: 'argus',
+          node: 'node-1',
+          ready: true,
+          created_at: runner.started_at ?? null,
+          queued_for_seconds: 12,
+          containers: [{ name: 'runner', ready: true, restart_count: 0 }],
+        },
+        events: [],
+      }
+    }
+    return { available: true, phase: '', events: [] }
   },
 
   async getTaskDeploy(taskId: string): Promise<DeploySnapshot> {
