@@ -6,7 +6,8 @@ import type { RunnerParameter } from '@/api/types'
 export interface ParamFieldCopy {
   /** 中文标签；参数名会以 mono 小字跟在后面（对得上 runner.yaml / 抽屉里的 schema） */
   label?: string
-  hint?: ReactNode
+  /** 显式 `null` = 不要 hint（比 `undefined`「回退 description 首句」更强） */
+  hint?: ReactNode | null
   placeholder?: string
   /** 在两列网格里占满整行（默认占一半） */
   full?: boolean
@@ -131,7 +132,7 @@ export function RunnerParamForm({
               ) : null}
             </>
           )
-          const hint = copy?.hint ?? firstSentence(p.description)
+          const hint = copy && 'hint' in copy ? copy.hint : firstSentence(p.description)
           const fieldClass = copy?.full ? 'sm:col-span-2' : undefined
 
           // model_catalog：下拉 + ☐ 自定义（没有可选值时不渲染复选框，直接手输）
@@ -140,9 +141,15 @@ export function RunnerParamForm({
             const custom = customModel[p.name] ?? false
             const current = values[p.name] ?? ''
             const inList = modelOptions.includes(current)
+            // hint 只在**取不到列表**时说一句（用户得知道为什么是手输框）；列表正常时下拉
+            // 本身就是说明，「来自 /models 挂载 · 缓存 5 分钟」是实现细节，不进表单（用户裁决 2026-12-01）。
+            // copy.hint 允许显式 null 表示「不要 hint」。
             const modelHint =
-              copy?.hint ??
-              (hasOptions ? `来自 ${modelMountPath || '/models'} 挂载 · 缓存 5 分钟` : '暂时取不到 /models 列表，直接手填')
+              copy && 'hint' in copy
+                ? copy.hint
+                : hasOptions
+                  ? null
+                  : '暂时取不到 /models 列表，直接手填'
             return (
               <Field key={p.name} label={labelNode} hint={modelHint} htmlFor={id} className="sm:col-span-2">
                 <div className="flex flex-col gap-2">
