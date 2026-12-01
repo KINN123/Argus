@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, LogOut, UserRound } from 'lucide-react'
-import { api } from '@/api'
+import { USE_MOCK, api } from '@/api'
 import { toApiError } from '@/api/client'
 import { roleTone } from '@/api/auth'
 import { Badge } from '@/components/ui/badge'
@@ -15,7 +15,7 @@ import { cn } from '@/lib/utils'
 export function RoleBadge({ role, className }: { role: string | null | undefined; className?: string }) {
   if (!role) return null
   return (
-    <Badge tone={roleTone(role)} className={cn('h-[18px] px-1.5', className)} title={`角色：${role}`}>
+    <Badge tone={roleTone(role)} className={className} title={`角色：${role}`}>
       {role}
     </Badge>
   )
@@ -119,6 +119,7 @@ export function UserMenu() {
       >
         <BotAvatar seed={avatarSeed} size={26} className="shrink-0" />
         <span className="hidden max-w-[10rem] truncate text-xs text-fg-2 sm:inline">{subject || '未登录'}</span>
+        {USE_MOCK ? <span className="text-2xs text-fg-3" title="当前为 mock 数据">mock</span> : null}
         <RoleBadge role={auth.role} />
         <ChevronDown className="size-3.5 text-fg-3" aria-hidden />
       </button>

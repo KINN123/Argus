@@ -3,7 +3,6 @@ import { Download } from 'lucide-react'
 import { api } from '@/api'
 import { toApiError } from '@/api/client'
 import type { ApiErrorBody, Artifact } from '@/api/types'
-import { Badge } from '@/components/ui/badge'
 import { Button, buttonClassName } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Banner, LoadingBlock } from '@/components/ui/states'
@@ -398,7 +397,6 @@ export function ArtifactPreviewBody({
         text={content.text ?? ''}
         stretch={stretch}
         ended
-        hint={`${artifact.path} · ${humanSize(artifact.size_bytes)}`}
         testIdPrefix="artifact-preview"
       />
     )
@@ -438,15 +436,16 @@ export function ArtifactViewerDialog({
       }
       footer={
         artifact ? (
-          <div className="flex w-full items-center gap-2">
-            <Badge tone="muted">{artifact.kind}</Badge>
-            {artifact.attempt_no != null ? <Badge tone="muted">attempt #{artifact.attempt_no}</Badge> : null}
-            {artifact.runner_seq != null ? <Badge tone="muted">seq {artifact.runner_seq}</Badge> : null}
-            <span className="ml-auto">
-              <ArtifactDownloadButton taskId={taskId} artifact={artifact} asLink />
-            </span>
+          <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-3">
+            <span>{kindLabel(kind)}</span>
+            <span className="font-mono">{humanSize(artifact.size_bytes)}</span>
+            {artifact.attempt_no != null ? <span>attempt {artifact.attempt_no}</span> : null}
+            {artifact.runner_seq != null ? <span>seq {artifact.runner_seq}</span> : null}
           </div>
         ) : null
+      }
+      headerActions={
+        artifact ? <ArtifactDownloadButton taskId={taskId} artifact={artifact} /> : null
       }
     >
       {artifact ? <ArtifactPreviewBody taskId={taskId} artifact={artifact} stretch /> : null}

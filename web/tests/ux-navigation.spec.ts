@@ -99,17 +99,17 @@ test('③ ?attempt=1 切到历史 attempt（只读）；点回最新 = 缺省 �
   await page.goto(`/tasks/${RETRIED}`)
   const group = page.getByRole('group', { name: '切换 attempt' })
   await expect(group).toBeVisible({ timeout: 20_000 })
-  await expect(group.getByRole('button', { name: /attempt #2/ })).toHaveAttribute('aria-pressed', 'true')
+  await expect(group.getByRole('button', { name: /第 2 次/ })).toHaveAttribute('aria-pressed', 'true')
   await expect(page).not.toHaveURL(/attempt=/)
 
   // 深链到历史 attempt
   await page.goto(`/tasks/${RETRIED}?attempt=1`)
-  const historical = group.getByRole('button', { name: /attempt #1/ })
+  const historical = group.getByRole('button', { name: /第 1 次/ })
   await expect(historical).toHaveAttribute('aria-pressed', 'true', { timeout: 20_000 })
   await expect(page.getByText('历史 attempt（只读）')).toBeVisible()
 
   // 点回最新 = 缺省 → 参数删掉
-  await group.getByRole('button', { name: /attempt #2/ }).click()
+  await group.getByRole('button', { name: /第 2 次/ }).click()
   await expect(page).not.toHaveURL(/attempt=/)
 
   // 非法 attempt → 清掉
@@ -131,11 +131,11 @@ test('④a 命令面板：Ctrl+K 打开、输入过滤、Enter 跳转、Esc 关�
   const input = page.getByTestId('command-menu-input')
   const trigger = page.getByTestId('command-menu-trigger')
 
-  // Ctrl+K 打开，焦点在输入框；空查询给出页面 + 最近的 Task
+  // Ctrl+K 打开，焦点在输入框；空查询给出 Task + 页面（当前页行带「当前页」标）
   await page.keyboard.press('Control+k')
   await expect(dialog).toBeVisible()
   await expect(input).toBeFocused()
-  await expect(dialog.getByRole('option', { name: '概览', exact: true })).toBeVisible()
+  await expect(dialog.getByRole('option', { name: /概览/ }).first()).toBeVisible()
   await expect(dialog.getByRole('group', { name: 'Task' })).toBeVisible({ timeout: 10_000 })
   // operator：6 个页面（管理台只对 admin 出现）
   await expect(dialog.getByRole('group', { name: '页面' }).getByRole('option')).toHaveCount(6)
@@ -259,7 +259,7 @@ test('⑥ 概览：页头「刷新」重拉列表并标出更新时间；/ 聚�
   await expect.poll(calls).toBeGreaterThan(before)
 
   // `/` 聚焦页内查找（焦点在刷新按钮上也能触发），输入写回 URL，Esc 清空
-  const search = page.getByLabel('在当前页查找名称 / ID')
+  const search = page.getByLabel('搜索名称 / ID')
   await page.keyboard.press('/')
   await expect(search).toBeFocused()
   await page.keyboard.type('qwen3')

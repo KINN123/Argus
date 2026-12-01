@@ -903,7 +903,7 @@ export function SubmitPage() {
                   onClick={() => switchSourceMode(option.mode)}
                   className={cn(
                     'flex items-start gap-3 rounded-lg border px-4 py-3.5 text-left transition-colors',
-                    active ? 'border-primary bg-primary-weak text-fg shadow-xs' : 'border-line bg-surface hover:border-line-strong hover:bg-surface-2',
+                    active ? 'border-primary bg-surface text-fg shadow-xs' : 'border-line bg-surface hover:border-line-strong hover:bg-surface-2',
                   )}
                 >
                   <Icon className={cn('mt-0.5 size-4 shrink-0', active ? 'text-primary-text' : 'text-fg-3')} aria-hidden />
@@ -1026,7 +1026,7 @@ export function SubmitPage() {
                     <YamlEditor
                       value={deployInput}
                       onChange={setDeployInput}
-                      rows={7}
+                      rows={4}
                       aria-label="部署描述 YAML"
                       title="deploy.input"
                       error={lintPos}
@@ -1071,7 +1071,7 @@ export function SubmitPage() {
                       <JsonlEditor
                         value={deployInput}
                         onChange={setDeployInput}
-                        rows={7}
+                        rows={4}
                         aria-label="deploy runner 输入"
                         mirrorLabel="deploy runner 输入"
                         testId="deploy-jsonl-editor"
@@ -1354,7 +1354,7 @@ export function SubmitPage() {
                     <JsonlEditor
                       value={draft.input}
                       onChange={(next) => setRunnerDraft(draft.key, { input: next })}
-                      rows={7}
+                      rows={4}
                       aria-label={`runner ${index + 1} 输入`}
                       testId={`jsonl-editor-${index + 1}`}
                       placeholder={resolvedRunner?.placeholder?.split('\n')[0] ?? '{"dataset":"/data/gsm8k.jsonl","limit":200}'}
@@ -1550,7 +1550,7 @@ export function SubmitPage() {
 
         </div>
 
-        <Card data-testid="submit-footer" className="sticky top-4">
+        <Card data-testid="submit-footer" className="max-xl:sticky max-xl:bottom-0 max-xl:z-10 xl:sticky xl:top-4">
           <CardHeader title="03 · 提交检查" sub={`已完成 ${readyCount}/3 项`} />
           <CardBody className="flex flex-col gap-4">
             {[

@@ -10,7 +10,7 @@ test.describe('Runner 详情抽屉尺寸', () => {
   test('桌面宽度：抽屉走 xl 档（≥900px），参数表可读', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 950 })
     await page.goto('/testers')
-    await page.getByRole('button', { name: '详情' }).first().click()
+    await page.getByRole('button', { name: /详情/ }).first().click()
 
     const dialog = page.locator('[role=dialog]')
     await expect(dialog).toBeVisible()
@@ -39,7 +39,7 @@ test.describe('Runner 详情抽屉尺寸', () => {
   test('窄屏（900px）：抽屉仍可读，不出现横向溢出', async ({ page }) => {
     await page.setViewportSize({ width: 900, height: 900 })
     await page.goto('/testers')
-    await page.getByRole('button', { name: '详情' }).first().click()
+    await page.getByRole('button', { name: /详情/ }).first().click()
 
     const dialog = page.locator('[role=dialog]')
     await expect(dialog).toBeVisible()

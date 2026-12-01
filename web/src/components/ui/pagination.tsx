@@ -62,32 +62,52 @@ export function Pagination({
   const canPrev = page > 1 && !disabled
   const canNext = page < totalPages && !disabled
 
+  const pageSizeSelect = (
+    <label className="flex items-center gap-2">
+      <span>每页</span>
+      <Select
+        aria-label="每页条数"
+        data-testid="page-size"
+        value={String(pageSize)}
+        onChange={(event) => onPageSizeChange(Number(event.target.value))}
+        className="h-8 w-[4.5rem] text-xs"
+      >
+        {PAGE_SIZES.map((size) => (
+          <option key={size} value={size}>
+            {size}
+          </option>
+        ))}
+      </Select>
+      <span>条</span>
+    </label>
+  )
+
+  /*
+   * 只有一页时不画翻页控件：四个灰箭头、描边的「1」、`第 1 / 1 页` 都是死的，看起来能点其实不能
+   * （识图审计：两位审阅者都把它列为"像可点但不可点"）。计数只在页脚出现一次，卡头不再重复。
+   */
+  if (totalPages <= 1) {
+    return (
+      <div
+        data-testid="pagination"
+        className={cn('flex flex-wrap items-center gap-3 border-t border-line-soft px-5 py-3 text-xs text-fg-3', className)}
+      >
+        <span data-testid="pagination-total">共 {total} 条</span>
+        {pageSizeSelect}
+      </div>
+    )
+  }
+
   return (
     <div
       data-testid="pagination"
       className={cn(
-        'flex flex-wrap items-center gap-3 border-t border-line-soft px-6 py-3 text-xs text-fg-3',
+        'flex flex-wrap items-center gap-3 border-t border-line-soft px-5 py-3 text-xs text-fg-3',
         className,
       )}
     >
       <span data-testid="pagination-total">共 {total} 条</span>
-      <label className="flex items-center gap-2">
-        <span>每页</span>
-        <Select
-          aria-label="每页条数"
-          data-testid="page-size"
-          value={String(pageSize)}
-          onChange={(event) => onPageSizeChange(Number(event.target.value))}
-          className="h-8 w-[4.5rem] text-xs"
-        >
-          {PAGE_SIZES.map((size) => (
-            <option key={size} value={size}>
-              {size}
-            </option>
-          ))}
-        </Select>
-        <span>条</span>
-      </label>
+      {pageSizeSelect}
       <span data-testid="pagination-page" className="ml-auto tabular-nums">
         第 {Math.min(page, totalPages)} / {totalPages} 页
       </span>

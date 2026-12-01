@@ -2,7 +2,6 @@ import { useEffect } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { BookOpen, Boxes, GitFork, Layers, List, PlusCircle, Server, ShieldCheck, Terminal } from 'lucide-react'
 import { Wordmark } from '@/components/app/Wordmark'
-import { USE_MOCK } from '@/api'
 import {
   Sidebar,
   SidebarContent,
@@ -18,7 +17,6 @@ import {
 } from '@/components/ui/shadcn/sidebar'
 import { useIdentity } from '@/hooks/useIdentity'
 import { hasRole, type Role } from '@/lib/roles'
-import { cn } from '@/lib/utils'
 
 interface NavItem {
   to: string
@@ -150,6 +148,8 @@ export function AppSidebar() {
           底部入口（shadcn dashboard-01 侧栏 footer 的那种小字链接）：
           文档 / API 走站内路由，GitHub 走外链。折叠成 icon rail（48px）时文字隐藏、
           只剩图标，靠 SidebarMenuButton 的 tooltip 兜住可读性。
+          「示意原型 · 数据为 mock」不再常驻这里——它长得像第五个菜单项；
+          mock 模式的标记挪到了顶栏用户名旁（UserMenu）。
         */}
         <SidebarMenu>
           {FOOTER_LINKS.map((link) => (
@@ -182,15 +182,6 @@ export function AppSidebar() {
             </SidebarMenuItem>
           ))}
         </SidebarMenu>
-
-        <p
-          className={cn(
-            'px-2 pb-1 text-2xs leading-[16px] text-fg-3',
-            'group-data-[collapsible=icon]:hidden',
-          )}
-        >
-          {USE_MOCK ? '示意原型 · 数据为 mock' : 'Argus · 实时数据'}
-        </p>
       </SidebarFooter>
     </Sidebar>
   )

@@ -1,37 +1,35 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { AlertTriangle, CheckCircle2, ChevronRight, Download, FileText } from 'lucide-react'
+import { ChevronRight, Download, FileText } from 'lucide-react'
 import { API_BASE, api } from '@/api'
 import { toApiError } from '@/api/client'
 import type { ApiErrorBody, Artifact, RunnerExecution, TaskDetail } from '@/api/types'
 import { RunnerResultPanel } from '@/components/app/RunnerResultPanel'
-import { Badge } from '@/components/ui/badge'
-import { Button, buttonClassName } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { EmptyState, ErrorState, LoadingBlock } from '@/components/ui/states'
 import { Table, TBody, TD, TH, THead, TR, TableWrap } from '@/components/ui/table'
-import { TaskStatusBadge } from '@/components/app/StatusBadge'
 import { useAsync } from '@/hooks/useAsync'
 import { ARTIFACT_GROUPS, groupArtifacts, relativeArtifactPath } from '@/lib/artifact-groups'
 import { artifactViewKindOf } from '@/components/app/ArtifactViewer'
 import { formatBytes } from '@/lib/download'
 import { stripErrorCodePrefix } from '@/lib/error-format'
 import { errorCopy } from '@/lib/error-copy'
-import { endedCount } from '@/lib/status'
-import { formatDateTime, formatDuration, runDuration } from '@/lib/utils'
+import { cn } from '@/lib/utils'
 
 /**
  * 终态 Task 的「结果」视图（#115 / #116：结论必须带**下一步主动作**）：
  *
- *  1) **结论**：成功/失败一句话（失败要回答：哪个阶段失败、对后续 runner 的影响、下一步点哪里），
- *     并按真实产物能力给出主动作 —— 有报告进报告、只有 result 产物进结果、什么都没有就说明原因；
+ *  1) **结论**：一句话 + 至多两行说明 + 主动作（有报告进报告、只有 result 产物进结果；
+ *     失败 =「查看失败日志」一步直达失败 runner 的日志）+ 次动作「修改并重新提交」；
  *  2) **runner 结果**：每个 runner 的 result.json / result.html / result.csv 三选一内联渲染（D-74）；
- *  3) **产物下载**：清单显式列全，「查看」进整页查看器；打包下载是次级动作。
+ *  3) **产物下载**：清单显式列全，「查看」进整页查看器；「打包下载」是这张卡的次级动作。
  *
- * 原始错误码 / 退出码保留为可复制的诊断信息，但不再重复占据结论主体（#116）。
- * 「报告」页签已取消（report.json 只是平台产物之一，D-74）；管道时间线 / attempt / 日志 / 事件在「执行细节」页签。
+ * 版面纪律（2026-12-01 识图审计）：
+ *  - 结论卡只有一层：不染底、不套统计格、不再放第二枚状态徽标——页头已经有一枚；
+ *  - 状态只说一次：成功行不挂绿标，只有失败 / 跳过的 runner 才有徽标；
+ *  - 每个事实只出现一次：Attempt / 耗时 / 提交时间都在页头或这一行统计里，不重复。
  */
-
 const KIND_LABEL: Record<Artifact['kind'], string> = {
   report: '报告',
   result: '结果',
@@ -39,15 +37,6 @@ const KIND_LABEL: Record<Artifact['kind'], string> = {
   raw: '原始数据',
   export: 'exports',
   other: '其它',
-}
-
-const KIND_TONE: Record<Artifact['kind'], 'info' | 'ok' | 'muted' | 'warn'> = {
-  report: 'info',
-  result: 'ok',
-  log: 'muted',
-  raw: 'warn',
-  export: 'info',
-  other: 'muted',
 }
 
 /** 整页查看器地址（`path` 用 artifacts 返回的 task 目录相对路径；attempt / seq 用于定位）。 */
@@ -77,7 +66,17 @@ function stageOf(runnerName: string, role: string): string {
   }
 }
 
-export function TaskResultView({ task }: { task: TaskDetail }) {
+export function TaskResultView({
+  task,
+  retryBlocked = null,
+  onRetry,
+}: {
+  task: TaskDetail
+  /** viewer 只读时的置灰原因（写按钮置灰 + title 提示） */
+  retryBlocked?: string | null
+  /** 「修改并重新提交」：带参回提交页（D-76） */
+  onRetry?: () => void
+}) {
   const taskId = task.id
   const navigate = useNavigate()
   const artifacts = useAsync(() => api.listTaskArtifacts(taskId), [taskId])
@@ -144,61 +143,85 @@ export function TaskResultView({ task }: { task: TaskDetail }) {
   const verdict = verdictOf(task, failedRunner)
   const ended = endedCount(counts)
 
+  /* 一行统计：只写有信息量的项（成功态不强调 0） */
+  const stats = [
+    `已结束 ${ended} / ${counts?.total ?? 0}`,
+    `成功 ${counts?.succeeded ?? 0}`,
+    ...(counts?.failed ? [`失败 ${counts.failed}`] : []),
+    ...(counts?.skipped ? [`跳过 ${counts.skipped}`] : []),
+    ...(counts?.canceled ? [`取消 ${counts.canceled}`] : []),
+  ].join(' · ')
+
   return (
     <>
-      {/* 1) 结论：一句话 + 影响 + 下一步 + 主动作（#115 / #116） */}
-      <Card data-testid="task-result-verdict" className={verdict.tone === 'ok' ? 'border-success/25' : verdict.tone === 'err' ? 'border-danger/25' : ''}>
-        <div className={verdict.tone === 'ok' ? 'bg-success-weak/70' : verdict.tone === 'err' ? 'bg-danger-weak/70' : 'bg-surface-2'}>
-          <div className="flex flex-wrap items-start gap-4 px-5 py-5">
-            <span className={`grid size-10 shrink-0 place-items-center rounded-full ${verdict.tone === 'ok' ? 'bg-success-weak text-success-text' : verdict.tone === 'err' ? 'bg-danger-weak text-danger-text' : 'bg-surface-3 text-fg-3'}`}>
-              {verdict.tone === 'ok' ? <CheckCircle2 className="size-5" aria-hidden /> : <AlertTriangle className="size-5" aria-hidden />}
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-lg font-semibold text-fg">{verdict.headline}</h2>
-                <TaskStatusBadge status={task.status} />
-              </div>
-              {verdict.explain ? <p className="mt-1 text-sm leading-[22px] text-fg-2">{verdict.explain}</p> : null}
-              {verdict.next ? <p className="mt-1 text-xs leading-[20px] text-fg-2">{verdict.next}</p> : null}
-              <p className="mt-2 text-2xs text-fg-3">Attempt #{task.current_attempt} · 耗时 {formatDuration(runDuration(task))} · {formatDateTime(task.finished_at)}</p>
-            </div>
-            <div className="flex shrink-0 flex-wrap items-center gap-2" data-testid="result-actions">
-              {verdict.tone === 'ok' && primaryResultAction ? <Button variant="primary" data-testid="result-primary-action" icon={<FileText className="size-4" aria-hidden />} onClick={() => navigate(primaryResultAction.href)}>{primaryResultAction.label}</Button> : null}
-              {verdict.tone === 'err' && failedLogUrl ? <Button variant="primary" data-testid="result-primary-action" icon={<FileText className="size-4" aria-hidden />} onClick={() => navigate(failedLogUrl)}>查看失败日志</Button> : null}
-              <Button variant="secondary" data-testid="download-bundle" icon={<Download className="size-4" aria-hidden />} onClick={() => void downloadBundle()}>打包下载</Button>
-            </div>
+      {/* 1) 结论：一句话 + ≤2 行说明 + 主动作。左侧色条表达成败，不染底、不套格子。 */}
+      <Card
+        data-testid="task-result-verdict"
+        className={cn(
+          'border-l-[3px]',
+          verdict.tone === 'ok' ? 'border-l-success' : verdict.tone === 'err' ? 'border-l-danger' : 'border-l-fg-3',
+        )}
+      >
+        <div className="flex flex-wrap items-start gap-x-6 gap-y-4 px-5 py-5">
+          <div className="min-w-0 flex-1 basis-72">
+            <h2 className="text-base font-semibold leading-6 text-fg">{verdict.headline}</h2>
+            {verdict.explain ? <p className="mt-1 text-sm leading-6 text-fg-2">{verdict.explain}</p> : null}
+            {verdict.next ? <p className="mt-1 text-xs leading-5 text-fg-3">下一步：{verdict.next}</p> : null}
+            <p className="mt-2 text-xs tabular-nums text-fg-3">{stats}</p>
+            {verdict.tone === 'ok' && !primaryResultAction && !artifacts.loading ? (
+              <p className="mt-2 text-xs text-fg-3" data-testid="result-no-action-reason">
+                {noResultReason}
+              </p>
+            ) : null}
+            {verdict.tone === 'err' && !failedLogUrl ? (
+              <p className="mt-2 text-xs text-fg-3" data-testid="result-no-action-reason">
+                没有可定位的失败 runner；部署与 runner 日志在「执行细节」页签。
+              </p>
+            ) : null}
+            {verdict.diagnostic ? (
+              <details className="group mt-2">
+                <summary className="inline-flex h-8 cursor-pointer list-none items-center gap-1 text-xs text-fg-3 hover:text-fg-2 [&::-webkit-details-marker]:hidden">
+                  <ChevronRight className="size-3.5 transition-transform group-open:rotate-90" aria-hidden />
+                  原始诊断信息
+                </summary>
+                <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-surface-2 px-3 py-2 text-xs">
+                  <span className="font-mono text-fg-2">{verdict.diagnostic.code}</span>
+                  {verdict.diagnostic.exitCode != null ? <span className="font-mono text-fg-3">exit {verdict.diagnostic.exitCode}</span> : null}
+                  {verdict.diagnostic.retryable ? <span className="text-fg-3">该错误可重试</span> : null}
+                  <span className="min-w-0 flex-1 break-all text-fg-2">{stripErrorCodePrefix(verdict.diagnostic.code, verdict.diagnostic.message)}</span>
+                </div>
+              </details>
+            ) : null}
           </div>
-          {verdict.tone === 'ok' && !primaryResultAction && !artifacts.loading ? <p className="px-5 pb-4 text-xs text-fg-3" data-testid="result-no-action-reason">{noResultReason}</p> : null}
-          {verdict.tone === 'err' && !failedLogUrl ? <p className="px-5 pb-4 text-xs text-fg-3" data-testid="result-no-action-reason">没有可定位的失败 runner；部署与 runner 日志在「执行细节」页签。</p> : null}
-          {verdict.diagnostic ? (
-            <details className="mx-5 mb-4 rounded-md border border-line-soft bg-surface/70 px-3 py-2 text-xs">
-              <summary className="cursor-pointer text-fg-3">原始诊断信息</summary>
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <Badge tone="muted" className="font-mono">{verdict.diagnostic.code}</Badge>
-                {verdict.diagnostic.exitCode != null ? <span className="font-mono text-fg-2">exit {verdict.diagnostic.exitCode}</span> : null}
-                {verdict.diagnostic.retryable ? <Badge tone="warn">可重试</Badge> : null}
-                <span className="min-w-0 flex-1 break-all text-fg-2">{stripErrorCodePrefix(verdict.diagnostic.code, verdict.diagnostic.message)}</span>
-              </div>
-            </details>
-          ) : null}
+          <div className="flex shrink-0 flex-col items-stretch gap-2 sm:flex-row sm:flex-wrap">
+            {verdict.tone === 'ok' && primaryResultAction ? (
+              <Button variant="primary" data-testid="result-primary-action" icon={<FileText className="size-4" aria-hidden />} onClick={() => navigate(primaryResultAction.href)}>
+                {primaryResultAction.label}
+              </Button>
+            ) : null}
+            {verdict.tone === 'err' && failedLogUrl ? (
+              <Button variant="primary" data-testid="result-primary-action" icon={<FileText className="size-4" aria-hidden />} onClick={() => navigate(failedLogUrl)}>
+                查看失败日志
+              </Button>
+            ) : null}
+            {onRetry ? (
+              <Button
+                variant="secondary"
+                data-testid="retry-task"
+                disabled={Boolean(retryBlocked)}
+                title={retryBlocked ?? '把参数带回提交页，修改后生成新 Task'}
+                onClick={onRetry}
+              >
+                修改并重新提交
+              </Button>
+            ) : null}
+          </div>
         </div>
-        <dl className="grid grid-cols-2 border-t border-line-soft sm:grid-cols-4">
-          {[
-            ['已结束', `${ended} / ${counts?.total ?? 0}`],
-            ['成功', counts?.succeeded ?? 0],
-            ['失败 / 跳过', `${counts?.failed ?? 0} / ${counts?.skipped ?? 0}`],
-            ['总耗时', formatDuration(runDuration(task))],
-          ].map(([label, value]) => (
-            <div key={String(label)} className="border-r border-line-soft px-5 py-4 last:border-r-0">
-              <dt className="text-xs text-fg-3">{label}</dt><dd className="mt-1 text-xl font-semibold tabular-nums leading-none text-fg">{value}</dd>
-            </div>
-          ))}
-        </dl>
       </Card>
 
       {/* 2) runner 结果（deploy/precheck 也要有详情）：全部 runner 一个面板 */}
       <Card data-testid="task-result-render">
-        <CardHeader tone="info" title="runner 结果" />
+        <CardHeader title="runner 结果" sub={`${runners.length} 个 runner`} />
         {runners.length === 0 ? (
           <CardBody>
             <p className="text-xs text-fg-3">还没有 runner 执行记录。</p>
@@ -218,12 +241,22 @@ export function TaskResultView({ task }: { task: TaskDetail }) {
         )}
       </Card>
 
-      {/* 3) 产物下载：显式列全（report.json / report.md / metadata.json / events.jsonl / 各 runner 日志与 exports / 部署 Pod 日志） */}
+      {/* 3) 产物下载：显式列全；分组用分隔线不再套边框盒子；「打包下载」是这里的次级动作 */}
       <Card data-testid="task-result-artifacts">
         <CardHeader
-          tone="info"
           title="产物下载"
           sub={artifacts.data ? `${currentItems.length} 个文件 · 共 ${formatBytes(artifacts.data.total_size_bytes ?? 0)}` : undefined}
+          actions={
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="download-bundle"
+              icon={<Download className="size-3.5" aria-hidden />}
+              onClick={() => void downloadBundle()}
+            >
+              打包下载
+            </Button>
+          }
         />
         {downloadError ? (
           <CardBody className="pb-0">
@@ -231,7 +264,7 @@ export function TaskResultView({ task }: { task: TaskDetail }) {
           </CardBody>
         ) : null}
         {downloadNotice ? (
-          <p className="px-5 pt-3 text-2xs text-fg-3" role="status">
+          <p className="px-5 pt-3 text-xs text-fg-3" role="status">
             {downloadNotice}
           </p>
         ) : null}
@@ -246,7 +279,7 @@ export function TaskResultView({ task }: { task: TaskDetail }) {
             <EmptyState title="还没有产物" description="Task 结束后产物会出现在这里。" />
           </CardBody>
         ) : (
-          <div className="flex flex-col gap-2 px-5 py-3" data-testid="artifact-groups">
+          <div className="flex flex-col divide-y divide-line-soft" data-testid="artifact-groups">
             {ARTIFACT_GROUPS.map((group) => {
               const rows = groups[group.key]
               // 默认折叠：三组加起来动辄十几个文件，展开会把下面内容全推下去
@@ -254,15 +287,15 @@ export function TaskResultView({ task }: { task: TaskDetail }) {
                 <details
                   key={group.key}
                   data-testid={`artifact-group-${group.key}`}
-                  className="group rounded-md border border-line-soft"
+                  className="group"
                 >
-                  <summary className="flex list-none cursor-pointer flex-wrap items-center gap-2 px-3 py-2 text-xs">
-                    <ChevronRight className="size-3 text-fg-3 transition-transform group-open:rotate-90" aria-hidden />
+                  <summary className="flex cursor-pointer list-none items-center gap-2 px-5 py-3 text-sm [&::-webkit-details-marker]:hidden">
+                    <ChevronRight className="size-3.5 text-fg-3 transition-transform group-open:rotate-90" aria-hidden />
                     <span className="font-medium text-fg">{group.label}</span>
-                    <Badge tone="muted">{rows.length}</Badge>
+                    <span className="text-xs tabular-nums text-fg-3">{rows.length} 个文件</span>
                   </summary>
                   {rows.length === 0 ? (
-                    <p className="border-t border-line-soft px-3 py-2 text-2xs text-fg-3">这一组没有文件</p>
+                    <p className="px-5 pb-3 text-xs text-fg-3">这一组没有文件</p>
                   ) : (
                     <TableWrap>
                       <Table>
@@ -271,36 +304,33 @@ export function TaskResultView({ task }: { task: TaskDetail }) {
                             <TH>文件</TH>
                             <TH>类型</TH>
                             <TH>大小</TH>
-                            <TH className="text-right">下载</TH>
+                            <TH className="text-right">操作</TH>
                           </TR>
                         </THead>
                         <TBody>
                           {rows.map((item) => (
                             <TR key={item.path}>
-                              <TD className="break-all font-mono text-2xs text-fg">
-                                {relativeArtifactPath(item.path)}
-                              </TD>
-                              <TD>
-                                <Badge tone={KIND_TONE[item.kind]}>{KIND_LABEL[item.kind]}</Badge>
-                              </TD>
-                              <TD className="tabular-nums text-2xs">{formatBytes(item.size_bytes)}</TD>
+                              <TD className="break-all font-mono text-xs text-fg">{relativeArtifactPath(item.path)}</TD>
+                              <TD className="text-xs text-fg-3">{KIND_LABEL[item.kind]}</TD>
+                              <TD className="tabular-nums text-xs text-fg-3">{formatBytes(item.size_bytes)}</TD>
                               <TD className="text-right">
                                 {/* 整页查看（不弹窗/裸链）：json 树 / csv 表 / html sandbox / 文本（≤2MB） */}
                                 {artifactViewKindOf(item.path) !== 'binary' ? (
                                   <button
                                     type="button"
                                     data-testid="artifact-view"
-                                    className={buttonClassName({ size: 'sm', variant: 'ghost' })}
+                                    className="mr-3 inline-flex h-8 items-center gap-1 text-xs font-medium text-primary-text hover:underline"
                                     onClick={() => navigate(viewerUrl(taskId, item.path, item.attempt_no, item.runner_seq))}
                                   >
                                     查看
+                                    <ChevronRight className="size-3 -rotate-90" aria-hidden />
                                   </button>
                                 ) : null}
                                 <a
                                   data-testid="artifact-download"
-                                  className={buttonClassName({ size: 'sm', variant: 'ghost' })}
                                   href={artifactFileUrl(taskId, item.path)}
                                   download
+                                  className="inline-flex h-8 items-center gap-1 text-xs font-medium text-primary-text hover:underline"
                                 >
                                   下载
                                 </a>
@@ -323,6 +353,11 @@ export function TaskResultView({ task }: { task: TaskDetail }) {
 
 /* ---------------------------------------------------------------- 内部 */
 
+function endedCount(counts: TaskDetail['runner_counts'] | undefined): number {
+  if (!counts) return 0
+  return counts.succeeded + counts.failed + (counts.skipped ?? 0) + (counts.canceled ?? 0)
+}
+
 interface Verdict {
   tone: 'ok' | 'err' | 'muted'
   headline: string
@@ -331,17 +366,17 @@ interface Verdict {
   diagnostic: { code: string; message: string; retryable: boolean; exitCode: number | null } | null
 }
 
-/** 结论行文案（纯函数）：按终态与失败定位给出「阶段 / 影响 / 下一步」（#116），不发明后端没有的根因。 */
+/** 结论文案（纯函数）：按终态与失败定位给出「阶段 / 影响 / 下一步」（#116），不发明后端没有的根因。 */
 function verdictOf(task: TaskDetail, failedRunner: RunnerExecution | null): Verdict {
   const counts = task.runner_counts
   const skipped = counts?.skipped ?? 0
-  const impact =
-    skipped > 0 ? `对后续 runner 的影响：跳过 ${skipped} 个（前序失败，未执行，不是 0 或成功）。` : null
+  // 影响：跳过不是 0 也不是成功，说清是"前序失败导致未执行"即可，不解释记号含义
+  const impact = skipped > 0 ? `后续跳过 ${skipped} 个（前序失败，未执行）` : null
   switch (task.status) {
     case 'succeeded':
       return {
         tone: 'ok',
-        headline: `全部 ${counts?.total ?? 0} 个 runner 通过（attempt #${task.current_attempt}）。`,
+        headline: `全部 ${counts?.total ?? 0} 个 runner 通过${task.current_attempt > 1 ? `（第 ${task.current_attempt} 次尝试）` : ''}`,
         explain: null,
         next: null,
         diagnostic: null,
@@ -353,13 +388,15 @@ function verdictOf(task: TaskDetail, failedRunner: RunnerExecution | null): Verd
       const copy = errorCopy(code)
       const stage = failedRunner ? stageOf(failedRunner.name, failedRunner.role) : copy.stage
       const retryable = task.error?.retryable ?? failedRunner?.error?.retryable ?? false
+      const exit = failedRunner?.exit_code ?? null
       return {
         tone: 'err',
-        headline: `${stage}失败，Task 以「${task.status === 'failed' ? '失败' : '服务不可用'}」结束。`,
-        explain: [copy.explain, impact].filter(Boolean).join(' ') || null,
+        headline: `${stage}失败，Task 以「${task.status === 'failed' ? '失败' : '服务不可用'}」结束`,
+        // 一句话事实：为什么失败（错误码的人话）+ 对后续的影响；规则解释留给文档
+        explain: [copy.explain, impact].filter(Boolean).join('；') || null,
         next: copy.next,
-        diagnostic: message
-          ? { code, message, retryable, exitCode: failedRunner?.exit_code ?? null }
+        diagnostic: message || exit != null
+          ? { code, message, retryable, exitCode: exit }
           : null,
       }
     }
@@ -367,16 +404,16 @@ function verdictOf(task: TaskDetail, failedRunner: RunnerExecution | null): Verd
       const canceledCount = counts?.canceled ?? 0
       return {
         tone: 'muted',
-        headline: 'Task 被取消，结果不完整。',
+        headline: 'Task 被取消，结果不完整',
         explain: `${canceledCount > 0 ? `${canceledCount} 个 runner 被终止；` : ''}未执行的 runner 不会补跑；已部署资源由 service-clean 收口。`,
-        next: '需要完整结果时用「重试」重新提交（生成新 Task，原 Task 保留）。',
+        next: '需要完整结果时用「修改并重新提交」重新提交（生成新 Task，原 Task 保留）。',
         diagnostic: null,
       }
     }
     default:
       return {
         tone: 'muted',
-        headline: `当前状态 ${task.status}。`,
+        headline: `当前状态 ${task.status}`,
         explain: null,
         next: null,
         diagnostic: null,

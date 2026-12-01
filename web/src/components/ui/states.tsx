@@ -67,12 +67,13 @@ export function ErrorState({ error, onRetry, className, compact = false }: Error
           {error.code}
         </Badge>
         <span className="min-w-0 flex-1 text-fg">{message}</span>
+        {/* 可重试 / 无权限 是属性不是状态，不做胶囊（胶囊像按钮） */}
         {forbidden ? (
-          <Badge tone="muted">无权限</Badge>
+          <span className="text-xs text-warn-text">无权限</span>
         ) : error.retryable ? (
-          <Badge tone="warn">可重试</Badge>
+          <span className="text-xs text-fg-3">可重试</span>
         ) : (
-          <Badge tone="muted">不可重试</Badge>
+          <span className="text-xs text-fg-3">不可重试</span>
         )}
         {retry ? (
           <Button size="sm" variant="secondary" icon={<RefreshCw className="size-4" aria-hidden />} onClick={retry}>
@@ -105,21 +106,26 @@ export interface BannerProps {
   className?: string
 }
 
-const BANNER_TONE = {
-  err: 'border-danger/25 bg-danger-weak',
-  warn: 'border-warn/30 bg-warn-weak',
-  info: 'border-primary/20 bg-primary-weak',
-} as const
+/**
+ * 横幅 = 左侧 3px 语义色条 + 文字，**不染底、不描边、不圆角**。
+ * 卡片里再套一个带框带底的块就是"卡中卡"（识图审计里被两位审阅者同时点名的脏源）；
+ * 一条色条足以把"这句话需要注意"说清，还不会像一张可点的告警卡。
+ */
+const BAR: Record<'err' | 'warn' | 'info', { bar: string; title: string }> = {
+  err: { bar: 'border-danger', title: 'text-danger-text' },
+  warn: { bar: 'border-warn', title: 'text-warn-text' },
+  info: { bar: 'border-primary', title: 'text-primary-text' },
+}
 
 export function Banner({ tone = 'warn', role = 'status', title, children, actions, className }: BannerProps) {
   return (
     <div
       role={role}
-      className={cn('flex flex-wrap items-start gap-x-3 gap-y-1 rounded-lg border px-4 py-3', BANNER_TONE[tone], className)}
+      className={cn('flex flex-wrap items-start gap-x-3 gap-y-1 border-l-[3px] py-0.5 pl-3', BAR[tone].bar, className)}
     >
       <div className="min-w-0 flex-1">
-        <p className="text-sm font-medium text-fg">{title}</p>
-        {children ? <p className="mt-1 text-xs leading-[16px] text-fg-2">{children}</p> : null}
+        <p className={cn('text-sm font-medium', BAR[tone].title)}>{title}</p>
+        {children ? <p className="mt-1 text-xs leading-[18px] text-fg-2">{children}</p> : null}
       </div>
       {actions ? <div className="flex items-center gap-2">{actions}</div> : null}
     </div>

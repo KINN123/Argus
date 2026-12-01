@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, Download, Loader2, Pause, ScrollText } from 'lucide-react'
+import { ChevronDown, Download, Loader2 } from 'lucide-react'
 import { api, isApiClientError } from '@/api'
 import { toApiError } from '@/api/client'
 import type { ApiErrorBody, DeployLogEntry, DeployLogs, DeployPod } from '@/api/types'
+import { LogToolbar } from '@/components/app/LogToolbar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Banner, EmptyState, ErrorState } from '@/components/ui/states'
@@ -11,7 +12,7 @@ import { LOG_POLL_INTERVAL_MS } from '@/hooks/useLogTail'
 import { formatBytes, saveBlob } from '@/lib/download'
 import { stripErrorCodePrefix } from '@/lib/error-format'
 import { logMarkerTone } from '@/lib/log-markers'
-import { cn, formatClock } from '@/lib/utils'
+import { cn } from '@/lib/utils'
 
 /**
  * Deploy Pod 日志面板（契约 v2：`GET /tasks/{id}/deploy/logs`，07 §5.1「部署 Pod 日志在 deploy 节点下按 Pod 分页签」）。
@@ -29,8 +30,6 @@ import { cn, formatClock } from '@/lib/utils'
  * 「Task 已结束，日志不再更新」。轮询用递归 `setTimeout`，同一时刻只有一次在飞，
  * 切 Pod / 切页签 / 卸载都会清掉。
  */
-
-const TERMINAL_BG = 'var(--color-terminal)'
 
 /** 深色终端里按行着色：错误红、告警/重启琥珀、成功绿，时间戳稍亮。 */
 function lineClass(line: string): string {
@@ -63,7 +62,8 @@ function LogBlock({ entry }: { entry: DeployLogEntry }) {
               'block',
               markerTone
                 ? cn(
-                    'my-1 rounded-sm bg-white/[0.06] px-2 py-1 text-center text-2xs',
+                    // 分隔行：黄/红字 + 上下发丝线；不染底不加圆角（黑底上的圆角色块像不可点的告警卡）
+                    'my-1 border-y border-white/10 py-0.5 text-center text-xs',
                     markerTone === 'warn' && 'text-log-warn',
                     markerTone === 'danger' && 'text-log-error',
                     markerTone === 'neutral' && 'text-log-muted',
@@ -353,9 +353,7 @@ export function DeployLogsPanel({
     return (
       <div className="px-5 py-4">
         {queued ? (
-          <Banner tone="warn" title="部署排队中">
-            Pod 起来后这里会显示日志。
-          </Banner>
+          <Banner tone="warn" title="部署排队中，Pod 起来后才有日志" />
         ) : (
           <EmptyState title="Pod 已回收" description="历史日志可在产物区下载。" />
         )}
@@ -378,24 +376,24 @@ export function DeployLogsPanel({
   const lineCount = data.entries.reduce((sum, entry) => sum + entry.line_count, 0)
 
   return (
-    <div className="flex flex-col gap-3 px-5 py-4">
+    <div className="flex flex-col gap-2 px-5 py-4">
       {error ? (
-        <p role="alert" className="rounded-md border border-danger/25 bg-danger-weak px-2.5 py-1.5 text-2xs text-fg">
+        <p role="alert" className="text-xs text-danger-text">
           {error.code}：{stripErrorCodePrefix(error.code, error.message)}（日志已保留，下一轮自动重试）
         </p>
       ) : null}
       {downloadNotice ? (
-        <p data-testid="deploy-log-download-notice" role="status" className="text-2xs text-fg-2">
+        <p data-testid="deploy-log-download-notice" role="status" className="text-xs text-fg-2">
           {downloadNotice}
         </p>
       ) : null}
       {downloadError ? (
-        <p data-testid="deploy-log-download-error" role="alert" className="text-2xs text-danger-text">
+        <p data-testid="deploy-log-download-error" role="alert" className="text-xs text-danger-text">
           {downloadError.code}：{downloadError.message}
         </p>
       ) : null}
+      {/* Pod 页签（多 Pod 不合并，切页签 = 换 ?pod=）+ 容器页签 + 面板特有动作；状态与复制/下载在下一行工具条 */}
       <div className="flex flex-wrap items-center gap-2">
-        {/* 多 Pod（多节点 / PD 分离）按 Pod 分页签，不合并；切页签 = 换 ?pod= */}
         <div role="tablist" aria-label="Pod 页签" className="flex flex-wrap items-center gap-1">
           {pods.map((item) => (
             <button
@@ -406,18 +404,15 @@ export function DeployLogsPanel({
               data-testid="deploy-log-pod-tab"
               onClick={() => switchPod(item.name)}
               className={cn(
-                'flex h-8 items-center gap-1.5 rounded-md px-2.5 font-mono text-xs transition-colors duration-150',
+                'inline-flex h-8 items-center gap-1.5 rounded-sm px-2.5 font-mono text-xs transition-colors duration-150',
+                'outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
                 selectedPod === item.name
-                  ? 'bg-surface font-medium text-fg shadow-xs'
-                  : 'text-fg-2 hover:bg-surface-2',
+                  ? 'bg-primary-chip font-medium text-primary-text'
+                  : 'text-fg-2 hover:bg-surface-2 hover:text-fg',
               )}
               title={`${item.name}${(item.restarts ?? 0) > 0 ? ` · 重启 ${item.restarts} 次` : ''}`}
             >
               {item.name}
-              <span
-                className={cn('size-1.5 rounded-full', item.ready ? 'bg-success' : 'bg-fg-3')}
-                aria-label={item.ready ? '就绪' : '未就绪'}
-              />
               {(item.restarts ?? 0) > 0 ? <Badge tone="warn">重启 {item.restarts}</Badge> : null}
             </button>
           ))}
@@ -435,10 +430,11 @@ export function DeployLogsPanel({
                 data-testid="deploy-log-container-tab"
                 onClick={() => setContainer(name)}
                 className={cn(
-                  'h-8 rounded-md px-2 font-mono text-2xs transition-colors duration-150',
+                  'h-8 rounded-sm px-2 font-mono text-xs transition-colors duration-150',
+                  'outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
                   selectedContainer === name
-                    ? 'bg-primary-weak text-primary-text'
-                    : 'text-fg-3 hover:bg-surface-2',
+                    ? 'bg-primary-chip text-primary-text'
+                    : 'text-fg-3 hover:bg-surface-2 hover:text-fg',
                 )}
               >
                 {name}
@@ -447,76 +443,48 @@ export function DeployLogsPanel({
           </div>
         ) : null}
 
-        <Button
-          size="sm"
-          variant="secondary"
-          data-testid="download-deploy-log"
-          icon={<Download className="size-3" aria-hidden />}
-          loading={downloading}
-          onClick={() => void downloadDeployLog()}
-          title="下载该 Pod 的落盘日志（attempts/<n>/runners/<deploy_seq>/logs/<pod>.log，带鉴权原样下载）"
-        >
-          下载 .log
-        </Button>
-
-        <label className="ml-auto flex items-center gap-1.5 text-2xs text-fg-2">
+        <label className="ml-auto flex h-8 cursor-pointer items-center gap-1.5 text-xs text-fg-2">
           <input
             type="checkbox"
             checked={tailLatest}
             onChange={(e) => {
               setTailLatest(e.target.checked)
             }}
-            className="size-3.5 rounded-sm border-line"
+            className="size-3.5 accent-primary"
           />
           {/* tail 是一次性快照：勾上就暂停自动刷新，取消勾选恢复跟随 */}
           先看最新 40 行
         </label>
       </div>
 
-      <div className="overflow-hidden rounded-lg border border-line" style={{ background: TERMINAL_BG }}>
-        <div className="flex flex-wrap items-center gap-2 border-b border-white/10 px-3 py-2 text-2xs text-log-muted">
-          <ScrollText className="size-3.5" aria-hidden />
-          <span className="font-mono" title={logFileName}>{logFileName}</span>
-          <span className="font-mono" data-testid="deploy-log-last-updated">
-            最后更新 {lastUpdatedAt == null ? '—' : formatClock(new Date(lastUpdatedAt).toISOString())}
-          </span>
-          {appended > 0 ? <span data-testid="deploy-log-appended">已追加 {appended} 行</span> : null}
-          {!live ? <span data-testid="deploy-log-ended">Task 已结束，日志不再更新</span> : null}
-          {tailLatest ? <span>先看最新一屏，已暂停自动刷新</span> : null}
-          <span className="ml-auto">
-            {lineCount} 行
-            {data.truncated ? ' · 还有更多' : ''}
-          </span>
-          {lineCount > 0 ? (
-            <label className="inline-flex items-center gap-1.5">
-              <input
-                type="checkbox"
-                data-testid="deploy-log-follow-toggle"
-                checked={follow.following}
-                onChange={(event) => follow.setFollowing(event.target.checked)}
-                className="size-3.5 rounded-sm border-white/20"
-              />
-              跟随最新
-            </label>
-          ) : null}
-        </div>
+      <LogToolbar
+        testIdPrefix="deploy-log"
+        source={{ label: logFileName }}
+        live={live && lineCount > 0 && !tailLatest}
+        ended={!live}
+        lastUpdatedAt={lastUpdatedAt}
+        appended={appended}
+        following={live && lineCount > 0 && !tailLatest ? follow.following : undefined}
+        onPause={() => follow.setFollowing(false)}
+        onResume={follow.resume}
+      >
+        <span className="mr-1 text-xs tabular-nums text-fg-3">
+          {lineCount} 行{data.truncated ? ' · 还有更多' : ''}
+        </span>
+        <Button
+          size="sm"
+          variant="secondary"
+          data-testid="download-deploy-log"
+          icon={<Download className="size-3.5" aria-hidden />}
+          loading={downloading}
+          onClick={() => void downloadDeployLog()}
+          title="下载该 Pod 的落盘日志"
+        >
+          下载 .log
+        </Button>
+      </LogToolbar>
 
-        {!follow.following && lineCount > 0 ? (
-          <div className="flex items-center gap-2 border-b border-warn/30 bg-warn-weak px-3 py-1.5 text-2xs">
-            <Pause className="size-3 text-warn-text" aria-hidden />
-            <span className="text-warn-text">已暂停跟随（新日志仍会继续追加）</span>
-            <Button
-              size="sm"
-              variant="ghost"
-              data-testid="deploy-log-follow-paused"
-              className="ml-auto"
-              onClick={follow.resume}
-            >
-              已暂停跟随 · 回到底部
-            </Button>
-          </div>
-        ) : null}
-
+      <div className="overflow-hidden rounded-md bg-terminal">
         <div ref={follow.ref} onScroll={follow.onScroll} data-testid="deploy-log-scroller" className="max-h-[24rem] overflow-auto px-3 py-2 pb-3">
           {data.entries.length === 0 ? (
             <p className="py-6 text-center font-mono text-xs text-log-muted">（这段区间没有日志行）</p>
@@ -532,20 +500,24 @@ export function DeployLogsPanel({
               </div>
             ))
           )}
-          {/* 事实缺口：显式插一条，不假装连续 */}
+          {/* 事实缺口：显式插一条，不假装连续（与终端里的标记行同一种分隔样式，不再套虚线框） */}
           {gaps.map((gap) => (
             <p
               key={`${gap.pod}-${gap.from}`}
-              className="my-2 rounded-sm border border-dashed border-warn/60 bg-warn/10 px-2 py-1 font-mono text-2xs text-log-warn"
+              className="my-1 flex items-center gap-3 text-center font-mono text-xs text-log-warn"
             >
-              ⚠ 此处不连续：{gap.reason}（{formatGapTime(gap.from)} → {formatGapTime(gap.to)}，Pod {gap.pod}）
+              <span className="h-px flex-1 bg-white/10" aria-hidden />
+              <span>
+                ⚠ 此处不连续：{gap.reason}（{formatGapTime(gap.from)} → {formatGapTime(gap.to)}，Pod {gap.pod}）
+              </span>
+              <span className="h-px flex-1 bg-white/10" aria-hidden />
             </p>
           ))}
         </div>
 
         {data.truncated ? (
           <div className="flex items-center justify-end gap-2 border-t border-white/10 px-3 py-2">
-            {moreError ? <span className="mr-auto text-2xs text-log-error">{moreError}</span> : null}
+            {moreError ? <span className="mr-auto text-xs text-log-error">{moreError}</span> : null}
             <Button
               size="sm"
               variant="ghost"
@@ -559,10 +531,6 @@ export function DeployLogsPanel({
           </div>
         ) : null}
       </div>
-
-      {gaps.length === 0 ? (
-        <p className="text-2xs text-fg-3">这段区间没有缺口（Pod 未重启）。有缺口时这里会显式标出来。</p>
-      ) : null}
     </div>
   )
 }

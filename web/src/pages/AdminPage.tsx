@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Pencil, Plus, Trash2 } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import { api } from '@/api'
 import { toApiError } from '@/api/client'
 import type {
@@ -14,9 +14,8 @@ import type {
   SharedMountPatch,
   SharedMountWrite,
 } from '@/api/types'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardBody, CardFooter, CardHeader } from '@/components/ui/card'
+import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input, Select } from '@/components/ui/input'
 import { TableSkeleton } from '@/components/ui/skeleton'
@@ -143,7 +142,7 @@ function ProfilesTab() {
                   <TD className="font-mono text-2xs">{profile.cluster}</TD>
                   <TD className="font-mono text-2xs">{profile.namespace}</TD>
                   <TD>
-                    <Badge tone={profile.scheduler === 'volcano' ? 'primary' : 'muted'}>{profile.scheduler}</Badge>
+                    <span className="text-xs text-fg-2">{profile.scheduler}</span>
                   </TD>
                   <TD className="font-mono text-2xs">{profile.queue ?? '—'}</TD>
                   <TD className="tabular-nums">{formatDuration(profile.deploy_timeout_seconds)}</TD>
@@ -165,7 +164,7 @@ function ProfilesTab() {
                           })
                         }}
                       >
-                        <Pencil className="size-3.5" aria-hidden />
+                        编辑
                       </Button>
                       <Button
                         size="sm"
@@ -174,7 +173,7 @@ function ProfilesTab() {
                         data-testid="delete-profile"
                         onClick={() => setPendingDelete(profile)}
                       >
-                        <Trash2 className="size-3.5" aria-hidden />
+                        删除
                       </Button>
                     </span>
                   </TD>
@@ -331,6 +330,7 @@ function ClustersTab() {
         actions={
           <Button
             size="sm"
+            variant="primary"
             icon={<Plus className="size-3" aria-hidden />}
             onClick={() => {
               setEditing(null)
@@ -399,7 +399,7 @@ function ClustersTab() {
                           })
                         }}
                       >
-                        <Pencil className="size-3.5" aria-hidden />
+                        编辑
                       </Button>
                       <Button
                         size="sm"
@@ -408,7 +408,7 @@ function ClustersTab() {
                         data-testid="delete-cluster"
                         onClick={() => setPendingDelete(cluster)}
                       >
-                        <Trash2 className="size-3.5" aria-hidden />
+                        删除
                       </Button>
                     </span>
                   </TD>
@@ -718,25 +718,10 @@ function MountsTab() {
 
   return (
     <div className="flex flex-col gap-4">
-      {/* 页内说明压成一行（用户 2026-11-11：解释与 YAML 收进弹窗，不占页面篇幅） */}
-      <div
-        data-testid="mounts-explainer"
-        className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2"
-      >
-        <span className="text-2xs leading-[16px] text-fg-2">
-          平台只把 <code className="font-mono">claim_name</code> 渲染成 PVC 卷挂进 runner Job；
-          PV/PVC（含 NFS）要先在集群里建好 —— 建法和常见误区看弹窗。
-        </span>
-        <Button
-          size="sm"
-          variant="ghost"
-          className="ml-auto"
-          data-testid="mounts-help-open"
-          onClick={() => setHelpOpen(true)}
-        >
-          NFS / PVC 怎么填？
-        </Button>
-      </div>
+      {/*
+        说明收进挂载点卡的卡头（不再单独一条带框横幅——页面只有一条记录时它比内容还大）。
+        testid 保留在卡头副标题上，help 入口是卡头里的描边按钮。
+      */}
 
       {/* NFS/PVC 说明弹窗：PV+PVC YAML（NFS 示例）+ 为什么不能直接填 NFS 地址 */}
       <Dialog
@@ -746,7 +731,7 @@ function MountsTab() {
         description="restricted PodSecurity 会以 restricted volume type “nfs” 拒绝建 Pod —— 这里只填集群里已存在的 PVC 名"
         footer={
           <>
-            <Button size="sm" variant="ghost" data-testid="copy-pv-pvc" onClick={() => void copyYaml()}>
+            <Button size="sm" variant="secondary" data-testid="copy-pv-pvc" onClick={() => void copyYaml()}>
               复制 PV + PVC YAML
             </Button>
             <Button size="sm" onClick={() => setHelpOpen(false)}>
@@ -781,13 +766,17 @@ function MountsTab() {
 
       <Card>
         <CardHeader
-          tone="info"
           title="挂载点"
-          sub="改动下次渲染生效"
+          sub={<span data-testid="mounts-explainer">claim_name 渲染成 PVC 卷挂进 runner Job；PV/PVC（含 NFS）要先在集群里建好</span>}
           actions={
-            <Button size="sm" icon={<Plus className="size-3" aria-hidden />} data-testid="new-mount" onClick={openCreate}>
-              新建挂载点
-            </Button>
+            <>
+              <Button size="sm" variant="secondary" data-testid="mounts-help-open" onClick={() => setHelpOpen(true)}>
+                NFS / PVC 怎么填？
+              </Button>
+              <Button size="sm" variant="primary" data-testid="new-mount" icon={<Plus className="size-3" aria-hidden />} onClick={openCreate}>
+                新建挂载点
+              </Button>
+            </>
           }
         />
 
@@ -865,7 +854,7 @@ function MountsTab() {
                           data-testid={`edit-mount-${mount.name}`}
                           onClick={() => openEdit(mount)}
                         >
-                          <Pencil className="size-3.5" aria-hidden />
+                          编辑
                         </Button>
                         <Button
                           size="sm"
@@ -874,7 +863,7 @@ function MountsTab() {
                           data-testid={`delete-mount-${mount.name}`}
                           onClick={() => setPendingDelete(mount)}
                         >
-                          <Trash2 className="size-3.5" aria-hidden />
+                          删除
                         </Button>
                       </span>
                     </TD>
@@ -884,9 +873,6 @@ function MountsTab() {
             </Table>
           </TableWrap>
         )}
-        <CardFooter>
-          <span>只读挂载是默认值：模型权重、数据集这类输入不该被 Runner 写坏。</span>
-        </CardFooter>
       </Card>
 
       {/* 新建 / 编辑 */}
@@ -1056,7 +1042,7 @@ function SecretsTab() {
         title="Secrets 引用"
         sub="只登记引用名"
         actions={
-          <Button size="sm" icon={<Plus className="size-3" aria-hidden />} onClick={() => setDraft({ ...EMPTY_SECRET })}>
+          <Button size="sm" variant="primary" icon={<Plus className="size-3" aria-hidden />} onClick={() => setDraft({ ...EMPTY_SECRET })}>
             登记引用
           </Button>
         }
@@ -1095,10 +1081,6 @@ function SecretsTab() {
           </Table>
         </TableWrap>
       )}
-
-      <CardFooter>
-        <span>值永远不经过前端：这里只有定位信息（namespace / secret_name / key）。</span>
-      </CardFooter>
 
       <Dialog
         open={draft !== null}
@@ -1158,10 +1140,10 @@ function AuditTab() {
       <CardHeader
         tone="muted"
         title="审计日志"
-        sub={`${rows.length} 条 · 只读`}
+        sub={`${rows.length} 条`}
         actions={
           <Select aria-label="按 action 过滤" value={action} onChange={(e) => setAction(e.target.value)} className="h-8 w-44">
-            <option value="">全部 action</option>
+            <option value="">全部动作</option>
             {actions.map((item) => (
               <option key={item} value={item}>
                 {item}
@@ -1196,11 +1178,7 @@ function AuditTab() {
                 <TR key={entry.id}>
                   <TD className="whitespace-nowrap text-2xs text-fg-3">{formatDateTime(entry.at)}</TD>
                   <TD className="text-fg">{entry.actor}</TD>
-                  <TD>
-                    <Badge tone={entry.role === 'admin' ? 'warn' : entry.role === 'operator' ? 'info' : 'muted'}>
-                      {entry.role}
-                    </Badge>
-                  </TD>
+                  <TD className="text-xs text-fg-2">{entry.role}</TD>
                   <TD className="font-mono text-2xs">{entry.action}</TD>
                   <TD className="font-mono text-2xs text-fg-3">{entry.object_type}</TD>
                   <TD className="font-mono text-2xs">{entry.object_id}</TD>
@@ -1210,9 +1188,6 @@ function AuditTab() {
           </Table>
         </TableWrap>
       )}
-      <CardFooter>
-        <span>审计只读；写操作的 actor/role 由服务端按会话写入。</span>
-      </CardFooter>
     </Card>
   )
 }

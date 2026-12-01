@@ -32,7 +32,7 @@ export interface NotFoundPageProps {
  */
 export function NotFoundPage({
   title = '这个地址没有对应的页面',
-  description = '可能是链接过期了，或者地址打错了。回到概览重新开始，或者去看看最近的 Task。',
+  description = '可能是链接过期了，或者地址打错了。',
 }: NotFoundPageProps) {
   useEffect(() => {
     const previous = document.title

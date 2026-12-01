@@ -1,8 +1,8 @@
 import { useId, useMemo, useState } from 'react'
 import * as Popover from '@radix-ui/react-popover'
-import { Check, Filter, Search } from 'lucide-react'
+import { Check, ChevronDown, Filter, Search } from 'lucide-react'
 import type { FacetBucket } from '@/api/types'
-import { Button } from '@/components/ui/button'
+import { Button, buttonClassName } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 
@@ -35,9 +35,15 @@ export interface FacetFilterProps {
   onApply: (values: string[]) => void
   /** 面板宽度 class */
   widthClass?: string
+  /**
+   * 带文字的触发器（卡头等"没有列名托底"的位置用）：描边小按钮「Runner ▾」。
+   * 表头里的漏斗有列名托底、且是 Excel 式筛选的通用记号，保持图标；
+   * 卡头里孤零零一个灰色漏斗会被当成装饰图标（识图审计：两位审阅者都点了名）。
+   */
+  labeled?: boolean
 }
 
-export function FacetFilter({ label, selected, buckets, renderValue, onApply, widthClass }: FacetFilterProps) {
+export function FacetFilter({ label, selected, buckets, renderValue, onApply, widthClass, labeled = false }: FacetFilterProps) {
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState<string[]>(selected)
   const [keyword, setKeyword] = useState('')
@@ -65,6 +71,21 @@ export function FacetFilter({ label, selected, buckets, renderValue, onApply, wi
   return (
     <Popover.Root open={open} onOpenChange={handleOpenChange}>
       <Popover.Trigger asChild>
+        {labeled ? (
+          <button
+            type="button"
+            data-testid={`facet-trigger-${label}`}
+            aria-label={`筛选${label}${active ? `（已选 ${selected.length} 项）` : ''}`}
+            aria-expanded={open}
+            aria-controls={open ? contentId : undefined}
+            title={active ? `${label}：已筛选 ${selected.length} 项` : `按${label}筛选`}
+            className={cn(buttonClassName({ size: 'sm', variant: 'secondary' }), 'gap-1.5')}
+          >
+            {label}
+            {active ? <span className="font-mono tabular-nums text-primary-text">{selected.length}</span> : null}
+            <ChevronDown className="size-3.5 text-fg-3" aria-hidden />
+          </button>
+        ) : (
         <button
           type="button"
           data-testid={`facet-trigger-${label}`}
@@ -74,14 +95,16 @@ export function FacetFilter({ label, selected, buckets, renderValue, onApply, wi
           title={active ? `${label}：已筛选 ${selected.length} 项` : `按${label}筛选`}
           className={cn(
             // 表头漏斗：命中区 24 → 28，外层再用 -m-1 p-1 把可点区域补到 32（不动表头行高）。
-        'ml-1 inline-flex size-8 shrink-0 items-center justify-center rounded-sm align-middle',
+            // 默认色比装饰点深一档：它是控件不是点缀，静置态也要能认出来。
+            'ml-1 inline-flex size-8 shrink-0 items-center justify-center rounded-sm align-middle',
             'outline-none transition-colors duration-150 hover:bg-line-soft',
             'focus-visible:ring-[3px] focus-visible:ring-ring/50',
-            active ? 'text-primary' : 'text-fg-3',
+            active ? 'text-primary' : 'text-fg-2',
           )}
         >
           <Filter className={cn('size-3.5', active && 'fill-current')} aria-hidden />
         </button>
+        )}
       </Popover.Trigger>
 
       <Popover.Portal>

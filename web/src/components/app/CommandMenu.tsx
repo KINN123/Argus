@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import * as RadixDialog from '@radix-ui/react-dialog'
 import { BookOpen, Boxes, Layers, Loader2, PlusCircle, Search, Server, ShieldCheck, Terminal, type LucideIcon } from 'lucide-react'
 import { api } from '@/api'
@@ -13,15 +13,18 @@ import { cn } from '@/lib/utils'
  * 命令面板（Ctrl / ⌘ + K）：全站唯一的"去哪儿 / 打开哪个"入口。
  *
  * 三组条目：
+ *  - **Task**：输入里带了 Task ID（`t-YYYYMMDD-XXXX`）就给"打开 Task"；另外列最近 6 个 Task
+ *    （按名称 / ID / 提交人过滤）。放在第一组——"打开某个 Task"是面板最高频的用途，
+ *    默认视图的「页面」组曾经把它挤到只剩两行（识图审计）；
  *  - 页面：与左侧导航同源（管理台只对 admin 出现，前端只做前置提示，权威仍是服务端 403）；
- *  - Task：输入里带了 Task ID（`t-YYYYMMDD-XXXX`）就给"打开 Task"；另外列最近 6 个 Task（按名称 / ID / 提交人过滤）；
  *  - Runner：输入非空时按名称 / 显示名 / 说明过滤目录，选中 = 打开目录页的详情抽屉（`/runners?open=`）。
  *
- * 匹配是大小写不敏感的 `includes`，不引第三方 fuzzy 库——中文名的"模糊"靠拼音，那是另一个工程。
- * 数据只在打开时取：Runner 目录会话内缓存一次，最近 Task 缓存 30 秒；关闭即清空输入。
+ * 匹配是大小写不敏感的 `includes`，不引第三方 fuzzy 库。数据只在打开时取：Runner 目录会话内缓存一次，
+ * 最近 Task 缓存 30 秒；Esc 两段式（有输入先清空，再按才是关闭），关闭即清空输入。
  *
  * 无障碍：`role="dialog"` + 焦点陷阱（Radix）、输入框是 `combobox`、列表是 `listbox`，
  * ↑↓ 移动 `aria-activedescendant`、Enter 执行、Esc 关闭并把焦点还回打开前的位置。
+ * 背景遮罩 55% + 轻微 blur：面板开着时背景的主按钮不该还在抢焦点（识图审计）。
  */
 
 interface CommandMenuApi {
@@ -44,12 +47,16 @@ interface CommandItem {
   icon?: LucideIcon
   status?: string
   keywords: string
+  /** 命中的是当前所在页：标「当前」，默认选中时跳过它 */
+  current?: boolean
   run: () => void
 }
 
 interface CommandGroup {
   label: string
   items: CommandItem[]
+  /** 空查询时页面组两列排（6 行会把 Task 组挤出首屏） */
+  dense?: boolean
 }
 
 /** Task ID 形态（views/README §4：`t-YYYYMMDD-XXXX`）——从输入里"捞"出来，允许前后有多余字符 */
@@ -69,14 +76,6 @@ const RECENT_TASK_LIMIT = 6
 const RUNNER_LIMIT = 8
 const TASKS_CACHE_MS = 30_000
 const optionDomId = (index: number) => `command-menu-option-${index}`
-
-function Kbd({ children }: { children: ReactNode }) {
-  return (
-    <kbd className="rounded-sm border border-line bg-surface-2 px-1.5 py-0.5 font-mono text-2xs leading-none text-fg-3">
-      {children}
-    </kbd>
-  )
-}
 
 export function CommandMenuProvider({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false)
@@ -113,13 +112,13 @@ export function CommandMenuProvider({ children }: { children: ReactNode }) {
 
 function CommandMenuDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const navigate = useNavigate()
+  const { pathname } = useLocation()
   const { auth } = useIdentity()
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const [tasks, setTasks] = useState<Task[]>([])
   const [runners, setRunners] = useState<Runner[]>([])
   const [loading, setLoading] = useState(false)
-  const inputRef = useRef<HTMLInputElement>(null)
   const previouslyFocused = useRef<HTMLElement | null>(null)
   /* Runner 目录会话内只取一次；最近 Task 缓存 30s，免得连开连关打一串请求 */
   const runnersRequest = useRef<Promise<Runner[]> | null>(null)
@@ -169,17 +168,6 @@ function CommandMenuDialog({ open, onOpenChange }: { open: boolean; onOpenChange
   const groups = useMemo<CommandGroup[]>(() => {
     const result: CommandGroup[] = []
 
-    const pages = NAV_ITEMS.filter((item) => (!item.minRole || hasRole(auth, item.minRole)) && match(`${item.label} ${item.keywords}`)).map(
-      (item) => ({
-        id: `page:${item.to}`,
-        label: item.label,
-        icon: item.icon,
-        keywords: item.keywords,
-        run: () => navigate(item.to),
-      }),
-    )
-    if (pages.length > 0) result.push({ label: '页面', items: pages })
-
     const taskId = TASK_ID_RE.exec(query)?.[0]
     const taskItems: CommandItem[] = []
     if (taskId) {
@@ -205,6 +193,22 @@ function CommandMenuDialog({ open, onOpenChange }: { open: boolean; onOpenChange
     }
     if (taskItems.length > 0) result.push({ label: 'Task', items: taskItems })
 
+    const pages = NAV_ITEMS.filter((item) => (!item.minRole || hasRole(auth, item.minRole)) && match(`${item.label} ${item.keywords}`)).map(
+      (item) => {
+        const target = item.to === '/' ? '/' : item.to
+        const current = target === '/' ? pathname === '/' || pathname.startsWith('/tasks/') || pathname.startsWith('/runs/') : pathname.startsWith(target)
+        return {
+          id: `page:${item.to}`,
+          label: item.label,
+          icon: item.icon,
+          keywords: item.keywords,
+          current,
+          run: () => navigate(item.to),
+        }
+      },
+    )
+    if (pages.length > 0) result.push({ label: '页面', items: pages, dense: !q })
+
     if (q) {
       const runnerItems = runners
         .filter((runner) => match(`${runner.name} ${runner.display_name ?? ''} ${runner.description ?? ''}`))
@@ -213,23 +217,30 @@ function CommandMenuDialog({ open, onOpenChange }: { open: boolean; onOpenChange
           id: `runner:${runner.name}`,
           label: runner.display_name || runner.name,
           hint: runner.name,
+          icon: Boxes,
           keywords: runner.name,
           run: () => navigate(`/runners?open=${encodeURIComponent(runner.name)}`),
         }))
       if (runnerItems.length > 0) result.push({ label: 'Runner', items: runnerItems })
     }
     return result
-  }, [auth, match, navigate, q, query, runners, tasks])
+  }, [auth, match, navigate, pathname, q, query, runners, tasks])
 
   const flat = useMemo(() => groups.flatMap((group) => group.items), [groups])
 
-  /* 结果集变了（输入变化 / 数据到达）→ 高亮回到第一项，且不越界 */
+  /* 结果集变了（输入变化 / 数据到达）→ 高亮回到第一条"不是当前页"的结果 */
   useEffect(() => {
     setActive(0)
   }, [q])
   useEffect(() => {
     if (active >= flat.length) setActive(0)
   }, [active, flat.length])
+  useEffect(() => {
+    if (flat[active]?.current) {
+      const firstForeign = flat.findIndex((item) => !item.current)
+      setActive(firstForeign === -1 ? 0 : firstForeign)
+    }
+  }, [active, flat])
 
   /* 高亮项滚进可视区 */
   useEffect(() => {
@@ -266,6 +277,7 @@ function CommandMenuDialog({ open, onOpenChange }: { open: boolean; onOpenChange
         event.preventDefault()
         run(active)
         break
+
       default:
         break
     }
@@ -274,11 +286,18 @@ function CommandMenuDialog({ open, onOpenChange }: { open: boolean; onOpenChange
   return (
     <RadixDialog.Root open={open} onOpenChange={onOpenChange}>
       <RadixDialog.Portal>
-        <RadixDialog.Overlay className="fixed inset-0 z-50 animate-fade-in bg-foreground/40" />
+        <RadixDialog.Overlay className="fixed inset-0 z-50 animate-fade-in bg-foreground/55 backdrop-blur-[2px]" />
         <RadixDialog.Content
           data-command-menu
           aria-label="命令面板"
           aria-describedby={undefined}
+          onEscapeKeyDown={(event) => {
+            // 两段式 Esc：有输入先清空输入（拦下这次 dismiss），空输入才关面板
+            if (query) {
+              event.preventDefault()
+              setQuery('')
+            }
+          }}
           onOpenAutoFocus={() => {
             // 记住打开前的焦点（Radix 在这之后才把焦点移进面板）；没有焦点就回页头的触发按钮
             const current = document.activeElement
@@ -299,7 +318,6 @@ function CommandMenuDialog({ open, onOpenChange }: { open: boolean; onOpenChange
           <div className="flex h-14 items-center gap-3 border-b border-line-soft px-4">
             <Search className="size-4 shrink-0 text-fg-3" aria-hidden />
             <input
-              ref={inputRef}
               role="combobox"
               aria-expanded="true"
               aria-controls="command-menu-listbox"
@@ -316,37 +334,43 @@ function CommandMenuDialog({ open, onOpenChange }: { open: boolean; onOpenChange
               className="h-full min-w-0 flex-1 bg-transparent text-sm text-fg outline-none placeholder:text-fg-3"
             />
             {loading ? <Loader2 className="size-3.5 shrink-0 animate-spin text-fg-3" aria-hidden /> : null}
-            <Kbd>Esc</Kbd>
           </div>
 
-          <div id="command-menu-listbox" role="listbox" aria-label="命令列表" className="max-h-[22rem] overflow-y-auto p-2">
+          <div id="command-menu-listbox" role="listbox" aria-label="命令列表" className="max-h-[24rem] overflow-y-auto p-2">
             {groups.map((group) => (
               <div key={group.label} role="group" aria-label={group.label}>
                 <div className="px-2 pb-1 pt-2 text-2xs font-medium text-fg-3">{group.label}</div>
-                {group.items.map((item) => {
-                  const index = flat.indexOf(item)
-                  return (
-                    <div
-                      key={item.id}
-                      id={optionDomId(index)}
-                      role="option"
-                      aria-selected={index === active}
-                      data-testid="command-menu-option"
-                      data-group={group.label}
-                      onMouseEnter={() => setActive(index)}
-                      onClick={() => run(index)}
-                      className={cn(
-                        'flex h-9 cursor-pointer items-center gap-3 rounded-md px-2 text-sm',
-                        index === active ? 'bg-surface-2 text-fg' : 'text-fg-2',
-                      )}
-                    >
-                      {item.icon ? <item.icon className="size-4 shrink-0 text-fg-3" aria-hidden /> : null}
-                      <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                      {item.status ? <TaskStatusDot status={item.status} className="shrink-0 text-2xs" /> : null}
-                      {item.hint ? <span className="max-w-[12rem] shrink-0 truncate font-mono text-2xs text-fg-3">{item.hint}</span> : null}
-                    </div>
-                  )
-                })}
+                <div className={cn(group.dense && 'grid grid-cols-2 gap-x-2')}>
+                  {group.items.map((item) => {
+                    const index = flat.indexOf(item)
+                    return (
+                      <div
+                        key={item.id}
+                        id={optionDomId(index)}
+                        role="option"
+                        aria-selected={index === active}
+                        data-testid="command-menu-option"
+                        data-group={group.label}
+                        onMouseEnter={() => setActive(index)}
+                        onClick={() => run(index)}
+                        className={cn(
+                          'flex h-9 cursor-pointer items-center gap-3 rounded-md px-2 text-sm',
+                          index === active
+                            ? 'bg-surface-2 text-fg shadow-[inset_2px_0_0_var(--color-primary)]'
+                            : 'text-fg-2',
+                        )}
+                      >
+                        {item.icon ? <item.icon className="size-4 shrink-0 text-fg-3" aria-hidden /> : null}
+                        <span className="min-w-0 flex-1 truncate">
+                          {item.label}
+                          {item.current ? <span className="ml-1.5 text-2xs text-fg-3">当前页</span> : null}
+                        </span>
+                        {item.status ? <TaskStatusDot status={item.status} className="shrink-0 text-2xs" /> : null}
+                        {item.hint ? <span className="max-w-[11rem] shrink-0 truncate font-mono text-2xs text-fg-3">{item.hint}</span> : null}
+                      </div>
+                    )
+                  })}
+                </div>
               </div>
             ))}
             {flat.length === 0 ? (
@@ -356,21 +380,9 @@ function CommandMenuDialog({ open, onOpenChange }: { open: boolean; onOpenChange
             ) : null}
           </div>
 
-          <div className="flex items-center gap-4 border-t border-line-soft px-4 py-2 text-2xs text-fg-3">
-            <span className="flex items-center gap-1">
-              <Kbd>↑</Kbd>
-              <Kbd>↓</Kbd> 选择
-            </span>
-            <span className="flex items-center gap-1">
-              <Kbd>Enter</Kbd> 打开
-            </span>
-            <span className="flex items-center gap-1">
-              <Kbd>Esc</Kbd> 关闭
-            </span>
-            <span className="ml-auto flex items-center gap-1">
-              <Kbd>Ctrl</Kbd>
-              <Kbd>K</Kbd>
-            </span>
+          {/* 一行灰字说明，不用键帽——描边小胶囊长得像按钮（识图审计） */}
+          <div className="border-t border-line-soft px-4 py-2 text-2xs text-fg-3">
+            ↑↓ 选择 · Enter 打开 · Esc {q ? '清空' : '关闭'}
           </div>
         </RadixDialog.Content>
       </RadixDialog.Portal>

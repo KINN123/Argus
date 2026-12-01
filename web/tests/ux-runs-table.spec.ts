@@ -56,11 +56,12 @@ test('① 分页栏：共 N 条 / 每页条数 / 页码 / 下一页都进 URL', 
   const totalNumber = Number((await total.innerText()).replace(/\D/g, ''))
   expect(totalNumber).toBeGreaterThan(10)
 
-  // 默认 20/页 → 1 页；切到 10/页 → URL 带 page_size 且回第 1 页
-  await expect(page.getByTestId('pagination-page')).toContainText('/')
+  // 默认 20/页（mock 共 12 条 → 单页，翻页控件按"没有第 2 页就不画"收敛掉）；
+  // 切到 10/页 → URL 带 page_size 且回第 1 页，这时才有页码与翻页
   await page.getByTestId('page-size').selectOption('10')
   await expect(page).toHaveURL(/page_size=10/)
   await expect(page).not.toHaveURL(/\bpage=/)
+  await expect(page.getByTestId('pagination-page')).toContainText('/')
   // 请求是异步的（URL 先变），CI 负载下要等一拍——直接读数组会拿到 undefined（曾两次在 CI 抖红）
   await expect
     .poll(
@@ -188,21 +189,20 @@ test('④ 空结果态：筛选到没有数据时给出空态与「清除过滤�
   await expect(page.locator('tbody tr').first()).toBeVisible()
 })
 
-test('⑤ q 只在本页内查找：输入框写明「在当前页查找」，且不改变 total', async ({ page }) => {
+test('⑤ q 只在本页内查找：命中提示写明范围，且不改变 total', async ({ page }) => {
   await page.goto('/?page_size=10')
   await expect(page.getByTestId('pagination-total')).toBeVisible({ timeout: 15_000 })
   const totalBefore = await page.getByTestId('pagination-total').innerText()
 
-  const search = page.getByLabel('在当前页查找名称 / ID')
+  const search = page.getByLabel('搜索名称 / ID')
   await expect(search).toBeVisible()
   await expect(page.getByText('筛选本页已加载的 Run')).toHaveCount(0)
 
   await search.fill('qwen3')
   await expect(page).toHaveURL(/q=qwen3/)
-  // 范围说明在输入框旁的标题行就可见（#113：不能只靠 title 属性事后解释）
-  await expect(page.getByText(/在当前页 \d+ 条内查找「qwen3」/)).toBeVisible()
-  // 页内命中提示出现，但 total 不变（服务端没有全文搜索）
+  // 范围说明在表格下方的命中提示行（#113：不能只靠 title 属性事后解释）
   await expect(page.getByTestId('search-scope-note')).toBeVisible()
+  await expect(page.getByTestId('search-scope-note')).toContainText('本页 10 条里命中')
   await expect(page.getByTestId('search-scope-note')).toContainText('页内查找，不跨页')
   await expect(page.getByTestId('pagination-total')).toHaveText(totalBefore)
 })
@@ -213,7 +213,7 @@ test('⑤b 搜其它页才存在的完整 Task ID：空态说明范围，不谎�
   await expect(page.getByTestId('pagination-total')).toBeVisible({ timeout: 15_000 })
   const totalBefore = await page.getByTestId('pagination-total').innerText()
 
-  const search = page.getByLabel('在当前页查找名称 / ID')
+  const search = page.getByLabel('搜索名称 / ID')
   await search.fill('t-20261104-0011')
   await expect(page).toHaveURL(/q=t-20261104-0011/)
 
@@ -244,7 +244,7 @@ test('⑤c 关键字 + 列筛选同时存在：空态两种条件都提到（#11
   await page.goto('/?submitter=不存在的提交人&page_size=10')
   await expect(page.getByTestId('tasks-empty')).toBeVisible({ timeout: 15_000 })
 
-  const search = page.getByLabel('在当前页查找名称 / ID')
+  const search = page.getByLabel('搜索名称 / ID')
   await search.fill('qwen3')
   const empty = page.getByTestId('tasks-empty')
   await expect(empty).toContainText('当前页没有匹配「qwen3」的 Task')

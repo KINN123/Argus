@@ -171,16 +171,12 @@ export function ApiPage() {
             </div>
           }
         />
-        <CardBody className="flex flex-wrap items-center gap-3 text-2xs text-fg-3">
+        <CardBody className="flex flex-wrap items-center gap-3 text-xs text-fg-3">
           <span data-testid="api-endpoint-count">共 {operations.length} 个端点</span>
           <span aria-hidden>·</span>
           <span>
             {groups.length} 个分组
             {keyword ? ` · 当前匹配 ${shown} 个` : ''}
-          </span>
-          <span className="ml-auto">
-            本页数据来自 <code className="font-mono">server/api/openapi.yaml</code>（构建前由{' '}
-            <code className="font-mono">scripts/sync-spec.mjs</code> 同步，未手抄）
           </span>
         </CardBody>
       </Card>

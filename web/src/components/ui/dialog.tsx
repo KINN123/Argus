@@ -17,9 +17,17 @@ export interface DialogProps {
   description?: ReactNode
   children?: ReactNode
   footer?: ReactNode
+  /** 头部右侧的动作（下载 / 主要按钮…），与标题同一行 */
+  headerActions?: ReactNode
   size?: keyof typeof SIZES
   /** 关闭按钮与 Esc 是否可用（提交中可关掉地板） */
   dismissible?: boolean
+  /**
+   * 打开后焦点落在哪里：默认是**面板本身**（没有焦点环）；表单类弹窗传 `field` 落到第一个输入控件。
+   * Radix 默认聚焦第一个可聚焦元素 = 右上角「关闭 ×」，一打开就给关闭钮套一圈焦点环，
+   * 首视被引向"关闭"（识图审计：文件弹窗的唯一蓝元素就是它）。
+   */
+  initialFocus?: 'panel' | 'field'
 }
 
 /**
@@ -40,11 +48,14 @@ export function Dialog({
   description,
   children,
   footer,
+  headerActions,
   size = 'md',
   dismissible = true,
+  initialFocus = 'panel',
 }: DialogProps) {
   const titleId = useId()
   const descId = useId()
+  const contentRef = useRef<HTMLDivElement>(null)
   /**
    * 焦点归还：本组件的触发按钮在调用点，不是 `Dialog.Trigger`，
    * Radix 内部的 `triggerRef` 因此是空的（关闭时它 preventDefault 后无处可还，焦点会掉到 body）。
@@ -72,13 +83,26 @@ export function Dialog({
       }}
     >
       <RadixDialog.Portal>
-        <RadixDialog.Overlay className="fixed inset-0 z-50 animate-fade-in bg-foreground/40" />
+        <RadixDialog.Overlay className="fixed inset-0 z-50 animate-fade-in bg-foreground/50 backdrop-blur-[2px]" />
         <RadixDialog.Content
+          ref={contentRef}
+          tabIndex={-1}
           /* 显式写出来：背景对读屏软件必须不可达（Radix 默认也会给，但别被透传的属性盖掉） */
           aria-modal="true"
           aria-labelledby={titleId}
           /* 没有 description 时必须显式置空，否则 Radix 会告警「缺 Description」 */
           aria-describedby={description ? descId : undefined}
+          onOpenAutoFocus={(event) => {
+            // 焦点落在面板（或第一个输入控件），不落在右上角的关闭按钮上
+            event.preventDefault()
+            const content = contentRef.current
+            if (!content) return
+            const target =
+              initialFocus === 'field'
+                ? (content.querySelector<HTMLElement>('input:not([type="checkbox"]):not([type="radio"]), select, textarea') ?? content)
+                : content
+            target.focus({ preventScroll: true })
+          }}
           onCloseAutoFocus={(event) => {
             const target = lastOutsideFocusRef.current
             if (!target || !target.isConnected) return
@@ -96,7 +120,7 @@ export function Dialog({
           }}
           className={cn(
             'fixed left-1/2 top-1/2 z-50 flex max-h-[calc(100vh-3rem)] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2',
-            'animate-fade-in flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-overlay',
+            'animate-fade-in flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-overlay outline-none',
             SIZES[size],
             size === 'xl' && 'h-[calc(100vh-3rem)]',
           )}
@@ -112,6 +136,7 @@ export function Dialog({
                 </RadixDialog.Description>
               ) : null}
             </div>
+            {headerActions ? <div className="flex shrink-0 items-center gap-2">{headerActions}</div> : null}
             {dismissible ? (
               <RadixDialog.Close asChild>
                 <button

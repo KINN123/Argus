@@ -15,7 +15,7 @@ test('直接打开文件 URL：Task 详情背景 + 大弹窗，Esc 返回 Task',
   const dialog = page.getByRole('dialog')
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText(path)
-  await expect(dialog).toContainText('attempt #1')
+  await expect(dialog).toContainText('attempt 1')
   await expect(dialog).toContainText('seq 1')
   await expect(page.getByTestId('task-result-verdict')).toBeAttached()
   const box = await dialog.boundingBox()

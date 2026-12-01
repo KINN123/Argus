@@ -39,7 +39,7 @@ test('B 全站无右栏（D-62）：所有页面都是两列，概览把队列�
   await page.goto('/')
   await expect(page.getByText('进行中 Task')).toBeVisible()
   await expect(page.locator('aside[aria-label="辅助信息"]')).toHaveCount(0)
-  await expect(page.getByTestId('queue-summary')).toContainText('排队中的 runner')
+  await expect(page.getByTestId('queue-summary')).toContainText('排队中的 Runner')
   await expect(page.getByTestId('queue-summary').getByTestId('queue-link')).toBeVisible()
   await expect(page.getByText('全部 Task')).toBeVisible()
   await expect(page.getByTestId('pagination-total')).toBeVisible()

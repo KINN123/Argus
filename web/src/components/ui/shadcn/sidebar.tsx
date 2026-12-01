@@ -183,7 +183,8 @@ export function Sidebar({
           data-sidebar="sidebar"
           data-slot="sidebar"
           data-mobile="true"
-          className="w-(--sidebar-width) max-w-none bg-surface p-0 text-fg [&>button]:hidden"
+          /* 保留自带的 ✕（2026-12-01 审计：移动端抽屉没有任何可见的关闭控件，只能猜着点遮罩） */
+          className="w-(--sidebar-width) max-w-none bg-surface p-0 text-fg"
           style={{ '--sidebar-width': SIDEBAR_WIDTH_MOBILE } as React.CSSProperties}
           side={side}
         >

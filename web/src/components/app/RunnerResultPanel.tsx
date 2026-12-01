@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowUpRight, Download } from 'lucide-react'
+import { ArrowUpRight, ChevronRight, Download } from 'lucide-react'
 import { api } from '@/api'
 import { toApiError } from '@/api/client'
 import type { ApiErrorBody, Artifact, RunnerExecution } from '@/api/types'
@@ -247,38 +247,50 @@ export function RunnerResultPanel({
 
   return (
     <div data-testid={`runner-result-${runner.seq}`} className="border-t border-line-soft first:border-t-0">
+      {/* 整行可点：行尾常驻 chevron 是"能展开"的记号（不只靠 hover）；名称不用链接色——链接色留给真跳转 */}
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
-        className="flex w-full items-center justify-between gap-4 px-1 py-3 text-left"
+        className="group flex w-full items-center justify-between gap-4 py-3 pl-1 pr-0 text-left transition-colors duration-150 hover:bg-line-soft/60"
       >
         <span className="flex min-w-0 items-start gap-2.5">
-          <span className="mt-1 text-fg-3 transition-transform" style={{ transform: open ? 'rotate(90deg)' : 'none' }} aria-hidden>▸</span>
           <span className="min-w-0">
             <span className="flex flex-wrap items-center gap-2.5">
-              <span className="text-sm font-medium text-fg"><span className="mr-1.5 font-mono text-2xs text-fg-3">#{runner.seq}</span>{runner.name}</span>
+              <span className="text-sm font-medium text-fg"><span className="mr-1.5 font-mono text-2xs font-normal text-fg-3">#{runner.seq}</span>{runner.name}</span>
               <RunnerStatusBadge status={runner.status} />
             </span>
-            <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs leading-4 text-fg-3">
-              <span className="font-mono">{runner.runner_name}@{runner.runner_version}</span>
-              <span aria-hidden>·</span><span>{runnerDuration(runner)}</span>
+            <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-fg-3">
+              <span>{runnerDuration(runner)}</span>
               <span aria-hidden>·</span>
-              <span>{found.html ? 'result.html' : found.csv ? 'result.csv' : runner.result_ref ? 'result.json' : roleArtifacts.length > 0 ? `产物 ${roleArtifacts.length} 份` : '无结果文件'}</span>
+              <span className="font-mono">{runner.runner_name}@{runner.runner_version}</span>
+              {found.html || found.csv || runner.result_ref ? (
+                <>
+                  <span aria-hidden>·</span>
+                  <span>{found.html ? 'result.html' : found.csv ? 'result.csv' : 'result.json'}</span>
+                </>
+              ) : roleArtifacts.length > 0 ? (
+                <>
+                  <span aria-hidden>·</span>
+                  <span>{roleArtifacts.length} 个产物文件</span>
+                </>
+              ) : null}
             </span>
           </span>
         </span>
-        <span className="shrink-0 text-xs text-primary-text">{picked ? '查看结果' : '展开详情'}<span className="ml-1" aria-hidden>↗</span></span>
+        <span className="flex shrink-0 items-center gap-2">
+          <ChevronRight
+            className={cn('size-4 text-fg-3 transition-transform', open && 'rotate-90')}
+            aria-hidden
+          />
+        </span>
       </button>
       {open ? (
-        <div className={cn('mb-1 ml-6 flex flex-col gap-3 border-l border-line-soft px-4 pb-4 pt-1')}>
+        <div className="mb-2 ml-6 flex flex-col gap-3 border-l-2 border-line-soft px-4 pb-4 pt-1">
           {runner.error ? (
-            <div className="flex flex-wrap items-center gap-2 rounded-md border border-danger/25 bg-danger-weak px-3 py-2 text-2xs">
-              <Badge tone="err" className="font-mono">
-                {runner.error.code}
-              </Badge>
-              <span className="text-fg">{stripErrorCodePrefix(runner.error.code, runner.error.message)}</span>
-              {runner.error.retryable ? <Badge tone="warn">可重试</Badge> : null}
+            <div className="flex flex-wrap items-center gap-2 border-l-[3px] border-danger py-0.5 pl-3 text-xs">
+              <span className="font-mono text-danger-text">{runner.error.code}</span>
+              <span className="min-w-0 flex-1 text-fg">{stripErrorCodePrefix(runner.error.code, runner.error.message)}</span>
             </div>
           ) : null}
 
@@ -289,16 +301,16 @@ export function RunnerResultPanel({
           ) : runner.result_ref ? (
             <JsonResultBody taskId={taskId} runner={runner} attemptNo={attemptNo} />
           ) : isTestRole ? (
-            <p className="text-2xs leading-[16px] text-fg-3">没有产出结果文件，以日志与产物为准。</p>
+            <p className="text-xs text-fg-3">无结果文件</p>
           ) : (
-            <dl className="grid gap-x-8 gap-y-2 rounded-md border border-line-soft bg-surface-2 px-3 py-2 text-2xs sm:grid-cols-2">
+            <dl className="grid gap-x-8 gap-y-1.5 text-xs sm:grid-cols-2">
               <div className="flex gap-2">
                 <dt className="shrink-0 text-fg-3">输入</dt>
                 <dd className="min-w-0 break-all font-mono text-fg-2">
                   {runner.input_ref ? (
                     <Link
                       to={`/tasks/${encodeURIComponent(taskId)}/file?path=${encodeURIComponent(runner.input_ref)}&attempt=${attemptNo}&seq=${runner.seq}`}
-                      className="hover:underline"
+                      className="text-primary-text hover:underline"
                     >
                       {runner.input_ref}
                     </Link>
@@ -313,7 +325,7 @@ export function RunnerResultPanel({
                   {runner.exports_ref ? (
                     <Link
                       to={`/tasks/${encodeURIComponent(taskId)}/file?path=${encodeURIComponent(runner.exports_ref)}&attempt=${attemptNo}&seq=${runner.seq}`}
-                      className="hover:underline"
+                      className="text-primary-text hover:underline"
                     >
                       {runner.exports_ref}
                     </Link>
@@ -350,13 +362,13 @@ export function RunnerResultPanel({
               <>
                 <Link
                   to={`/tasks/${encodeURIComponent(taskId)}/file?path=${encodeURIComponent(picked.path)}&attempt=${attemptNo}&seq=${runner.seq}`}
-                  className={buttonClassName({ size: 'sm', variant: 'ghost' })}
+                  className={buttonClassName({ size: 'sm', variant: 'secondary' })}
                 >
-                  查看 <ArrowUpRight className="size-3" aria-hidden />
+                  查看 ↗
                 </Link>
                 <button
                   type="button"
-                  className={buttonClassName({ size: 'sm', variant: 'ghost' })}
+                  className={buttonClassName({ size: 'sm', variant: 'secondary' })}
                   disabled={downloading}
                   onClick={() => void download()}
                 >
@@ -366,9 +378,9 @@ export function RunnerResultPanel({
             ) : null}
             <Link
               to={`/tasks/${encodeURIComponent(taskId)}/file?path=${encodeURIComponent(runner.log_ref ?? `attempts/${attemptNo}/runners/${runner.seq}/logs/stdout.log`)}&attempt=${attemptNo}&seq=${runner.seq}`}
-              className={buttonClassName({ size: 'sm', variant: 'ghost' })}
+              className={buttonClassName({ size: 'sm', variant: 'secondary' })}
             >
-              看日志 <ArrowUpRight className="size-3" aria-hidden />
+              日志 <ArrowUpRight className="size-3" aria-hidden />
             </Link>
           </div>
         </div>

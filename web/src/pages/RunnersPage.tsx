@@ -1,11 +1,10 @@
 import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, ChevronRight } from 'lucide-react'
 import { api } from '@/api'
 import type { Runner, RunnerRole } from '@/api/types'
 import { RunnerDrawer } from '@/components/app/RunnerDrawer'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import { Card, CardHeader } from '@/components/ui/card'
 import { Segmented } from '@/components/ui/segmented'
 import { TableSkeleton } from '@/components/ui/skeleton'
@@ -142,14 +141,16 @@ export function RunnersPage() {
             <Table>
               <THead>
                 <TR className="hover:bg-transparent">
-                  <TH>名称</TH>
+                  <TH>Runner</TH>
                   <TH>版本</TH>
                   <TH>角色</TH>
                   <TH>失败策略</TH>
-                  <TH>输入格式</TH>
-                  <TH>独占 Endpoint</TH>
+                  <TH>输入</TH>
+                  <TH>独占</TH>
                   <TH>参数</TH>
-                  <TH className="text-right">操作</TH>
+                  <TH className="w-8">
+                    <span className="sr-only">打开</span>
+                  </TH>
                 </TR>
               </THead>
               <TBody>
@@ -157,98 +158,100 @@ export function RunnersPage() {
                   const runner = group.latest
                   const isOpen = Boolean(expanded[group.name])
                   return [
-                    <TR key={`${group.name}-latest`}>
-                      <TD className="min-w-[13rem]">
-                        {/* 名称格 = 主行显示名 + 副行 mono 名（与概览 Task 列同一口径），整格可点开抽屉 */}
+                    /* 整行可点（鼠标）+ 名称格是键盘 / 读屏入口（accessible name 带「详情」） */
+                    <TR
+                      key={`${group.name}-latest`}
+                      className="cursor-pointer"
+                      onClick={(event) => {
+                        const target = event.target as HTMLElement | null
+                        if (target?.closest('button, a, input, label')) return
+                        setOpenName(group.name)
+                      }}
+                    >
+                      <TD className="min-w-[14rem]">
                         <button
                           type="button"
                           onClick={() => setOpenName(group.name)}
+                          aria-label={`查看 ${runner.display_name || group.name} 详情`}
                           title={`查看 ${runner.display_name || group.name} 的参数与详情`}
-                          className="group block max-w-[18rem] text-left"
+                          className="group block max-w-[18rem] text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
                         >
-                          <span className="block truncate text-sm font-medium leading-5 text-fg group-hover:text-primary-text group-hover:underline">
-                            {runner.display_name || group.name}
+                          <span className="flex items-center gap-1.5">
+                            <span className="truncate text-sm font-medium leading-5 text-fg group-hover:text-primary-text group-hover:underline">
+                              {runner.display_name || group.name}
+                            </span>
+                            {runner.retired ? <Badge tone="warn">已退役</Badge> : null}
                           </span>
-                          <span className="block truncate font-mono text-2xs font-normal leading-4 text-fg-3">{group.name}</span>
+                          <span className="block truncate font-mono text-2xs font-normal leading-4 text-fg-3">
+                            {group.name}
+                            <span className="font-sans"> · {runner.parameters.length} 个参数</span>
+                          </span>
                         </button>
                       </TD>
                       <TD>
                         <button
                           type="button"
                           data-testid="runner-version"
-                          className="inline-flex h-8 items-center rounded-sm font-mono text-2xs text-primary underline-offset-2 hover:underline"
+                          className="inline-flex h-8 items-center font-mono text-xs text-fg-2 underline-offset-2 hover:text-fg hover:underline"
                           onClick={() => setOpenName(group.name)}
                         >
                           {runner.version}
                         </button>
-                        {runner.retired ? <Badge tone="muted" className="ml-1.5">已退役</Badge> : null}
+                        {group.older.length > 0 ? (
+                          <button
+                            type="button"
+                            data-testid="toggle-older-versions"
+                            aria-expanded={isOpen}
+                            onClick={() => setExpanded((prev) => ({ ...prev, [group.name]: !prev[group.name] }))}
+                            className="ml-2 inline-flex h-8 items-center gap-1 text-2xs text-fg-3 hover:text-fg"
+                          >
+                            <ChevronDown
+                              className={cn('size-3 transition-transform duration-150', isOpen && 'rotate-180')}
+                              aria-hidden
+                            />
+                            另有 {group.older.length} 个历史版本
+                          </button>
+                        ) : null}
                       </TD>
                       <TD>
                         <Badge tone={ROLE_TONE[runner.role]} data-testid="runner-role">
                           {runner.role}
                         </Badge>
                         {runner.clean_runner ? (
-                          <Badge tone="muted" className="ml-1.5" data-testid="runner-clean-pair">
+                          <span className="ml-2 text-2xs text-fg-3" data-testid="runner-clean-pair">
                             clean: {runner.clean_runner}
-                          </Badge>
+                          </span>
                         ) : null}
                       </TD>
+                      <TD className={cn('text-xs', runner.on_failure === 'abort_task' ? 'font-medium text-warn-text' : 'text-fg-2')}>
+                        {runner.on_failure}
+                      </TD>
+                      <TD className="text-xs text-fg-2">{runner.input_format}</TD>
+                      <TD className="text-xs text-fg-3">{runner.exclusive ? '是' : '否'}</TD>
+                      <TD className="tabular-nums text-xs text-fg-3">{runner.parameters.length}</TD>
                       <TD>
-                        <Badge tone={runner.on_failure === 'abort_task' ? 'warn' : 'muted'}>{runner.on_failure}</Badge>
-                      </TD>
-                      <TD>
-                        <Badge tone={runner.input_format === 'jsonl' ? 'info' : 'muted'}>{runner.input_format}</Badge>
-                      </TD>
-                      <TD className={cn('text-2xs', runner.exclusive ? 'text-fg' : 'text-fg-3')}>
-                        {runner.exclusive ? '是' : '否'}
-                      </TD>
-                      <TD className="tabular-nums">{runner.parameters.length}</TD>
-                      <TD className="flex flex-wrap items-center justify-end gap-1.5 text-right">
-                        {group.older.length > 0 ? (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            data-testid="toggle-older-versions"
-                            aria-expanded={isOpen}
-                            onClick={() => setExpanded((prev) => ({ ...prev, [group.name]: !prev[group.name] }))}
-                            icon={
-                              <ChevronDown
-                                className={cn('size-3 transition-transform duration-150', isOpen && 'rotate-180')}
-                                aria-hidden
-                              />
-                            }
-                          >
-                            另有 {group.older.length} 个历史版本
-                          </Button>
-                        ) : null}
-                        <Button size="sm" variant="ghost" onClick={() => setOpenName(group.name)}>
-                          详情
-                        </Button>
+                        <span className="text-fg-3" aria-hidden>
+                          <ChevronRight className="size-4" />
+                        </span>
                       </TD>
                     </TR>,
 
                     ...(isOpen
                       ? group.older.map((old) => (
-                          <TR key={`${group.name}-${old.version}`} className="bg-surface-2/60">
-                            <TD className="pl-6 text-2xs text-fg-3">↳ {group.name}</TD>
+                          <TR key={`${group.name}-${old.version}`} className="bg-surface-2/60 hover:bg-transparent">
+                            <TD className="pl-6 text-xs text-fg-3">↳ {group.name}</TD>
                             <TD>
-                              <span className="font-mono text-2xs text-fg-2">{old.version}</span>
-                              <Badge tone="muted" className="ml-1.5">
-                                已退役
-                              </Badge>
+                              <span className="font-mono text-xs text-fg-2">{old.version}</span>
+                              {old.retired ? <span className="ml-1.5 text-2xs text-warn-text">已退役</span> : null}
                             </TD>
                             <TD>
                               <Badge tone={ROLE_TONE[old.role]}>{old.role}</Badge>
                             </TD>
-                            <TD>
-                              <Badge tone={old.on_failure === 'abort_task' ? 'warn' : 'muted'}>{old.on_failure}</Badge>
-                            </TD>
-                            <TD>
-                              <Badge tone="muted">{old.input_format}</Badge>
-                            </TD>
-                            <TD className="text-2xs text-fg-3">{old.exclusive ? '是' : '否'}</TD>
-                            <TD className="tabular-nums">{old.parameters.length}</TD>
-                            <TD className="text-right text-2xs text-fg-3">
+                            <TD className="text-xs text-fg-2">{old.on_failure}</TD>
+                            <TD className="text-xs text-fg-2">{old.input_format}</TD>
+                            <TD className="text-xs text-fg-3">{old.exclusive ? '是' : '否'}</TD>
+                            <TD className="tabular-nums text-xs text-fg-3">{old.parameters.length}</TD>
+                            <TD className="text-xs text-fg-3" colSpan={2}>
                               目录里已移除；历史 Task 仍按 name@version 引用
                             </TD>
                           </TR>

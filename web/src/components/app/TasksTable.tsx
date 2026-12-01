@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { Search, X } from 'lucide-react'
+import { ChevronRight, Search, X } from 'lucide-react'
 import type { ColumnDef } from '@tanstack/react-table'
 import { api } from '@/api'
 import { toApiError } from '@/api/client'
@@ -294,7 +294,7 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
         id: 'submitter',
         header: FACET_LABEL.submitter,
         meta: {
-          className: 'hidden whitespace-nowrap min-[1440px]:table-cell',
+          className: 'whitespace-nowrap',
           filter: (
             <FacetFilter
               label={FACET_LABEL.submitter}
@@ -317,6 +317,16 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
           </span>
         ),
       },
+      {
+        id: 'open',
+        header: () => <span className="sr-only">打开</span>,
+        meta: { className: 'w-8' },
+        cell: () => (
+          <span className="text-fg-3" aria-hidden>
+            <ChevronRight className="size-4" />
+          </span>
+        ),
+      },
     ],
     // facets / filters 变了要重建表头（下拉里的计数与勾选态跟着变）
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -329,28 +339,15 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
         <CardHeader
           tone="ok"
           title="全部 Task"
-          sub={
-            loading
-              ? '加载中…'
-              : search
-                ? `共 ${total} 条 · 在当前页 ${items.length} 条内查找「${search}」：命中 ${visible.length} 条`
-                : `共 ${total} 条 · 第 ${Math.min(page, totalPages)} / ${totalPages} 页`
-          }
+          sub={loading ? '加载中…' : undefined}
           actions={
             <div className="flex flex-wrap items-center gap-2">
-              <span className="min-[1440px]:hidden">
-                <FacetFilter
-                  label={FACET_LABEL.submitter}
-                  selected={filters.submitter}
-                  buckets={facets?.submitter ?? []}
-                  onApply={(values) => applyFacet('submitter', values)}
-                />
-              </span>
               <FacetFilter
                 label={FACET_LABEL.runner}
                 selected={filters.runner}
                 buckets={facets?.runner ?? []}
                 onApply={(values) => applyFacet('runner', values)}
+                labeled
               />
               <div className="relative">
                 <Search
@@ -365,12 +362,17 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
                     updateQuery({ q: event.target.value }, { resetPage: true })
                   }}
                   onKeyDown={(event) => {
-                    if (event.key === 'Escape' && search) updateQuery({ q: null }, { resetPage: true })
+                    // Esc 清空：不读闭包里的 search——setSearchParams 是 transition，
+                    // 刚打完字的那一刻闭包里还是旧值（实测 guard 会静默失效）；删一个不存在的键无害。
+                    if (event.key === 'Escape') {
+                      if (searchDraft) setSearchDraft('')
+                      updateQuery({ q: null }, { resetPage: true })
+                    }
                   }}
-                  placeholder="在当前页查找名称 / ID"
-                  aria-label="在当前页查找名称 / ID"
-                  title="查找只在当前页内进行，不跨页；按 / 快速聚焦"
-                  className="h-9 w-72 pl-9"
+                  placeholder="搜索名称 / ID"
+                  aria-label="搜索名称 / ID"
+                  title="只在当前页内查找（契约没有跨页搜索）；按 / 快速聚焦"
+                  className="h-9 w-60 pl-9"
                 />
               </div>
             </div>
@@ -378,18 +380,17 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
         />
 
         {anyFilter ? (
-          <div className="flex flex-wrap items-center gap-2 border-b border-line-soft bg-surface-2 px-5 py-2 text-2xs text-fg-3">
-            <span>已应用的筛选：</span>
+          <div className="flex flex-wrap items-center gap-2 border-b border-line-soft px-5 py-2 text-xs text-fg-3">
             {activeChips.map((chip) => (
               <button
                 key={`${chip.key}-${chip.value}`}
                 type="button"
                 onClick={() => applyFacet(chip.key, filters[chip.key].filter((value) => value !== chip.value))}
-                aria-label={`清除 ${FACET_LABEL[chip.key]} 过滤 ${chip.value}`}
-                className="inline-flex h-6 items-center gap-1 rounded-full border border-line bg-surface px-2 text-fg-2 transition-colors hover:border-line-strong hover:text-fg"
+                aria-label={`清除${FACET_LABEL[chip.key]}筛选 ${chip.value}`}
+                className="inline-flex h-6 items-center gap-1 rounded-full border border-line bg-surface px-2 text-xs text-fg-2 transition-colors hover:border-line-strong hover:text-fg"
               >
-                <span className="font-mono">
-                  {FACET_LABEL[chip.key]}：{chip.value}
+                <span>
+                  {FACET_LABEL[chip.key]}：{chip.key === 'status' ? taskStatusMeta(chip.value).label : chip.value}
                 </span>
                 <X className="size-3" aria-hidden />
               </button>
@@ -399,15 +400,15 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
                 type="button"
                 onClick={() => updateQuery({ q: null })}
                 aria-label="清除页内查找"
-                className="inline-flex h-6 items-center gap-1 rounded-full border border-line bg-surface px-2 text-fg-2 transition-colors hover:border-line-strong hover:text-fg"
+                className="inline-flex h-6 items-center gap-1 rounded-full border border-line bg-surface px-2 text-xs text-fg-2 transition-colors hover:border-line-strong hover:text-fg"
               >
-                <span className="font-mono">当前页查找：{search}</span>
+                <span>搜索：{search}</span>
                 <X className="size-3" aria-hidden />
               </button>
             ) : null}
             <Button
               size="sm"
-              variant="ghost"
+              variant="secondary"
               className="ml-auto"
               data-testid="clear-all-filters"
               onClick={() =>

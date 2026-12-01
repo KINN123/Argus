@@ -21,47 +21,47 @@ const COPY: Record<string, ErrorCopy> = {
   DEPLOY_FAILED: {
     stage: '服务部署失败',
     explain: '部署 runner 以失败退出，服务没有就绪，本次测试没有执行。',
-    next: '先看部署 runner 日志里的失败原因（部署方返回 / 参数问题），修正部署描述后重试。',
+    next: '修正部署描述后重试；部署日志里有部署方返回的失败原因。',
   },
   DEPLOY_BLOCKED: {
     stage: '服务部署被阻塞',
     explain: '部署方长时间没有给出可用服务（排队超窗或被阻塞），本次测试没有执行。',
-    next: '看部署节点上的阻塞原因与水位；确认资源窗口后重试，或先取消避免占位。',
+    next: '确认资源窗口后重试，或先取消避免占位。',
   },
   ENDPOINT_UNREACHABLE: {
     stage: '被测服务不可达',
     explain: '就绪探测在等待窗口内一直连不上服务，后续 runner 未执行。',
-    next: '确认服务地址与网络连通后重试；如果是部署模式，部署日志里有服务实际状态。',
+    next: '确认服务地址与网络连通后重试。',
   },
   PRECHECK_FAILED: {
     stage: '就绪探测（precheck）未通过',
     explain: '服务没有通过可用性检查，测试 runner 未执行。日志里的 HTTP 状态能区分"还没就绪"与"配置/鉴权不对"。',
-    next: '查看失败日志：503 / 超时 → 等服务就绪后重试；401 / 403 → 检查凭据引用与鉴权配置。',
+    next: '503 / 超时 → 等服务就绪后重试；401 / 403 → 检查凭据引用与鉴权配置。',
   },
   RUNNER_NONZERO_EXIT: {
     stage: '测试 runner 异常退出',
-    explain: 'runner 进程以非零码退出（执行中出错），失败策略之后的 runner 可能被跳过。',
-    next: '查看该 runner 的失败日志定位报错；修正输入或环境后重试。',
+    explain: 'runner 进程以非零码退出',
+    next: '修正输入或环境后重试。',
   },
   RUNNER_TIMEOUT: {
     stage: '测试 runner 超时',
     explain: '执行超过时限被平台终止，结果不完整。',
-    next: '查看日志确认卡在哪一步；调大 timeout_seconds 或减小负载后重试。',
+    next: '调大 timeout_seconds 或减小负载后重试。',
   },
   RESULT_MISSING: {
     stage: '结果产物缺失',
     explain: 'runner 正常退出但没有产出结果文件，无法生成报告。',
-    next: '查看日志确认 runner 的输出目录行为；检查 Runner 版本后重试。',
+    next: '检查 Runner 版本后重试。',
   },
   RESULT_INVALID: {
     stage: '结果产物不合法',
     explain: 'runner 产出了结果文件，但内容不符合结果 schema，无法进入报告。',
-    next: '查看日志与产物原文；对照附录 A 修正 Runner 输出后重试。',
+    next: '对照附录 A 修正 Runner 输出后重试。',
   },
   EXPORT_INVALID: {
     stage: '导出（exports）不合规',
     explain: 'runner 退出码为 0，但导出行解析失败，下游没有拿到注入参数。',
-    next: '查看该 runner 日志里的导出内容；修正 exports 格式后重试。',
+    next: '修正 exports 格式后重试。',
   },
   IMAGE_PULL_FAILED: {
     stage: '镜像拉取失败',
@@ -81,12 +81,12 @@ const COPY: Record<string, ErrorCopy> = {
   EXECUTOR_POD_ERROR: {
     stage: '执行 Pod 异常',
     explain: 'runner Pod 在集群侧异常退出（如被驱逐 / OOM），不是测试用例本身的失败。',
-    next: '查看日志与集群事件确认原因后重试。',
+    next: '确认集群侧原因后重试。',
   },
   CANCELED: {
     stage: '已被取消',
     explain: '有人主动取消了这个 Task，未执行的 runner 不会补跑。',
-    next: '需要结果时用「重试」重新提交（生成新 Task）。',
+    next: '需要结果时用「修改并重新提交」重新提交（生成新 Task）。',
   },
   INTERNAL_ERROR: {
     stage: '平台内部错误',
@@ -99,7 +99,7 @@ const COPY: Record<string, ErrorCopy> = {
 const FALLBACK: ErrorCopy = {
   stage: '执行失败',
   explain: 'runner 管道在执行中出现失败，具体原因见诊断信息与日志。',
-  next: '查看失败日志定位原因；需要时重试或联系平台管理员。',
+  next: '需要时重试，持续失败联系平台管理员。'
 }
 
 export function errorCopy(code: string | null | undefined): ErrorCopy {

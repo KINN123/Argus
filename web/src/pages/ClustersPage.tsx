@@ -12,14 +12,15 @@ import { EmptyState, ErrorState } from '@/components/ui/states'
 import { Table, TBody, TD, TH, THead, TR, TableWrap } from '@/components/ui/table'
 import { useAsync } from '@/hooks/useAsync'
 import { useInterval } from '@/hooks/useInterval'
-import { waitingReasonLabel } from '@/lib/status'
-import { formatClock, formatDuration, formatRelative } from '@/lib/utils'
+import { cn, formatClock, formatDuration, formatRelative } from '@/lib/utils'
 
 /**
  * 集群与队列：只回答「卡在队列还是卡在平台槽位」（design/impl/web-and-delivery §2.2，viewer 可读）。
  *
- * 四张卡自上而下按"从集群到单个 runner"排：集群连通性 → 平台槽位（并发 / 端点租约）→ Volcano 队列 → 排队中的 runner。
- * 整页是水位快照，每 30 秒自动重拉（页面不可见时不打），卡头也能手动刷新。
+ * 页顶先给一行**结论**（由 queue 数据推导：有排队 → 排队原因 + 槽位余量；无排队 → 水位正常），
+ * 再按"从集群到单个 runner"给四段证据：集群连通性 → 平台槽位 → Volcano 队列 → 排队中的 runner。
+ * 整页是水位快照，每 30 秒自动重拉（页面不可见时不打），页头能手动刷新。
+ * 只读 / 只读快照这类模式声明不说——viewer 本来就只能看，说了也指不了哪里。
  */
 
 const POLL_MS = 30_000
@@ -32,14 +33,14 @@ function UsageBar({ used, total }: { used: number; total: number }) {
       <span className="relative h-1.5 flex-1 overflow-hidden rounded-full bg-surface-3">
         <span className={`absolute inset-y-0 left-0 rounded-full ${tone}`} style={{ width: `${ratio * 100}%` }} />
       </span>
-      <span className="w-14 shrink-0 text-right font-mono text-2xs tabular-nums text-fg-2">
+      <span className="w-14 shrink-0 text-right font-mono text-xs tabular-nums text-fg-2">
         {used}/{total}
       </span>
     </span>
   )
 }
 
-/** 水位瓦片：标签 + 大数字（可选一句补充） */
+/** 水位瓦片：标签 + 数字（不再套灰底块——静态数字的底色让它看起来像可点卡片） */
 function StatTile({
   label,
   value,
@@ -52,7 +53,7 @@ function StatTile({
   tone?: 'warn'
 }) {
   return (
-    <div className="min-w-0 rounded-lg border border-line-soft bg-surface-2 px-4 py-3">
+    <div className="min-w-0">
       <dt className="text-xs text-fg-3">{label}</dt>
       <dd
         className={
@@ -96,13 +97,41 @@ export function ClustersPage() {
   const waiting = queue?.waiting
   const volcano = queue?.volcano
 
+  /* 页顶结论：一句话回答"卡在哪"——这是这一页存在的目的（§2.2） */
+  const waitingTotal = waiting?.total ?? 0
+  const slotsFull = slots != null && slots.available === 0
+  const verdictLine =
+    waitingTotal > 0
+      ? `${waitingTotal} 个 runner 在排队${slotsFull ? '（平台槽位已满）' : slots ? `（槽位剩余 ${slots.available}/${slots.concurrency_max}）` : ''}`
+      : slots
+        ? `没有排队 · 槽位 ${slots.active}/${slots.concurrency_max}`
+        : null
+  const verdictTone: 'warn' | 'ok' | null = waitingTotal > 0 ? 'warn' : slots ? 'ok' : null
+
   return (
     <>
-
       {data.error ? <ErrorState error={data.error} onRetry={data.reload} /> : null}
 
+      {/* 结论行：色点 + 一句话 + 去排队列表的链接；不染底不描边 */}
+      {verdictLine && verdictTone ? (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-l-[3px] py-0.5 pl-3" data-testid="queue-verdict">
+          <span
+            className={cn(
+              'inline-flex items-center gap-1.5 text-sm font-medium',
+              verdictTone === 'warn' ? 'text-warn-text' : 'text-success-text',
+            )}
+          >
+            <span className={cn('size-1.5 rounded-full', verdictTone === 'warn' ? 'bg-warn' : 'bg-success')} aria-hidden />
+            {verdictLine}
+          </span>
+        </div>
+      ) : null}
+      {updatedAt ? (
+        <p className="-mt-2 text-right text-2xs tabular-nums text-fg-3">更新于 {formatClock(updatedAt.toISOString())}</p>
+      ) : null}
+
       <Card>
-        <CardHeader title="集群" sub={`${clusters.length} 个 · 只读`} />
+        <CardHeader title="集群" sub={`${clusters.length} 个`} />
         {data.loading && clusters.length === 0 ? (
           <TableSkeleton rows={2} cols={5} />
         ) : clusters.length === 0 ? (
@@ -147,17 +176,17 @@ export function ClustersPage() {
       <Card>
         <CardHeader
           title="平台槽位"
-          sub={updatedAt ? `更新于 ${formatClock(updatedAt.toISOString())} · 每 30 秒自动刷新` : '只读'}
           actions={
             <Button
+              variant="secondary"
               size="sm"
-              variant="ghost"
-              icon={<RefreshCw className="size-4" aria-hidden />}
+              icon={<RefreshCw className="size-3.5" aria-hidden />}
               aria-label="刷新集群与队列"
-              title="刷新集群与队列"
               data-testid="clusters-refresh"
               onClick={data.reload}
-            />
+            >
+              刷新
+            </Button>
           }
         />
         <CardBody className="flex flex-col gap-4">
@@ -217,7 +246,7 @@ export function ClustersPage() {
       <Card>
         <CardHeader
           title="Volcano 队列"
-          sub={volcano?.available ? '只读快照' : '调度器不可达'}
+          sub={volcano?.available ? undefined : '调度器不可达'}
           actions={volcano?.stale ? <Badge tone="warn">曾采到过快照</Badge> : null}
         />
         {!volcano ? null : !volcano.available ? (
@@ -272,22 +301,6 @@ export function ClustersPage() {
       <Card>
         <CardHeader title="排队中的 runner" sub={waiting ? `共 ${waiting.total} 个` : undefined} />
         <CardBody className="flex flex-col gap-3">
-          {waiting ? (
-            <div className="flex flex-wrap gap-2">
-              {Object.entries(waiting.by_reason)
-                .filter(([, count]) => count > 0)
-                .map(([reason, count]) => (
-                  <span
-                    key={reason}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface-2 px-2.5 py-1 text-xs text-fg-2"
-                  >
-                    {waitingReasonLabel(reason)}
-                    <span className="font-mono tabular-nums text-fg-3">{count}</span>
-                  </span>
-                ))}
-            </div>
-          ) : null}
-
           {(waiting?.runners ?? []).length === 0 ? (
             <p className="text-xs text-fg-3">暂无排队。</p>
           ) : (

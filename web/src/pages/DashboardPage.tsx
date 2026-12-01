@@ -1,10 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowUpRight, Plus, RefreshCw, Server } from 'lucide-react'
+import { ArrowRight, RefreshCw } from 'lucide-react'
 import { api } from '@/api'
 import type { QueueStatus } from '@/api/types'
-import { KpiCard } from '@/components/app/KpiCard'
-import { PageHeader } from '@/components/app/PageHeader'
 import { TasksTable } from '@/components/app/TasksTable'
 import { Button } from '@/components/ui/button'
 import { KpiSkeleton } from '@/components/ui/skeleton'
@@ -12,24 +10,22 @@ import { ErrorState } from '@/components/ui/states'
 import { useAsync } from '@/hooks/useAsync'
 import { useInterval } from '@/hooks/useInterval'
 import { formatClock, formatNumber } from '@/lib/utils'
+import { cn } from '@/lib/utils'
 
 /**
  * 概览（D-62：与 Task 列表合并）。
  *
- * 一页两段，**都是主内容**：
- *  1. KPI 四卡 + 一行「排队中的 runner」摘要；
- *  2. 全量 Task 表（真分页 + Excel 式列筛选，条件全在 URL 上）。
+ * 刷新口径（web-and-delivery §2 + §2.4「列表不会自动刷新」）：
+ *  - 排队摘要 = 一次 `queue-status`，便宜，每 30 秒自动重拉；
+ *  - KPI = `getDashboardStats()`（真实接口下是 tasks ×200 + runners + queue-status 三次请求），每 60 秒；
+ *    两者都在页面不可见时不打，出错时停掉等手动刷新；
+ *  - Task 表不自动刷新，页头「刷新」一键重拉三路。
  *
- * 数据分三路拉、互不阻塞：`getDashboardStats`（KPI）、`getQueueStatus`（排队摘要）、
- * `TasksTable` 自己的 `listTasks` + `listTaskFacets`（表与列筛选候选值）。
- * KPI 先出来、表后出来（或反过来）都是正常现象，两边各有 skeleton。
- *
- * 刷新口径（design/impl/web-and-delivery §2 路由表「GET /queue-status 30s 轮询」+ §2.4「列表不会自动刷新」）：
- *  - 排队摘要 = 一次 `queue-status`，便宜，**每 30 秒**自动重拉；
- *  - KPI = `getDashboardStats()`（真实接口下是 tasks ×200 + runners + queue-status 三次请求），**每 60 秒**；
- *    两者都在页面不可见时不打（见 `useInterval`），出错时停掉等用户手动刷新；
- *  - Task 表 = 用户正在筛、在翻的东西，**不自动刷新**，点「刷新」或改筛选才更新；
- *  - 页头的「刷新」一键把三路都重拉，KPI 下方标出更新时间。
+ * 自明性（2026-12-01 识图审计）：
+ *  - KPI 四卡是**真入口**：点进行中 → 列表筛执行中，点排队 → 集群页（卡内就有 runner 名与「看队列」），
+ *    点成功率 → 列表筛失败，点 Runner 数 → Runner 目录；hover 有底色，不再"长得像入口却不可点"；
+ *  - 排队信息只出现一次（在 KPI 卡里），不再有全宽横幅；
+ *  - 没有教用户看界面的话——刷新机制一句话都不解释，更新时间缩进角落。
  */
 const QUEUE_POLL_MS = 30_000
 const STATS_POLL_MS = 60_000
@@ -58,39 +54,33 @@ export function DashboardPage() {
     queueQuery.reload()
     setTableRefreshKey((key) => key + 1)
   }
+
   const waitingRunners = queue?.waiting?.runners ?? []
+  const firstWaiting = waitingRunners[0]
 
   return (
     <>
-      <PageHeader
-        title="概览"
-        actions={
-          <>
-            <Button
-              variant="ghost"
-              icon={<RefreshCw className="size-4" aria-hidden />}
-              data-testid="overview-refresh"
-              aria-label="刷新概览"
-              title="刷新 KPI 与 Task 列表"
-              onClick={refreshAll}
-            />
-            <Link to="/runners">
-              <Button variant="ghost" icon={<Server className="size-4" aria-hidden />} data-testid="go-runners">
-                Runner 目录
-              </Button>
-            </Link>
-            <Link to="/submit">
-              <Button variant="primary" data-testid="new-task" icon={<Plus className="size-4" aria-hidden />}>
-                新建 Task
-              </Button>
-            </Link>
-          </>
-        }
-      />
+      {/* 页头只留动作：标题就是面包屑里那个「概览」，不再重复一个大 H1（也不放 h1，避免与面包屑重复） */}
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button
+          variant="secondary"
+          icon={<RefreshCw className="size-4" aria-hidden />}
+          data-testid="overview-refresh"
+          aria-label="刷新 KPI 与 Task 列表"
+          onClick={refreshAll}
+        >
+          刷新
+        </Button>
+        <Link to="/submit">
+          <Button variant="primary" data-testid="new-task">
+            新建 Task
+          </Button>
+        </Link>
+      </div>
 
       {error ? <ErrorState error={error} onRetry={refreshAll} /> : null}
 
-      <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="概览指标">
+      <section className="grid grid-cols-2 gap-3 xl:grid-cols-4 xl:gap-4" aria-label="概览指标">
         {loading && !stats ? (
           <>
             <KpiSkeleton />
@@ -100,52 +90,83 @@ export function DashboardPage() {
           </>
         ) : (
           <>
-            <KpiCard label="进行中 Task" value={formatNumber(stats?.active_tasks ?? 0)} />
-            <KpiCard label="待调度 Runner" value={formatNumber(stats?.queued_runners ?? 0)} />
-            <KpiCard
-              label="成功率（终态 Task）"
-              value={stats?.success_rate == null ? '—' : `${Math.round(stats.success_rate * 100)}%`}
-              hint={`24h 失败 ${formatNumber(stats?.failed_24h ?? 0)}`}
+            <KpiLink
+              label="进行中 Task"
+              value={formatNumber(stats?.active_tasks ?? 0)}
+              to="/?status=running,queued,submitted,cancelling"
             />
-            <KpiCard label="已注册 Runner" value={formatNumber(stats?.runner_count ?? 0)} />
+            <KpiLink
+              label="排队中的 Runner"
+              value={formatNumber(stats?.queued_runners ?? 0)}
+              to="/clusters"
+              dataTestId="queue-summary"
+              hint={firstWaiting ? `${firstWaiting.name}${waitingRunners.length > 1 ? ` 等 ${waitingRunners.length} 个` : ''}` : undefined}
+              linkLabel="看队列"
+              linkTestId="queue-link"
+            />
+            <KpiLink
+              label="成功率"
+              value={stats?.success_rate == null ? '—' : `${Math.round(stats.success_rate * 100)}%`}
+              to="/?status=failed,service_unavailable"
+            />
+            <KpiLink label="已注册 Runner" value={formatNumber(stats?.runner_count ?? 0)} to="/runners" dataTestId="go-runners" />
           </>
         )}
       </section>
 
       {updatedAt ? (
-        <p data-testid="overview-updated" className="-mt-1 text-2xs text-fg-3">
-          KPI 更新于 {formatClock(updatedAt.toISOString())} · 每 30–60 秒自动刷新；Task 列表不自动刷新，点「刷新」更新
+        <p data-testid="overview-updated" className="-mt-2 text-right text-2xs tabular-nums text-fg-3">
+          更新于 {formatClock(updatedAt.toISOString())}
         </p>
-      ) : null}
-
-      {/* 有 runner 真的在排队才显示这一行（0 个的横条是噪音） */}
-      {waitingRunners.length > 0 ? (
-        <div
-          data-testid="queue-summary"
-          className="flex flex-wrap items-center gap-2 rounded-lg bg-surface-2 px-4 py-2 text-2xs text-fg-3"
-        >
-          <span className="text-fg-2">排队中的 runner：{waitingRunners.length} 个</span>
-          <span aria-hidden>·</span>
-          <span className="min-w-0 truncate" title={waitingRunners.map((runner) => runner.name).join('、')}>
-            {waitingRunners
-              .slice(0, 3)
-              .map((runner) => runner.name)
-              .join('、')}
-            {waitingRunners.length > 3 ? ` 等 ${waitingRunners.length} 个` : ''}
-          </span>
-          <Link
-            to="/clusters"
-            className="ml-auto inline-flex h-8 items-center gap-1 text-primary-text hover:underline"
-            data-testid="queue-link"
-          >
-            看队列
-            <ArrowUpRight className="size-3" aria-hidden />
-          </Link>
-        </div>
       ) : null}
 
       {/* 全量 Task 表（真分页 + 列筛选，条件都在 URL 上） */}
       <TasksTable refreshKey={tableRefreshKey} />
     </>
+  )
+}
+
+/**
+ * KPI 卡 = 链接入口：hover 有底色、行尾 ›，一眼知道能点；数字仍是主角。
+ * （原来是无边框静态卡，与可交互元素同一套视觉语言，被两位审阅者列为"像可点但不可点"。）
+ */
+function KpiLink({
+  label,
+  value,
+  hint,
+  to,
+  dataTestId,
+  linkLabel,
+  linkTestId,
+}: {
+  label: string
+  value: string
+  hint?: string
+  to: string
+  dataTestId?: string
+  /** 卡内右下的动作词（缺省 = hint 本身就是动作提示，如「查看失败的 Task」） */
+  linkLabel?: string
+  linkTestId?: string
+}) {
+  return (
+    <Link
+      to={to}
+      data-testid={dataTestId}
+      className={cn(
+        'group flex min-w-0 flex-col gap-1 rounded-lg border border-line bg-surface px-4 py-3 shadow-xs transition-colors duration-150',
+        'hover:border-primary/30 hover:bg-primary-weak/40 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
+        'sm:px-5 sm:py-4',
+      )}
+    >
+      <span className="text-xs font-medium text-fg-3">{label}</span>
+      <span className="flex flex-wrap items-baseline gap-x-2">
+        <span className="text-xl font-semibold leading-none tabular-nums tracking-tight text-fg sm:text-2xl">{value}</span>
+        {hint ? <span className="min-w-0 truncate text-2xs text-fg-3">{hint}</span> : null}
+      </span>
+      <span className="mt-0.5 inline-flex items-center gap-1 text-2xs font-medium text-primary-text" data-testid={linkTestId}>
+        {linkLabel ?? '查看'}
+        <ArrowRight className="size-3 transition-transform group-hover:translate-x-0.5" aria-hidden />
+      </span>
+    </Link>
   )
 }

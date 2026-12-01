@@ -253,21 +253,6 @@ export function DocsPage() {
 
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]" data-testid="docs-page">
-      {/* AI Agent 的机器入口（llms.txt 规范）：与 openapi.yaml 一起随静态资源服务 */}
-      <a
-        href="/llms.txt"
-        target="_blank"
-        rel="noreferrer"
-        data-testid="docs-llms-txt"
-        className="lg:col-span-2 flex flex-wrap items-center gap-2 rounded-xl border border-primary/30 bg-primary-weak/40 px-4 py-2.5 text-2xs text-fg-2 shadow-xs transition-colors hover:border-primary/60"
-      >
-        <span className="font-medium text-fg">AI Agent 入口</span>
-        <span>
-          <code className="font-mono">GET /llms.txt</code>（集成方式 + 最小闭环）与{' '}
-          <code className="font-mono">GET /openapi.yaml</code>（机器契约）随本站静态提供；人看这一页，Agent 看那两份。
-        </span>
-        <span className="ml-auto font-mono text-primary-text">/llms.txt →</span>
-      </a>
       {/* 页内目录：窄屏收到顶部（横向滚），宽屏占左列 */}
       <Card className="h-fit lg:sticky lg:top-4">
         <CardHeader tone="muted" title="本页目录" />

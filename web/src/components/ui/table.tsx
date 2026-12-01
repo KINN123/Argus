@@ -42,7 +42,7 @@ export function TH({ className, ...rest }: ThHTMLAttributes<HTMLTableCellElement
     <th
       scope="col"
       className={cn(
-        'h-10 whitespace-nowrap bg-surface-2 px-4 text-left align-middle text-2xs font-medium text-fg-3',
+        'h-10 whitespace-nowrap px-4 text-left align-middle text-2xs font-medium text-fg-3',
         className,
       )}
       {...rest}
