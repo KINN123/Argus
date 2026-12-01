@@ -330,7 +330,7 @@ function DeviceSection({
   return (
     <div className="px-5 py-4">
       {/* auto-fit：设备数量不定（1..N），空轨道自动塌缩，瓦片始终铺满整行 */}
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(260px,1fr))] gap-x-6 gap-y-4" aria-label="设备口径">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(300px,1fr))] gap-x-6 gap-y-4" aria-label="设备口径">
         {devices.map((d) => (
           <DeviceTile key={d.type} device={d} />
         ))}
@@ -339,40 +339,87 @@ function DeviceSection({
   )
 }
 
+/**
+ * 容量环（用户裁决 2026-12-01：「可用资源数」用饼图承载）：
+ *
+ * 环 = 已分配 / 物理的占比（单口径，§2.7 两个口径不得合并——分母只取物理）；
+ * 环心 = 可调度（平台的可用数）。三条硬约束：
+ *  - 红线 #1：未知（-1）**不画环**——饼图会把未知渲染成 0%，与「未知 ≠ 0」冲突；退回纯文字瓦片；
+ *  - 超用封顶 100%（>100% 画不出），由「超用」徽标单独表达；
+ *  - 手写 SVG（stroke-dasharray），不为此引图表依赖。
+ */
+function CapacityRing({ device: d }: { device: DeviceView }) {
+  if (d.allocated < 0 || d.physical <= 0) {
+    // 占位保持瓦片文字列对齐（同类池整体降级时全部无环，视觉一致）
+    return <div className="size-16 shrink-0" aria-hidden />
+  }
+  const over = d.allocated > d.physical
+  const ratio = Math.min(d.allocated / d.physical, 1)
+  const R = 26
+  const C = 2 * Math.PI * R
+  return (
+    <div className="relative size-16 shrink-0">
+      <svg viewBox="0 0 64 64" className="size-16" role="img" aria-label={`${d.short} 已分配 ${d.allocated}/${d.physical}${over ? '，超用' : ''}`}>
+        <circle cx="32" cy="32" r={R} fill="none" strokeWidth="6" className="stroke-line-soft" />
+        <circle
+          cx="32"
+          cy="32"
+          r={R}
+          fill="none"
+          strokeWidth="6"
+          strokeLinecap="round"
+          className={over ? 'stroke-danger' : 'stroke-fg-2'}
+          strokeDasharray={`${(C * ratio).toFixed(1)} ${C.toFixed(1)}`}
+          transform="rotate(-90 32 32)"
+        />
+      </svg>
+      <div className="absolute inset-0 flex flex-col items-center justify-center gap-0.5">
+        <span className="text-lg font-semibold leading-none tabular-nums text-fg" title={d.schedulable < 0 ? UNKNOWN_TITLE : undefined}>
+          {num(d.schedulable)}
+        </span>
+        <span className="text-2xs leading-none text-fg-3">可用</span>
+      </div>
+    </div>
+  )
+}
+
 function DeviceTile({ device: d }: { device: DeviceView }) {
   const mismatchTip = d.mismatch ? `Genet physical=${d.physical}，K8s Σ allocatable 不一致（两个口径都保留，不自动选边）` : undefined
   return (
-    <div data-testid={`pool-device-${d.short}`} className="flex min-w-0 flex-col gap-1.5">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="min-w-0 truncate text-xs font-medium text-fg-3">{d.short}</span>
-        {d.is_share ? <Tag mono>份额</Tag> : null}
-        {d.mismatch ? (
-          <span title={mismatchTip} className="text-2xs text-warn-text" data-testid="pool-mismatch">
-            口径不一致
+    <div data-testid={`pool-device-${d.short}`} className="flex min-w-0 items-center gap-4">
+      <CapacityRing device={d} />
+      <div className="flex min-w-0 flex-col gap-1.5">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="min-w-0 truncate text-xs font-medium text-fg-3">{d.short}</span>
+          {d.is_share ? <Tag mono>份额</Tag> : null}
+          {d.mismatch ? (
+            <span title={mismatchTip} className="text-2xs text-warn-text" data-testid="pool-mismatch">
+              口径不一致
+            </span>
+          ) : null}
+          {d.overused ? <Badge tone="err">超用</Badge> : null}
+        </div>
+        <div className="flex flex-wrap items-baseline gap-x-1.5">
+          <span className="text-xl font-semibold leading-none tabular-nums tracking-tight text-fg sm:text-2xl" title={UNKNOWN_TITLE}>
+            {num(d.allocated)}
           </span>
-        ) : null}
-        {d.overused ? <Badge tone="err">超用</Badge> : null}
+          <span className="text-xs text-fg-3">/</span>
+          <span className="text-base tabular-nums text-fg-2" title={UNKNOWN_TITLE}>
+            {num(d.physical)}
+          </span>
+          <span className="text-2xs text-fg-3">已分配 / 物理</span>
+        </div>
+        <p className="text-xs tabular-nums text-fg-3">
+          配额 <span title={UNKNOWN_TITLE}>{num(d.quota)}</span>
+          <span className="mx-1.5" aria-hidden>
+            ·
+          </span>
+          可调度{' '}
+          <span title={UNKNOWN_TITLE} data-testid={d.schedulable < 0 ? 'pool-unknown-value' : undefined}>
+            {num(d.schedulable)}
+          </span>
+        </p>
       </div>
-      <div className="flex flex-wrap items-baseline gap-x-1.5">
-        <span className="text-xl font-semibold leading-none tabular-nums tracking-tight text-fg sm:text-2xl" title={UNKNOWN_TITLE}>
-          {num(d.allocated)}
-        </span>
-        <span className="text-xs text-fg-3">/</span>
-        <span className="text-base tabular-nums text-fg-2" title={UNKNOWN_TITLE}>
-          {num(d.physical)}
-        </span>
-        <span className="text-2xs text-fg-3">已分配 / 物理</span>
-      </div>
-      <p className="text-xs tabular-nums text-fg-3">
-        配额 <span title={UNKNOWN_TITLE}>{num(d.quota)}</span>
-        <span className="mx-1.5" aria-hidden>
-          ·
-        </span>
-        可调度{' '}
-        <span title={UNKNOWN_TITLE} data-testid={d.schedulable < 0 ? 'pool-unknown-value' : undefined}>
-          {num(d.schedulable)}
-        </span>
-      </p>
     </div>
   )
 }
