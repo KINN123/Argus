@@ -68,6 +68,7 @@ type runnerExecDTO struct {
 	ImageDigest       *string         `json:"image_digest"`
 	Profile           string          `json:"profile"`
 	InputRef          string          `json:"input_ref"`
+	InputFile         string          `json:"input_file"` // 读时派生 <input_ref>/params.<ext>（E-Q8 目录 → §5.3 约定名）；不入库，tasks.go 填充；注册表未命中为空
 	OnFailure         string          `json:"on_failure"`
 	TimeoutSeconds    int             `json:"timeout_seconds"`
 	Status            string          `json:"status"`

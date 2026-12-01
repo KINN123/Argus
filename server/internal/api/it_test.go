@@ -248,6 +248,29 @@ func TestIT_SubmitValidationsAndAccept(t *testing.T) {
 		t.Fatalf("落库后应已 queued: %v", detail["status"])
 	}
 
+	// 派生 input_file：input_ref 是目录（E-Q8），读时补 <dir>/params.<ext>
+	// （ext 按冻结 name@version 的 input_format 查注册表；两个 runner 都是 jsonl）。
+	runnersDetail, _ := detail["runners"].([]any)
+	if len(runnersDetail) != 2 {
+		t.Fatalf("详情应有 2 条执行记录: %v", detail["runners"])
+	}
+	for i, it := range runnersDetail {
+		rr, _ := it.(map[string]any)
+		want := fmt.Sprintf("attempts/1/input/%d/params.jsonl", i+1)
+		if got, _ := rr["input_file"].(string); got != want {
+			t.Fatalf("runners[%d].input_file 应为 %s: %v", i, want, rr["input_file"])
+		}
+	}
+
+	// 单条执行记录端点同样补派生。
+	rec = srv.do(t, http.MethodGet, "/api/v1/tasks/"+taskID+"/runners/2", "")
+	if rec.Code != 200 {
+		t.Fatalf("runner 详情应 200: %d %s", rec.Code, rec.Body.String())
+	}
+	if got, _ := decodeBody(t, rec)["input_file"].(string); got != "attempts/1/input/2/params.jsonl" {
+		t.Fatalf("GET runners/2 的 input_file 应为 attempts/1/input/2/params.jsonl: %v", got)
+	}
+
 	// dry_run 校验：jsonl 语法错误 → 400 且 issues 带行号。
 	badInput := strings.Replace(manifestJSON, `{\"dataset\":\"/data/a\"}\n`, `{bad json}\n`, 1)
 	rec = srv.do(t, http.MethodPost, "/api/v1/tasks?dry_run=true", badInput)

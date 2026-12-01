@@ -200,7 +200,7 @@ const onFrame = (e: Envelope) => {
 
 - **runner 管道时间线**（取代 v1 的并行链路图，D-69/D-70）：HTML/CSS（`.flow` / `.flow-node` / `.flow-arrow`），横向按 `seq` 排列，不用 SVG 也不做拖拽（§11.3）。节点 = `[service-deploy]` + `[pre_check]` + `runners[]` + `[service-clean]` 的**串行链**（v2 无 DEPLOYING/CLEANUP 阶段图——deploy 与 clean 就是管道首尾两个 runner 节点）。deploy 节点 meta 显示 deploy-state 的 `phase` + 已等待时长；非终态时恰好一个节点处于运行态（串行）。节点 tone 走 `nodeTone()` 同款映射；超出宽度横向滚动，名字 `ellipsis` + `title`。
 - **attempt 切换**：`?attempt=n`，默认最后一个；`result` / `logs` / `artifacts` 三处共享该参数，历史 attempt 标"只读"。attempt 列表永远全量展示（重试是追加不是覆盖，§7.2）。
-- **参数快照**：`input` 原文（输入落档 `attempts/<n>/input/<seq>/`）等宽只读 + 复制；并列展示 `runner` / `version` / `image_ref`（+ 实际 `image_digest`，G-16）冻结值（§5.7）。**不提供编辑**，改参数 = 新 Task。
+- **参数快照**：`input` 原文（输入落档 `attempts/<n>/input/<seq>/params.<ext>`）等宽只读 + 复制；并列展示 `runner` / `version` / `image_ref`（+ 实际 `image_digest`，G-16）冻结值（§5.7）。**不提供编辑**，改参数 = 新 Task。runner 执行记录带**读时派生**的 `input_file`（`<input_ref>/params.<ext>`，ext 按冻结 `name@version` 查注册表 `input_format`；未命中为空串）——`input_ref` 是目录（E-Q8），UI 一律链接/预览 `input_file`，不给用户看"目录 404"；详情页有内联只读快照块（折叠、懒拉取、超 2MB 只给链接），整页查看器对目录引用兜底解析到目录下的文件。
 - **结果指标表**：列 `指标 / 值 / 单位 / 统计口径 / labels / sample_size`；按 `labels` 排序后的 JSON 串分组，组间用 `tbody` 分组行分隔。**不聚合、不计算、不判定达标**（§8.4）。仅当 `result.json` 存在时渲染指标表；只产出 `result.html` / `result.csv` 的 runner（D-74）以产物预览/下载为主，指标区显示"该 Runner 产出非 JSON 结果，见产物"。空态按状态分文案：`SKIPPED`"未执行"、`CANCELED`"被终止"、`FAILED`"执行失败"，绝不显示"0"。
 - **`waiting_reason`**：`QUEUED` 时卡片头显示中文枚举——`slot_waiting`（外接模式端点被其他 Task 独占）、`global_limit` 平台并发、`queue_full` 队列已满、`insufficient_resources` 资源不足、`gang_pending` gang 未满足；`PENDING` 显示"等待前序 runner"（串行管道，D-69）。带"看队列（P1）"链接，不提供插队（§6.9）；部署排队不在 waiting_reason 里，在 deploy 节点的 deploy-state 卡上呈现。
 

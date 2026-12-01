@@ -413,10 +413,13 @@ export function ArtifactViewerDialog({
   taskId,
   artifact,
   onClose,
+  resolvedFrom,
 }: {
   taskId: string
   artifact: Artifact | null
   onClose: () => void
+  /** 目录引用兜底的来源提示：URL 指向的是目录、已解析到目录下的文件时给原目录路径（#167） */
+  resolvedFrom?: string
 }) {
   const kind = artifact ? artifactViewKindOf(artifact.path) : 'binary'
   const overLimit = artifact != null && artifact.size_bytes > ARTIFACT_PREVIEW_LIMIT
@@ -448,6 +451,11 @@ export function ArtifactViewerDialog({
         artifact ? <ArtifactDownloadButton taskId={taskId} artifact={artifact} /> : null
       }
     >
+      {resolvedFrom ? (
+        <Banner tone="info" title={`链接指向目录 ${resolvedFrom}，已定位到其中的文件`} className="mb-3">
+          目录本身不是文件（下载会被后端拒绝）；按产物清单取到目录下的第一个文件。
+        </Banner>
+      ) : null}
       {artifact ? <ArtifactPreviewBody taskId={taskId} artifact={artifact} stretch /> : null}
     </Dialog>
   )

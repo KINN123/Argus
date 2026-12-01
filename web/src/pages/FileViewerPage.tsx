@@ -21,6 +21,11 @@ import { TaskDetailPage } from '@/pages/TaskDetailPage'
  *    用户停在哪个页签、选中哪个 runner 节点都还在；
  *  - 直接加载的文件链接（刷新 / 书签 / 别人分享）没有上一页 → 回到干净的详情地址，
  *    只带上 `tab` / `node` 这两个描述"看哪儿"的参数（文件自己的 `path` / `attempt` / `seq` 丢掉）。
+ *
+ * 目录引用兜底（#167）：旧链接/书签可能指向**目录**引用（如 input_ref `attempts/1/input/3/`）。
+ * 目录没有扩展名 → 按二进制处理只会得到「仅下载」，下载还会 404（后端拒绝目录）。
+ * 这里从产物清单按目录前缀解析出目录下的第一个文件（输入目录里恒为 params.<ext>），
+ * 解析成功则直接预览该文件，弹窗里提示来源。
  */
 export function FileViewerPage() {
   const { taskId = '' } = useParams<{ taskId: string }>()
@@ -45,10 +50,24 @@ export function FileViewerPage() {
     navigate(`/tasks/${encodeURIComponent(taskId)}${query ? `?${query}` : ''}`, { replace: true })
   }
 
+  // 元信息尽力补齐：产物清单里能按 path 命中就用真实的 kind / 大小；
+  // 命中不了（清单接口失败 / 路径刚落盘）也不阻塞预览 —— 拉取与渲染只依赖 path。
   const artifacts = useAsync(() => api.listTaskArtifacts(taskId), [taskId])
+  const resolved = useMemo(() => {
+    const items = artifacts.data?.items ?? []
+    const exact = items.find((item) => relativeArtifactPath(item.path) === relativeArtifactPath(path))
+    if (exact) return { artifact: exact, fromDir: '' }
+    const dir = relativeArtifactPath(path).replace(/\/+$/, '')
+    const looksLikeDir = dir !== relativeArtifactPath(path) || artifactViewKindOf(path) === 'binary'
+    if (!looksLikeDir || dir === '') return null
+    const hit = items
+      .filter((item) => relativeArtifactPath(item.path).startsWith(`${dir}/`))
+      .sort((a, b) => a.path.localeCompare(b.path))[0]
+    if (!hit) return null
+    return { artifact: hit, fromDir: relativeArtifactPath(path) }
+  }, [artifacts.data, path])
   const artifact: Artifact = useMemo(() => {
-    const found = (artifacts.data?.items ?? []).find((item) => relativeArtifactPath(item.path) === relativeArtifactPath(path))
-    if (found) return found
+    if (resolved) return resolved.artifact
     return {
       path,
       kind: artifactViewKindOf(path) === 'binary' ? 'other' : 'raw',
@@ -56,13 +75,18 @@ export function FileViewerPage() {
       attempt_no: attempt != null && attempt !== '' ? Number(attempt) : null,
       runner_seq: seq != null && seq !== '' ? Number(seq) : null,
     }
-  }, [artifacts.data, path, attempt, seq])
+  }, [resolved, path, attempt, seq])
 
   return (
     <>
       <TaskDetailPage />
       {path.trim() ? (
-        <ArtifactViewerDialog taskId={taskId} artifact={artifact} onClose={close} />
+        <ArtifactViewerDialog
+          taskId={taskId}
+          artifact={artifact}
+          onClose={close}
+          resolvedFrom={resolved?.fromDir || undefined}
+        />
       ) : (
         <Dialog open onClose={close} title="无法查看文件" description="链接中缺少 path 参数。">
           <EmptyState

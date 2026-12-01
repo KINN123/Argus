@@ -408,7 +408,10 @@ export interface RunnerExecution {
   image_ref: string
   image_digest?: string | null
   profile: string
+  /** 输入落档目录引用（attempts/<n>/input/<seq>/，E-Q8）；只读挂载源 */
   input_ref: string
+  /** **读时派生**的输入文件路径 <input_ref>/params.<ext>（§5.3）；注册表未命中时为空串 */
+  input_file: string
   on_failure: OnFailure
   timeout_seconds: number
   status: RunnerStatus

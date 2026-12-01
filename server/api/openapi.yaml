@@ -3781,6 +3781,13 @@ components:
         input_ref:
           type: string
           description: 输入落档引用（`attempts/<n>/input/<seq>/`——**每 runner 一个子目录**、互不可见，E-Q8/§6.8；只读挂载源）
+        input_file:
+          type: string
+          description: |
+            **读时派生**的输入文件路径（不入库）：`<input_ref>/params.<ext>`（§5.3 约定名），
+            ext 由冻结 runner 的 `input_format` 决定（按 `runner_name@runner_version` 查注册表，
+            orphaned 行仍可解析）。注册表未命中时为空串——客户端退回 `input_ref` 目录引用。
+            新增可选字段属兼容变更（07 §版本与兼容）。
         on_failure:
           $ref: '#/components/schemas/OnFailure'
         timeout_seconds:

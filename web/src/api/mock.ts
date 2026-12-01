@@ -586,6 +586,9 @@ function buildRunners(taskId: string, attemptNo: number, seeds: RunnerSeed[]): R
       startedAt && seed.durationSec != null ? new Date(startedAt.getTime() + seed.durationSec * 1000).toISOString() : null
     const status = seed.status ?? 'pending'
     const hasResult = ['test', 'pre_check'].includes(seed.role ?? 'test') && status === 'succeeded'
+    // 输入快照（E-Q8）：每 runner 一个子目录，真正的输入文件是 params.<ext>（§5.3 约定名）
+    const inputFormat = wire?.input_format ?? 'jsonl'
+    const inputExt = inputFormat === 'yaml' ? 'yaml' : inputFormat === 'text' ? 'txt' : 'jsonl'
     return {
       task_id: taskId,
       attempt_no: attemptNo,
@@ -597,7 +600,8 @@ function buildRunners(taskId: string, attemptNo: number, seeds: RunnerSeed[]): R
       image_ref: wire?.image ?? `registry.dev.huawei.com/argus/${seed.runner}:1.0.0`,
       image_digest: `sha256:${taskId.replace(/[^a-z0-9]/gi, '').slice(0, 12)}d1e7`,
       profile: 'k8s-npu',
-      input_ref: `attempts/${attemptNo}/input/`,
+      input_ref: `attempts/${attemptNo}/input/${seq}/`,
+      input_file: `attempts/${attemptNo}/input/${seq}/params.${inputExt}`,
       on_failure: wire?.on_failure ?? 'continue',
       timeout_seconds: seed.timeoutSeconds ?? 14400,
       status,
@@ -2315,6 +2319,17 @@ export const mockApi: Api = {
           attempt_no: attempt.attempt_no,
           runner_seq: runner.seq,
         })
+        // 输入快照（§5.7）：路径在 attempts/<n>/input/<seq>/ 下，owner 只解析到 attempt（与后端 classifyArtifact 同口径）
+        if (runner.input_file) {
+          items.push({
+            path: runner.input_file,
+            kind: 'other',
+            size_bytes: 1_024,
+            sha256: null,
+            attempt_no: attempt.attempt_no,
+            runner_seq: null,
+          })
+        }
         if (runner.result_ref) {
           items.push({
             path: runner.result_ref,

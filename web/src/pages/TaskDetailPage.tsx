@@ -7,6 +7,7 @@ import type { ApiErrorBody, Deploy, RunnerExecution, TaskDetail } from '@/api/ty
 import { EventTimeline, connectionStateOf } from '@/components/app/EventTimeline'
 import { LogViewer } from '@/components/app/LogViewer'
 import { TaskResultView } from '@/components/app/TaskResultView'
+import { InputSnapshot } from '@/components/app/InputSnapshot'
 import { DeployStateBadge, RunnerStatusBadge, TaskStatusBadge } from '@/components/app/StatusBadge'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
@@ -445,11 +446,12 @@ function RunnerDetailPanel({
               <span className={cn('font-mono', failed && 'font-medium text-danger-text')}>{runner.exit_code}</span>
             </KV>
           ) : null}
+          {/* input_ref 是目录（E-Q8）；有派生文件路径时链接到 params.<ext>（查看器可预览，#167） */}
           <KV label="输入原文">
             <RefLink
-              href={fileHref(runner.input_ref)}
+              href={fileHref(runner.input_file || runner.input_ref)}
               fallback="（空文件）"
-              label={runner.input_ref || '（空文件）'}
+              label={runner.input_file || runner.input_ref || '（空文件）'}
               testId="runner-input-link"
             />
           </KV>
@@ -468,6 +470,18 @@ function RunnerDetailPanel({
             </KV>
           ) : null}
         </dl>
+
+        {/* 输入快照（§5.7 冻结快照，#167）：提交时真正落档的输入原文，等宽只读 + 复制；
+            折叠懒拉取，超 2MB / 读取失败降级为上面的 RefLink */}
+        {runner.input_file ? (
+          <InputSnapshot
+            taskId={task.id}
+            path={runner.input_file}
+            attemptNo={attemptNo}
+            seq={runner.seq}
+            testIdPrefix="runner-detail"
+          />
+        ) : null}
 
         {/* 低频配置收进「更多信息」：排障时用得上，但不该占首屏 */}
         <details className="group -mb-1">

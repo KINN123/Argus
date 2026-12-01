@@ -253,10 +253,12 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
+	runners := runnerExecDTOs(runs)
+	s.hydrateRunnerInputFiles(r.Context(), runners)
 	dto := taskDetailDTO{
 		taskDTO:  toTaskDTO(task),
 		Attempts: attemptDTOs(attempts),
-		Runners:  runnerExecDTOs(runs),
+		Runners:  runners,
 	}
 	if c, err := s.st.Tasks.RunnerCountsByTask(ctx, nil, []string{taskID}); err == nil {
 		if rc, ok := c[taskID]; ok {
@@ -536,8 +538,10 @@ func (s *Server) handleListTaskRunners(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
+	runners := runnerExecDTOs(runs)
+	s.hydrateRunnerInputFiles(r.Context(), runners)
 	writeJSON(w, http.StatusOK, paged[runnerExecDTO]{
-		Items: runnerExecDTOs(runs), HasMore: false,
+		Items: runners, HasMore: false,
 	})
 }
 
@@ -548,7 +552,9 @@ func (s *Server) handleGetTaskRunner(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toRunnerExecDTO(rr))
+	dto := toRunnerExecDTO(rr)
+	s.hydrateRunnerInputFile(r.Context(), &dto)
+	writeJSON(w, http.StatusOK, dto)
 }
 
 // handleListTaskAttempts 是 GET /api/v1/tasks/{task_id}/attempts（attempt_no 升序）。
@@ -588,7 +594,9 @@ func (s *Server) handleListAttemptRunners(w http.ResponseWriter, r *http.Request
 		s.failErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, paged[runnerExecDTO]{Items: runnerExecDTOs(runs), HasMore: false})
+	runners := runnerExecDTOs(runs)
+	s.hydrateRunnerInputFiles(r.Context(), runners)
+	writeJSON(w, http.StatusOK, paged[runnerExecDTO]{Items: runners, HasMore: false})
 }
 
 // handleGetAttemptRunner 是 GET /api/v1/tasks/{task_id}/attempts/{attempt_no}/runners/{seq}。
@@ -598,7 +606,49 @@ func (s *Server) handleGetAttemptRunner(w http.ResponseWriter, r *http.Request) 
 		s.failErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toRunnerExecDTO(rr))
+	dto := toRunnerExecDTO(rr)
+	s.hydrateRunnerInputFile(r.Context(), &dto)
+	writeJSON(w, http.StatusOK, dto)
+}
+
+// hydrateRunnerInputFiles 批量补派生 input_file（同名同版本只解析一次）。
+func (s *Server) hydrateRunnerInputFiles(ctx context.Context, dtos []runnerExecDTO) {
+	cache := map[string]string{}
+	for i := range dtos {
+		dtos[i].InputFile = s.deriveInputFile(ctx, &dtos[i], cache)
+	}
+}
+
+// hydrateRunnerInputFile 为单条执行记录补派生 input_file。
+func (s *Server) hydrateRunnerInputFile(ctx context.Context, dto *runnerExecDTO) {
+	dto.InputFile = s.deriveInputFile(ctx, dto, nil)
+}
+
+// deriveInputFile 推导输入文件路径：input_ref 是目录（E-Q8：attempts/<n>/input/<seq>/），
+// 真正的输入文件是 <dir>/params.<ext>（§5.3 约定名），ext 由**冻结 runner** 的
+// input_format 决定——按 (runner_name, runner_version) 查注册表（版本钉死 §5.7，
+// orphaned 行仍可解析）。注册表不可用/未命中时返回空串：前端退回目录引用展示。
+// 该字段只读派生，不入库、不参与任何写路径。
+func (s *Server) deriveInputFile(ctx context.Context, d *runnerExecDTO, cache map[string]string) string {
+	if d.InputRef == "" || d.RunnerName == "" || d.RunnerVersion == "" || s.catalog == nil {
+		return ""
+	}
+	key := d.RunnerName + "@" + d.RunnerVersion
+	format := ""
+	if cache != nil {
+		format = cache[key]
+	}
+	if format == "" {
+		spec, err := s.catalog.Resolve(ctx, d.RunnerName, d.RunnerVersion)
+		if err != nil {
+			return ""
+		}
+		format = spec.InputFormat
+		if cache != nil {
+			cache[key] = format
+		}
+	}
+	return strings.TrimSuffix(d.InputRef, "/") + "/" + domain.InputFileName(format)
 }
 
 // runnerDirFor 是 runner 产物目录（attempts/<n>/runners/<seq>/；与编排层同一坐标系）。

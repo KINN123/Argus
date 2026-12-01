@@ -307,12 +307,13 @@ export function RunnerResultPanel({
               <div className="flex gap-2">
                 <dt className="shrink-0 text-fg-3">输入</dt>
                 <dd className="min-w-0 break-all font-mono text-fg-2">
+                  {/* input_ref 是目录（E-Q8）；有派生文件路径时指向 params.<ext>（可预览） */}
                   {runner.input_ref ? (
                     <Link
-                      to={`/tasks/${encodeURIComponent(taskId)}/file?path=${encodeURIComponent(runner.input_ref)}&attempt=${attemptNo}&seq=${runner.seq}`}
+                      to={`/tasks/${encodeURIComponent(taskId)}/file?path=${encodeURIComponent(runner.input_file || runner.input_ref)}&attempt=${attemptNo}&seq=${runner.seq}`}
                       className="text-primary-text hover:underline"
                     >
-                      {runner.input_ref}
+                      {runner.input_file || runner.input_ref}
                     </Link>
                   ) : (
                     '—'
