@@ -9,8 +9,12 @@
 # 白名单保持为空。
 # 2026-11-30：D-79~D-82 只改语义描述（exist-deploy / mock 预设 / 平台目录服务 / OIDC 对齐），
 # 端点集合不变（61），白名单保持为空。
-# 2026-12-01：观测层 +5（GET /pool、/podgroups、/services、/services/{release}、/blocked，
-# 07-api.md §5.6），均已在 openapi 实现，白名单保持为空。
+# 2026-12-01：D-83 PAT +5（POST/GET /api/v1/tokens、DELETE /api/v1/tokens/{token_id}、
+# GET /api/v1/admin/tokens、DELETE /api/v1/admin/tokens/{token_id}，均已在 openapi 实现），
+# 白名单保持为空。
 
-design_endpoints=66
-sha256=5bb50ef6e6339387c8b61b811b7c72a0911211cbe4ed35414cd2692e1cf1ab4c
+# 2026-12-01：观测层 +5（GET /pool、/podgroups、/services、/services/{release}、/blocked，
+# 07-api.md §5.7），均已在 openapi 实现，白名单保持为空。
+
+design_endpoints=71
+sha256=0a5c3a064e92301b49d3116689d2b0f0218ffd0a422c7d482ea33070dcf90bb5

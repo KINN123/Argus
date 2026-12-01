@@ -730,6 +730,37 @@ export interface Meta {
   features?: Record<string, boolean>
 }
 
+/* ================================================================ 访问令牌（PAT，D-79 / 07 §2.5） */
+
+/** PAT 元数据（`GET /api/v1/tokens` / 吊销应答）：**永远不含明文与哈希**。 */
+export interface ApiToken {
+  /** 令牌 ID（`at_…`，不透明；吊销用它定位） */
+  id: string
+  /** 用户备注 */
+  name: string
+  /** 明文前 12 字符（如 `ag_pat_xxxx…`），供辨认 */
+  preview: string
+  /** 持有人 IdP subject（自查列表恒等于本人） */
+  user_sub?: string
+  created_at: string
+  /** 最近一次成功鉴权；每小时最多回写一次，可能为 null */
+  last_used_at?: string | null
+  /** 到期即 401（上限 AG_PAT_MAX_TTL_DAYS，默认 90 天） */
+  expires_at: string
+  /** 非空即已吊销（行保留供审计） */
+  revoked_at?: string | null
+}
+
+/** `POST /api/v1/tokens` 的 201 应答：`token` 是明文，**只在本次响应出现**。 */
+export interface ApiTokenCreated {
+  id: string
+  /** 明文（`ag_pat_` + 64 hex）；服务端不存，关闭本响应后无法找回 */
+  token: string
+  name: string
+  created_at: string
+  expires_at: string
+}
+
 /* ================================================================ Manifest（提交体：07 §4.1 + §10.1） */
 
 /**

@@ -15,6 +15,8 @@ import type { Api, LogOptions } from './contract'
 import type {
   AdminCluster,
   AdminSecret,
+  ApiToken,
+  ApiTokenCreated,
   Artifact,
   ArtifactList,
   Attempt,
@@ -1662,6 +1664,8 @@ function mockRoleOverride(): string | null {
   return null
 }
 
+/* PAT mock 内存态（D-79）：刷新页面即清空，仅用于前端联调 */
+const mockTokens: ApiToken[] = []
 /* ================================================================ 观测层（资源池 / 服务 / 阻塞诊断） */
 
 /**
@@ -1981,6 +1985,44 @@ export const mockApi: Api = {
   async logout(): Promise<void> {
     await delay(60)
     clearAuth()
+  },
+
+  /* 访问令牌 PAT（D-79）：mock 内存态，用于前端联调（创建 → 明文只回一次 → 吊销） */
+
+  async listTokens(): Promise<ApiToken[]> {
+    await delay(60)
+    return [...mockTokens].sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
+  },
+
+  async createToken(name: string, expiresInDays?: number): Promise<ApiTokenCreated> {
+    await delay(80)
+    const days = expiresInDays ?? 90
+    const created = new Date()
+    const expires = new Date(created.getTime() + days * 24 * 3600 * 1000)
+    // mock 明文同样只回一次：预览可复算，明文不落地
+    const rand = Array.from({ length: 64 }, () => '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('')
+    const token = `ag_pat_${rand}`
+    const row: ApiToken = {
+      id: `at_${created.getTime()}_${Math.random().toString(16).slice(2, 14)}`,
+      name,
+      preview: token.slice(0, 12),
+      created_at: created.toISOString(),
+      last_used_at: null,
+      expires_at: expires.toISOString(),
+      revoked_at: null,
+    }
+    mockTokens.push(row)
+    return { id: row.id, token, name, created_at: row.created_at, expires_at: row.expires_at }
+  },
+
+  async revokeToken(id: string): Promise<ApiToken> {
+    await delay(60)
+    const row = mockTokens.find((t) => t.id === id)
+    if (!row) {
+      throw new ApiClientError(404, { code: 'NOT_FOUND', message: '令牌不存在', retryable: false })
+    }
+    row.revoked_at = new Date().toISOString()
+    return { ...row }
   },
 
   async getMeta(): Promise<Meta> {

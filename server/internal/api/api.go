@@ -158,6 +158,11 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/meta", s.handleMeta)
 		r.Get("/me", s.handleMe)
 
+		// 访问令牌 PAT（D-83，07 §2.5）：任何已登录用户（viewer+）管理**自己的**令牌。
+		r.Post("/tokens", s.handleCreateToken)
+		r.Get("/tokens", s.handleListTokens)
+		r.Delete("/tokens/{token_id}", s.handleRevokeToken)
+
 		// 写操作：operator 及以上（07 §2.3）。
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireRole(authRoleOperator))
@@ -186,6 +191,8 @@ func (s *Server) Handler() http.Handler {
 			r.Put("/admin/shared-mounts/{name}", s.handleAdminUpdateSharedMount)
 			r.Delete("/admin/shared-mounts/{name}", s.handleAdminDeleteSharedMount)
 			r.Get("/admin/audit", s.handleAdminListAudit)
+			r.Get("/admin/tokens", s.handleAdminListTokens)
+			r.Delete("/admin/tokens/{token_id}", s.handleAdminRevokeToken)
 			r.Delete("/admin/tasks/{task_id}/artifacts", s.handleAdminCleanupArtifacts)
 		})
 

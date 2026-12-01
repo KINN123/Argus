@@ -117,7 +117,7 @@ src/
 | 认证头 | OIDC 会话走 Cookie，**不发** Bearer；dev 部署才发 `Authorization: Bearer <subject>` |
 | 401 | OIDC 部署 → `location.assign('/auth/login?return=<当前路径+查询串>')`；dev 部署什么都不做；一次会话只跳一次 |
 | 403 | 渲染成「无权限：<message>」的 `ErrorState`，**不给重试按钮** |
-| 角色 UI | 页头显示 `user` + 角色徽章；viewer 只读（提交 / 取消 / 重试置灰 + `title`）；`/admin` 非 admin 留在原地显示无权限页。前端只是前置提示，权威判定仍是服务端 403 |
+| 角色 UI | 页头显示 `user` + 角色徽章；viewer 只读（提交 / 取消 / 重试置灰 + `title`）；`/admin` 非 admin 留在原地显示无权限页。下拉里 OIDC 会话有「访问令牌」（PAT 弹层，D-83：生成明文只显示一次 / 列表手动刷新 / 两段确认吊销）。前端只是前置提示，权威判定仍是服务端 403 |
 
 ## SSE
 

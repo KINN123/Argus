@@ -44,8 +44,10 @@ func (s *Server) buildAuthenticator() *auth.Authenticator {
 		CookieName:    s.cfg.SessionCookie,
 		TTL:           s.cfg.SessionTTL,
 		Secure:        s.cfg.SessionSecure,
-		Now:           s.now,
-		Logf:          s.logger.Info,
+		// PAT（D-83）查库回调：Bearer ag_pat_… 由 identityFromPAT 校验（07 §2.5）。
+		PATLookup: s.identityFromPAT,
+		Now:       s.now,
+		Logf:      s.logger.Info,
 	})
 	if err != nil {
 		// 配置层已挡住 oidc/oauth2 缺项；走到这里说明装配有误，启动即失败比运行期 500 好。

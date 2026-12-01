@@ -29,6 +29,7 @@ info:
     # 范围
 
     端点集（07 §5）：健康检查与运维探针；身份与元信息（`/me`、`/meta`）；
+    访问令牌 PAT 自助管理（创建 / 列表 / 吊销，D-83；admin 全量与应急吊销）；
     Task 提交/列表/facets/详情/取消/重试（整 Task 新 attempt）/clean 重放（泄漏兜底，§9.3）/事件流/事件历史/
     报告/`report.md`/
     Manifest 快照/部署快照/部署日志/runner 列表与详情（Task 级与 attempt 级两套定位）/
@@ -44,8 +45,11 @@ info:
 
     # 鉴权
 
-    - 服务调用（Jenkins / Agent / CLI）：`Authorization: Bearer <JWT>`，JWKS 校验，`aud == clientId`，
-      `exp/nbf` 容差 60s（07 §2.1）。
+    - 服务调用（Jenkins 等可配 client_credentials 的服务账号）：`Authorization: Bearer <JWT>`，
+      JWKS 校验，`aud == clientId`，`exp/nbf` 容差 60s（07 §2.1）。
+    - Agent / CLI / MCP（D-83）：`Authorization: Bearer ag_pat_…`（PAT 个人访问令牌）——Web 登录后经
+      `POST /api/v1/tokens` 自助创建，明文只显示一次、服务端只存 SHA-256；查库鉴权（吊销 / 过期
+      即时生效，TTL 上限 90 天）；同一套 RBAC，免 CSRF（07 §2.5）。
     - Web UI：OIDC authorization code + PKCE 或 OAuth2 授权码（无 discovery 的企业 IdP）→ 会话 Cookie；
       写操作要求 `X-CSRF-Token`（双提交，值来自 `GET /api/v1/me`）。`AG_AUTH_MODE=oauth2` 只接受这条
       通道，Bearer 一律 401（本地无 JWKS 可验签）。
@@ -92,6 +96,8 @@ tags:
     description: 运维探针（07 §5.5）
   - name: auth
     description: 当前身份与认证流程（07 §2.4）：`GET /me`、`/auth/login|callback|logout`（认证端点匿名、不带 /api/v1 前缀）
+  - name: tokens
+    description: 个人访问令牌 PAT 自助管理（07 §2.5 / D-83）：创建（明文只回一次）、列表、吊销自己的令牌；Bearer 免 CSRF
   - name: meta
     description: 平台元信息与特性开关（C-8.2 `GET /meta`，前端版本对齐用）
   - name: tasks
@@ -122,8 +128,8 @@ tags:
     description: 管理面（07 §5.4、C-10）：Execution Profile / Cluster / Secret 引用维护、rotate、审计查询、人工清理产物；全部要求 admin
 
 security:
-  # 两种凭据二选一：Cookie 会话（浏览器）或 Bearer JWT（服务间）；RBAC 同一套（07 §2.1）。
-  # 例外：AG_AUTH_MODE=oauth2 只接受 Cookie（没有 JWKS 可验签 Bearer）。
+  # 凭据多选一（按模式）：Cookie 会话（浏览器）；JWT 服务账号（07 §2.1）；ag_pat_ PAT（D-83，
+  # Agent / CLI / MCP）；RBAC 同一套。例外：AG_AUTH_MODE=oauth2 只接受 Cookie（没有 JWKS 可验签 Bearer）。
   - bearerAuth: []
   - cookieAuth: []
 
@@ -234,6 +240,98 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  # ======================================================================
+  # 访问令牌 PAT（Agent / CLI / MCP 的机器凭据；07 §2.5 / D-83）
+  # ======================================================================
+  /api/v1/tokens:
+    post:
+      operationId: createToken
+      summary: 创建自己的 PAT（明文只在本次响应出现）
+      description: |
+        07 §2.5 / D-83：为当前登录用户创建个人访问令牌（`ag_pat_` + 32B 随机）。服务端只存
+        SHA-256 哈希，**明文只在 201 响应出现一次，之后无法找回**。`expires_in_days` 被 clamp 到
+        `[1, AG_PAT_MAX_TTL_DAYS]`（默认 90），缺省 = 上限。`name` 必填、非空、≤200 字符。
+        记审计 `token_created`（03 §4.6.1）。Cookie 会话调用时需要 `X-CSRF-Token`（写操作）。
+      tags: [tokens]
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TokenCreateRequest'
+      responses:
+        '201':
+          description: 已创建（含唯一一次明文）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    get:
+      operationId: listTokens
+      summary: 列出自己的 PAT（无明文）
+      description: |
+        07 §2.5：只返回当前用户的令牌元数据（`preview` = 明文前 12 字符），按 `created_at DESC`。
+        不返回明文、不返回哈希。`revoked_at` 非空表示已吊销（行保留供审计）。
+      tags: [tokens]
+      responses:
+        '200':
+          description: 令牌列表
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenList'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/tokens/{token_id}:
+    delete:
+      operationId: revokeToken
+      summary: 吊销自己的 PAT（立即失效，幂等）
+      description: |
+        07 §2.5 / D-83：置 `revoked_at`，立即失效；行保留供审计，不物理删除。只能操作**自己的**
+        令牌——他人的返回 404（不泄露存在性）。重复吊销幂等返回 200。记审计 `token_revoked`。
+      tags: [tokens]
+      parameters:
+        - $ref: '#/components/parameters/TokenId'
+      responses:
+        '200':
+          description: 已吊销（或本就处于吊销态）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Token'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -2868,6 +2966,63 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/v1/admin/tokens:
+    get:
+      operationId: listAdminTokens
+      summary: 全量 PAT 列表（admin）
+      description: |
+        07 §5.4 / D-83：审计与应急视角的全量令牌列表（含 `user_sub`，可看到所有人的），
+        按 `created_at DESC`，游标分页（07 §6）。同样无明文、无哈希。
+      tags: [admin]
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 令牌分页
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenList'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/tokens/{token_id}:
+    delete:
+      operationId: revokeAdminToken
+      summary: 吊销任意用户的 PAT（admin，泄露应急通道）
+      description: |
+        07 §2.5 / D-83：admin 可吊销任意人的令牌（持有人离职、令牌泄露且本人无法操作等场景）。
+        语义与自助吊销一致：立即失效、幂等、行保留供审计。记审计 `token_revoked`（actor = admin）。
+      tags: [admin]
+      parameters:
+        - $ref: '#/components/parameters/TokenId'
+      responses:
+        '200':
+          description: 已吊销（或本就处于吊销态）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Token'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/v1/admin/tasks/{task_id}/artifacts:
     delete:
       operationId: cleanupTaskArtifacts
@@ -2910,12 +3065,16 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: |
-        统一身份源签发的 JWT（07 §2.1、D-51）：平台用 JWKS 校验，`RS256`、`aud == clientId`、
-        `iss` 严格匹配、`exp/nbf` 容差 60s；claims 里的 groups 经 `AG_ROLE_MAP` 映射成
-        角色（未命中默认 `operator`；`*` 为"未命中者一律"通配），与浏览器会话走**同一套** RBAC。
-        服务间调用（Jenkins/Agent/CLI）用这种方式，不需要 CSRF 头。
-        **`AG_AUTH_MODE=oauth2` 不支持 Bearer**（本地没有 JWKS）：携带 Bearer 返回 401
-        `UNAUTHENTICATED`，错误消息明确"oauth2 模式只支持浏览器会话 Cookie"。
+        两种 Bearer 凭据（07 §2.1）：
+        1) 统一身份源签发的 **JWT**（服务账号，D-51）：平台用 JWKS 校验，`RS256`、`aud == clientId`、
+           `iss` 严格匹配、`exp/nbf` 容差 60s；claims 里的 groups 经 `AG_ROLE_MAP` 映射成
+           角色（未命中默认 `operator`；`*` 为“未命中者一律”通配），与浏览器会话走**同一套** RBAC。
+           服务间调用（Jenkins/Agent/CLI）用这种方式，不需要 CSRF 头。
+           **`AG_AUTH_MODE=oauth2` 不支持 Bearer**（本地没有 JWKS）：携带 Bearer 返回 401
+           `UNAUTHENTICATED`，错误消息明确“oauth2 模式只支持浏览器会话 Cookie”。
+        2) 平台自签 **PAT**（`ag_pat_` 前缀，Agent / CLI / MCP，D-83）：Web 登录后经
+           `POST /api/v1/tokens` 自助创建，按哈希查库鉴权（吊销 / 过期即时生效），角色 =
+           **创建时会话的最终角色快照**（兼容 D-82 白名单 admin）；同一套 RBAC，同样不需要 CSRF 头。
     cookieAuth:
       type: apiKey
       in: cookie
@@ -3003,6 +3162,13 @@ components:
       in: path
       required: true
       description: Secret 引用名（`secret_refs.name`，Manifest 里写的字符串）
+      schema:
+        type: string
+    TokenId:
+      name: token_id
+      in: path
+      required: true
+      description: 令牌 ID（`api_tokens.id`，不透明；创建响应与列表里返回）
       schema:
         type: string
 
@@ -4842,6 +5008,93 @@ components:
           items:
             type: string
           description: 身份源里的组；组到角色的映射在服务端配置（`groups:role`），不硬编码
+
+    TokenCreateRequest:
+      type: object
+      description: '`POST /api/v1/tokens` 请求体（07 §2.5 / D-83）'
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          maxLength: 200
+          description: 用户备注（如 "laptop-agent"）；非空、≤200 字符（D-58 同款上限）
+        expires_in_days:
+          type: integer
+          minimum: 1
+          description: 有效期天数；clamp 到 `[1, AG_PAT_MAX_TTL_DAYS]`（默认 90），缺省 = 上限
+
+    Token:
+      type: object
+      description: |
+        PAT 元数据（07 §2.5 / D-83）：**永远不含明文与哈希**。`preview` 是明文前 12 字符供用户辨认；
+        `revoked_at` 非空即已吊销（行保留供审计）；`expires_at` 到期即 401。
+      required: [id, name, preview, user_sub, created_at, expires_at]
+      additionalProperties: true
+      properties:
+        id:
+          type: string
+          description: 令牌 ID（`at_…`，不透明；吊销用它定位）
+        name:
+          type: string
+          description: 用户备注
+        preview:
+          type: string
+          description: 明文前 12 字符（如 `ag_pat_xxxx…`）
+        user_sub:
+          type: string
+          description: 持有人 IdP subject（自查列表恒等于本人；admin 全量列表含他人）
+        created_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: [string, 'null']
+          format: date-time
+          description: 最近一次成功鉴权时间；每小时最多回写一次，可能为 null
+        expires_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: [string, 'null']
+          format: date-time
+
+    TokenCreated:
+      type: object
+      description: '`POST /api/v1/tokens` 的 201 应答：在 Token 元数据之上多一个明文 token 字段，**仅此一次**。'
+      required: [id, token, name, created_at, expires_at]
+      additionalProperties: true
+      properties:
+        id:
+          type: string
+          description: 令牌 ID（吊销时定位用）
+        token:
+          type: string
+          description: 明文（`ag_pat_` + 64 位 hex）；服务端不存，关闭本响应后无法找回
+        name:
+          type: string
+          description: 用户备注
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+
+    TokenList:
+      type: object
+      description: PAT 列表（自查 `GET /api/v1/tokens` 与 admin 全量两用；07 §6 分页）
+      required: [items]
+      additionalProperties: true
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Token'
+        next_cursor:
+          type: [string, 'null']
+          description: 不透明游标；null 表示没有下一页（07 §6）
+        has_more:
+          type: boolean
 
     Meta:
       type: object

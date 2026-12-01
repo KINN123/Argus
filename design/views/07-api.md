@@ -28,16 +28,29 @@
 
 ## 2. 鉴权与 RBAC
 
-### 2.1 两种调用方
+### 2.1 调用方与凭据通道（D-83 起三种）
 
 | 调用方 | 方式 | 说明 |
 |---|---|---|
 | Web UI | OIDC authorization code + PKCE / OAuth2 授权码（无 discovery 的企业 IdP）→ 会话 Cookie | `HttpOnly; Secure; SameSite=Lax; Path=/`；写操作要求 `X-CSRF-Token`（双提交，值来自 `GET /me`） |
 | Jenkins / Agent / CLI | `Authorization: Bearer <JWT>` | 统一身份源签发；JWKS 校验；`aud == clientId`；`exp/nbf` 容差 60s。**`oauth2` 模式不支持**（本地无 JWKS） |
+| Agent / `argus` CLI / MCP（D-83） | `Authorization: Bearer ag_pat_…`（PAT） | 平台自签个人令牌，Web 登录后自助创建（§2.5）；查库鉴权、随时吊销；免 CSRF；同一套 RBAC |
 
 无匿名端点（`/healthz`、`/metrics` 除外，按部署要求限制）。
 
 **与 Genet 的边界（D-48，2026-11-05 调研结论；2026-11-30 修订见下）**：Genet 只有两类身份——浏览器侧的企业 OAuth 会话 Cookie，与机器侧的 `Authorization: Bearer <Open API Key>`（打 `/api/open/*`，key 绑定唯一 namespace）。它**没有** client-credentials / PAT。因此：
+
+**Agent/CLI 令牌：PAT（D-83，2026-12-01 裁决）**：企业 IdP 对普通用户**没有**非交互签发口子（无
+client_credentials / device flow，见 `docs/research/genet-oidc.md`），Agent / `argus` CLI / MCP 无法自行取得
+Bearer JWT——此前只能手动抠 `ag_session` Cookie（8h TTL、写操作还要 CSRF，是浏览器凭据不是机器凭据）。
+因此新增**第三条通道：平台自签 PAT（Personal Access Token）**：
+
+- **不做"永久 JWT"**：JWT 无状态、不可吊销（Genet 的不可吊销会话 JWT 已是反面教材，R5），且 claims 烤死、
+  权限变更不生效。PAT 是**查库的长期令牌**——吊销/过期即时生效，TTL 有上界（默认 90 天）；
+- 明文 `ag_pat_` + 32B 随机**只在创建响应出现一次**，服务端只存 SHA-256；语义与端点见 §2.5，表结构见
+  `03 §3.2` 的 `api_tokens`；
+- 「服务间用统一身份源 JWT」**保持不变**——那是给真正能配 client_credentials 的服务账号（Jenkins，现经
+  Genet OIDC Provider 签发，D-82）；PAT 是"人替机器领的令牌"，同一套 RBAC，不设后门。
 
 - **Argus → Genet 的机器调用**不发生在控制面：部署与拆除由内置 deploy / clean **runner** 执行（D-70），Genet Open API Key 以 Task 级 secret 注入这两个 runner（`AG_GENET_API_KEY`，存 Secret），平台控制面自身不直连 Genet，key 也不进日志；
 - Genet 的 API Key 与 namespace 1:1（同 namespace 同时只允许一个活跃写 key），因此一个 Argus 实例需要**独占一组 namespace 或独占一把 key**，这一点必须在部署文档里写明。
@@ -57,6 +70,7 @@
 - `oauth2`：直接对接企业 IdP（华为 UniPortal）的 authorize / accesstoken / userinfo（与 Genet 的 `oauth` 模式同源），Argus 自持 client 与会话，不经过 Genet、不共享 `genet_session`；
 - Web：OIDC authorization code + PKCE，或 OAuth2 授权码（无 discovery 时）→ `ag_session`（`HttpOnly; Secure; SameSite=Lax`）+ `X-CSRF-Token` 双提交；
 - 服务间（Jenkins / Agent / `argus` CLI / MCP）：用**同一个身份源签发的 JWT**，平台用 JWKS 校验（`aud == clientId`、`exp/nbf` 容差 60s），RBAC 与人类用户同一套，不设后门；
+- Agent / `argus` CLI / MCP：平台自签 **PAT**（D-83，§2.5）——人替机器领的令牌，同一套 RBAC；
 - 本地开发仍用 `AG_AUTH_MODE=dev`（默认角色 `admin`、`Authorization: Bearer <subject>` 即身份），生产镜像必须显式切 `oidc` 或 `oauth2` 并在 `/healthz` 打警告（`impl/control-plane.md §C-10`）。
 
 **三种模式（互斥）**：`dev`（无登录流程，任何人 admin，仅 `AG_ENV=dev|local`）｜`oidc`（标准 discovery + id_token + JWKS）｜`oauth2`（手填三个端点 + 私有 userinfo，无 id_token/JWKS）。是否提供浏览器登录流程统一由 `HasLoginFlow()` 判断，调用方不得自行比较模式字符串。
@@ -104,6 +118,8 @@
 | `GET /tasks*`、`/runners*`、`/profiles`、`/clusters`、`/queue-status`、`/meta`、`/me` | ✅ | ✅ | ✅ |
 | `POST /tasks`、`POST /tasks/{id}/cancel`、`POST /tasks/{id}/retry`、`POST /tasks/{id}/clean` | — | ✅ | ✅ |
 | `GET /secrets` | — | ✅ | ✅ |
+| `/tokens*`（自己的 PAT，D-83） | ✅ | ✅ | ✅ |
+| `/admin/tokens*`（任意人的 PAT，审计/应急吊销） | — | — | ✅ |
 | `/admin/*` | — | — | ✅ |
 | 下载产物/日志 | ✅ | ✅ | ✅ |
 
@@ -119,6 +135,32 @@
 | `GET` | `/auth/callback` | 换取会话，Set-Cookie，302 回 `return`（两种模式共用 state 校验） |
 | `POST` | `/auth/logout` | 清会话 |
 | `GET` | `/me` | `{user, role, csrf_token, groups}` |
+
+### 2.5 访问令牌 PAT（D-83）
+
+**为什么**：见 §2.1。Agent / `argus` CLI / MCP 用 `Authorization: Bearer ag_pat_…` 调所有 `/api/v1` 端点，
+RBAC 与人类用户同一套（§2.3）；Bearer 通道天然免 CSRF。
+
+| 方法 | 路径 | 角色 | 说明 |
+|---|---|---|---|
+| `POST` | `/api/v1/tokens` | viewer+（本人） | 创建 PAT。体 `{name, expires_in_days?}`；`expires_in_days` 被 clamp 到 `[1, AG_PAT_MAX_TTL_DAYS]`，缺省 = 上限。201 返回 `{id, token, name, created_at, expires_at}`——**明文只在本次响应出现** |
+| `GET` | `/api/v1/tokens` | viewer+（本人） | 列出自己的令牌：`{id, name, preview, created_at, last_used_at, expires_at, revoked_at}`（无明文；`preview` = 明文前 12 字符） |
+| `DELETE` | `/api/v1/tokens/{id}` | viewer+（本人） | 吊销（立即失效；行保留供审计，`revoked_at` 置位；重复吊销幂等 200）。只能操作自己的——他人的返回 404 |
+| `GET` | `/api/v1/admin/tokens` | admin | 全量列表（含 `user_sub`），审计 / 应急用 |
+| `DELETE` | `/api/v1/admin/tokens/{id}` | admin | 吊销任意用户的令牌（泄露应急通道） |
+
+实现口径：
+
+| 项 | 取值 / 行为 |
+|---|---|
+| 格式 | `ag_pat_` + 64 位 hex（32B `crypto/rand`）；固定前缀让 `FromRequest` 不查库即可分流（Cookie / JWT / PAT / dev subject） |
+| 存储 | 只存 `token_hash`（SHA-256 hex，UNIQUE）、`preview`、`name`、`user_sub`、`role` 快照与时间字段（`03 §3.2`）；明文与哈希原像不落库、不落日志 |
+| 鉴权 | `FromRequest` 顺序：会话 Cookie → Bearer JWT → PAT。PAT 分支：按哈希查库 → `revoked_at IS NULL` 且未过期 → `Identity{User: user_sub, Role: 创建时快照, Via: "pat"}`。**角色 = 创建时会话的最终角色快照**（D-82 下 IdP 可能不带 `groups`、admin 走白名单，快照最终角色对两种形态都成立）。吊销 / 过期即时生效（查库）；角色变化需重建令牌，快照腐化由 TTL 上界兜底 |
+| 过期 | `expires_at` 到期即 401 `UNAUTHENTICATED`；上限 `AG_PAT_MAX_TTL_DAYS`（默认 90 天） |
+| `last_used_at` | 鉴权成功后回写，但**每小时最多一次**（避免每请求写放大；列表页展示用） |
+| 审计 | `token_created` / `token_revoked`（`03 §4.6.1`）；吊销失败（他人 / 不存在）也记 `rejected` |
+| dev 模式 | 端点照常注册（属 `/api/v1`），但 dev 鉴权只认 `Bearer <subject>`，**不消费 PAT**（行为不变） |
+| 已接受的风险 | 用户离开公司后 IdP 账号失效但 PAT 仍可用至过期 / 吊销——内网平台以 TTL 上界 + admin 应急吊销 + 审计兜底；不自建用户生命周期（§12.1 裁决：不自建账号体系） |
 
 ---
 
@@ -382,6 +424,8 @@ X-Log-Coverage: 2026-11-10T01:00:00Z/2026-11-10T01:32:10Z
 | `GET/POST` | `/admin/secrets` | 引用列表/登记 |
 | `POST` | `/admin/secrets/{name}/rotate` | 轮换校验 + 审计 |
 | `GET` | `/admin/audit` | 审计（`actor`、`action`、时间） |
+| `GET` | `/admin/tokens` | 全量 PAT 列表（含 `user_sub`；审计 / 应急，D-83） |
+| `DELETE` | `/admin/tokens/{id}` | 吊销任意用户的 PAT（泄露应急；语义见 §2.5） |
 | `DELETE` | `/admin/tasks/{id}/artifacts` | 人工清理产物 |
 
 **`/shared-mounts` 的语义（D-63/D-65）**：这些挂载点由 executor 渲染进**所有** runner Job（含 precheck 与内置
@@ -416,7 +460,18 @@ volumeMount**，不是多条 volume（与 §6.8 output/input 复用同一卷声�
 
 `GET /healthz`（进程存活）、`GET /readyz`（DB + 存储可写 + 迁移版本；不含 K8s）、`GET /metrics`（Prometheus）。
 
-### 5.6 观测（只读，viewer+）
+### 5.6 访问令牌（PAT，D-83）
+
+Agent / CLI / MCP 的机器凭据管理端点，完整语义与实现口径见 §2.5；此处只列目录。
+
+| 方法 | 路径 | 说明 | 成功 |
+|---|---|---|---|
+| `POST` | `/api/v1/tokens` | 创建自己的 PAT（`{name, expires_in_days?}`；明文只回一次） | 201 |
+| `GET` | `/api/v1/tokens` | 列出自己的 PAT（无明文，`preview` 前 12 字符） | 200 |
+| `DELETE` | `/api/v1/tokens/{id}` | 吊销自己的 PAT（幂等；行保留供审计） | 200 |
+| `GET` | `/api/v1/admin/tokens` | 全量列表（admin，审计 / 应急） | 200 |
+| `DELETE` | `/api/v1/admin/tokens/{id}` | 吊销任意 PAT（admin） | 200 |
+### 5.7 观测（只读，viewer+）
 
 Genet + K8s 双源只读快照与阻塞诊断（2026-12-01）。全部 **降级 200**：`sources.{genet,k8s}.available=false`
 时对应区块按「未知（-1）」渲染，前端**不得**把未知当作 0 / 无服务 / 无阻塞；单源降级只降对应区块，

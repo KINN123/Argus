@@ -50,6 +50,7 @@ executor/ deploystate/ registry/ report/ events/ logcollect/  adapter，不写 t
 | `runners` | Runner 注册信息（含参数清单；deploy/clean 角色仅内置） | 权威（来源是目录扫描） |
 | `clusters` / `execution_profiles` | 执行环境登记 | 权威 |
 | `secret_refs` | Secret 引用（无明文） | 权威 |
+| `api_tokens` | 个人访问令牌（PAT，D-83）：Agent / CLI / MCP 的机器凭据，只存哈希、可吊销 | 权威 |
 | `artifacts` | 产物索引（下载用） | 派生，可重建 |
 | `audit_log` | 操作审计 | 权威 |
 
@@ -858,6 +859,11 @@ Task `report.json` 严格按 §8.4：`attempt_no` + runner 汇总（`seq`/`name`
 | `GET` | `/auth/callback` | - | 换会话、Set-Cookie、302 回跳 |
 | `POST` | `/auth/logout` | viewer | 清会话 |
 | `GET` | `/me` | viewer | 当前用户、角色、`csrf_token` |
+| `POST` | `/tokens` | viewer | **创建自己的 PAT**（D-83）：`{name, expires_in_days?}`，明文只回一次（07 §2.5） |
+| `GET` | `/tokens` | viewer | 列出自己的 PAT（无明文，`preview` 前 12 字符） |
+| `DELETE` | `/tokens/{id}` | viewer | 吊销自己的 PAT（幂等；他人的 404） |
+| `GET` | `/admin/tokens` | admin | 全量 PAT 列表（含 `user_sub`；审计 / 应急） |
+| `DELETE` | `/admin/tokens/{id}` | admin | 吊销任意用户的 PAT（泄露应急通道） |
 | `POST` | `/tasks` | operator | **提交 Task**（顶层 `task:`，`deploy` XOR `service`）；`?dry_run=true` 只校验 |
 | `GET` | `/tasks` | viewer | 列表：status / runner / submitter / 时间 / 游标（D-62：概览页承载全量 Task 表） |
 | `GET` | `/tasks/{id}` | viewer | 详情 + runner 管道摘要（按 `attempt_no` 分组） |
@@ -980,7 +986,8 @@ runner Job 的 env 由**同一套注入通道**合成（附录 B v2：env 全 `A
 ## C-10 认证与授权
 
 - **UI**：OIDC authorization code + PKCE；会话 Cookie（`HttpOnly; Secure; SameSite=Lax`）；写操作要求 `X-CSRF-Token`（双提交）。
-- **服务调用**（Jenkins / Agent）：`Authorization: Bearer <JWT>`，由统一身份源签发，平台用 JWKS 校验；无匿名路径。
+- **服务调用**（Jenkins 等可配 client_credentials 的服务账号）：`Authorization: Bearer <JWT>`，由统一身份源签发，平台用 JWKS 校验；无匿名路径。
+- **Agent / CLI / MCP（PAT，D-83）**：企业 IdP 没有给普通用户的非交互签发口子（无 client_credentials / device flow），机器侧用 Web 登录后自助创建的 PAT——`ag_pat_` 前缀、服务端只存 SHA-256（明文只显示一次）、TTL 上界 `AG_PAT_MAX_TTL_DAYS`（默认 90 天）、随时可吊销。`FromRequest` 顺序：Cookie → Bearer JWT → PAT（固定前缀分流，命中按哈希查库，`revoked_at IS NULL` 且未过期）；**角色 = 创建时会话的最终角色快照**（D-82 下 IdP 可能不带 `groups`、admin 走白名单，快照最终角色对两种形态都成立）；Bearer 免 CSRF；`last_used_at` 每小时最多回写一次。**不做"永久不可吊销 JWT"**（不可吊销 + claims 腐化，Genet R5 教训）；端点与口径见 07 §2.5，表结构见 03 `api_tokens`。
 - **开发模式**：`--auth=dev` 显式开启，默认角色来自配置；生产镜像构建时该模式默认关闭并在 `/healthz` 里打印警告。
 - **RBAC**（§12.1）：`viewer` 读；`operator` 提交/取消/重试/泄漏重放（`POST /tasks/{id}/clean`）；`admin` 另加 Profile/Cluster/Secret 维护与审计查询。**Runner 注册不在运行时进行**：只随平台镜像发布，由 CI 校验（K-3）。组到角色的映射放配置（`groups:role`），不在代码里硬编码。
 - **审计**：所有写操作在事务内写 `audit_log`（actor、role、action、object、detail），失败也记录尝试。
@@ -1016,6 +1023,7 @@ runner Job 的 env 由**同一套注入通道**合成（附录 B v2：env 全 `A
 | `AG_RETENTION_DAYS` | `30` | 产物保留期（v2 `cleanup.policy` 取消，保留期只由本配置决定，D-70） |
 | `AG_OIDC_ISSUER` / `AG_OIDC_CLIENT_ID` / `AG_OIDC_CLIENT_SECRET` | - | 身份源；另配 `AG_OIDC_SCOPES`（默认 `openid profile email groups`）与 `AG_OIDC_ROLE_CLAIM`（默认 `groups`），见 §12.1 与 web-and-delivery §10 |
 | `AG_SESSION_COOKIE` / `_TTL` / `_KEY` | `ag_session` / `8h` / - | 会话 |
+| `AG_PAT_MAX_TTL_DAYS` | `90` | PAT 最长有效期（D-83）：`POST /api/v1/tokens` 的 `expires_in_days` clamp 到 `[1, 本值]`，缺省 = 本值 |
 | `AG_AUTH_MODE` | `oidc` | `dev` 仅在 dev 允许（web-and-delivery §14 红线） |
 | ~~`AG_GENET_BASE_URL` / `_TOKEN_FILE`~~ | - | **随 v2 移出平台配置**（D-70）：Genet OpenAPI 地址与 Open API Key 下沉为 service-deploy / service-clean runner 的运行配置，经 Task 级 `secret_env` 注入；genet-local 地址同样经 env 传给 runner（本地联调） |
 | `AG_CLUSTERS_DIR` / `_DEFAULT_CLUSTER` | `/etc/argus/clusters` / 空 | 多集群 kubeconfig 目录（K-4） |

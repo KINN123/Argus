@@ -31,6 +31,7 @@
 | **Executor** | 平台唯一执行后端：K8s Job（每 runner 一个，幂等键 `(task_id, attempt, seq)`）。SSH / Docker 主机运行是平台外运行方式，不是 Executor |
 | **Execution Profile** | 执行环境配置：引用已登记的 K8s 集群 / 命名空间与挂载；Runner 不绑定具体集群 |
 | **独立运行** | `role: test` / `pre_check` 的 Runner 必须能脱离 Argus 运行：只给输入文件 + 环境变量就产出与平台内一致的产物；验收 = `docker run <image> <entry> --params-file … --url …` 跑通 |
+| **PAT（个人访问令牌）** | 平台自签的机器凭据（D-83）：用户 Web 登录后经 `POST /api/v1/tokens` 自助创建，格式 `ag_pat_` + 32B 随机；服务端只存 SHA-256（明文只显示一次）、TTL 上限 90 天（`AG_PAT_MAX_TTL_DAYS`）、随时可吊销；角色为**创建时会话的最终角色快照**（兼容 D-82 白名单 admin）。Agent / `argus` CLI / MCP 用 `Authorization: Bearer ag_pat_…` 调 API，RBAC 与人类同一套；**不是**"永久 JWT"（不可吊销 + claims 腐化），也**不是**会话 Cookie（8h、要 CSRF） |
 
 ## 2. v1 → v2 术语映射表
 

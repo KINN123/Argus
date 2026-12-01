@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, LogOut, UserRound } from 'lucide-react'
+import { ChevronDown, KeyRound, LogOut, UserRound } from 'lucide-react'
 import { USE_MOCK, api } from '@/api'
 import { toApiError } from '@/api/client'
 import { roleTone } from '@/api/auth'
+import { AccessTokenDialog } from '@/components/app/AccessTokenDialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -51,14 +52,16 @@ function MenuItem({
 
 /**
  * 顶栏用户区：头像 + 用户名 + 角色徽章 + 下拉。
- * - 浏览器会话（OIDC / OAuth2）：下拉里只有「登出」（`POST /auth/logout` 之后回 `/`）；
- * - dev 部署（无 `/auth/*`）：下拉里是「切换 dev 身份」（Bearer subject）。
+ * - OIDC 会话：下拉里有「访问令牌」（PAT 弹层，D-83）与「登出」；
+ * - dev 部署（无 `/auth/*`）：下拉里是「切换 dev 身份」（Bearer subject）；
+ *   dev 模式鉴权不消费 PAT（07 §2.5），所以不显示令牌入口。
  */
 export function UserMenu() {
   const { auth, subject, setSubject } = useIdentity()
   const toast = useToast()
   const [open, setOpen] = useState(false)
   const [switchOpen, setSwitchOpen] = useState(false)
+  const [tokensOpen, setTokensOpen] = useState(false)
   const [draft, setDraft] = useState(subject)
   const [loggingOut, setLoggingOut] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -159,9 +162,20 @@ export function UserMenu() {
           </div>
           <div className="my-1 h-px bg-line-soft" />
           {oidc ? (
-            <MenuItem onClick={() => void logout()} disabled={loggingOut} icon={<LogOut className="size-3.5" aria-hidden />}>
-              {loggingOut ? '登出中…' : '登出'}
-            </MenuItem>
+            <>
+              <MenuItem
+                onClick={() => {
+                  setTokensOpen(true)
+                  setOpen(false)
+                }}
+                icon={<KeyRound className="size-3.5" aria-hidden />}
+              >
+                访问令牌
+              </MenuItem>
+              <MenuItem onClick={() => void logout()} disabled={loggingOut} icon={<LogOut className="size-3.5" aria-hidden />}>
+                {loggingOut ? '登出中…' : '登出'}
+              </MenuItem>
+            </>
           ) : (
             <MenuItem
               onClick={() => {
@@ -175,6 +189,8 @@ export function UserMenu() {
           )}
         </div>
       ) : null}
+
+      {oidc ? <AccessTokenDialog open={tokensOpen} onClose={() => setTokensOpen(false)} /> : null}
 
       <Dialog
         open={switchOpen}

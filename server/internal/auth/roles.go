@@ -92,6 +92,10 @@ func normalizeUsers(users []string) map[string]bool {
 // ErrUnauthenticated 表示凭据缺失/无效/过期（映射 401 UNAUTHENTICATED）。
 var ErrUnauthenticated = errors.New("auth: unauthenticated")
 
+// PATPrefix 是个人访问令牌的固定前缀（D-83 / views/07 §2.5）：
+// FromRequest 用它不查库即可分流（ag_pat_… → PAT 查库，其余 → IdP JWT）。
+const PATPrefix = "ag_pat_"
+
 // Claims 是平台真正关心的 OIDC claims（ID token 与 Bearer JWT 共用）。
 type Claims struct {
 	Subject   string   `json:"sub"`

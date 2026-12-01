@@ -212,6 +212,10 @@ type Config struct {
 	// RoleMap 是 groups → 角色 的映射（AG_ROLE_MAP，形如 ag-admins=admin,ag-ops=operator）。
 	RoleMap map[string]string
 
+	// PATMaxTTLDays 是 PAT（个人访问令牌，D-83）的最长有效期天数（AG_PAT_MAX_TTL_DAYS，默认 90）。
+	// POST /api/v1/tokens 的 expires_in_days 被 clamp 到 [1, 本值]，缺省 = 本值。
+	PATMaxTTLDays int
+
 	// JobGCEnabled 是 Job/裸 Pod 回收开关（AG_JOB_GC_ENABLED，默认 true）。
 	JobGCEnabled bool
 
@@ -284,6 +288,7 @@ func Load() (*Config, error) {
 		SessionTTL:               8 * time.Hour, // 下面按 AG_SESSION_TTL 覆盖
 		SessionSecure:            envBool("AG_SESSION_SECURE", true),
 		RoleMap:                  parseRoleMap(env("AG_ROLE_MAP", "")),
+		PATMaxTTLDays:            90,
 		JobGCEnabled:             envBool("AG_JOB_GC_ENABLED", true),
 		APIPrefix:                "/api/v1",
 	}
@@ -400,6 +405,9 @@ func Load() (*Config, error) {
 	if c.RetentionDays, err = envInt("AG_RETENTION_DAYS", "", c.RetentionDays); err != nil {
 		return nil, err
 	}
+	if c.PATMaxTTLDays, err = envInt("AG_PAT_MAX_TTL_DAYS", "", c.PATMaxTTLDays); err != nil {
+		return nil, err
+	}
 	if c.LogTailLines, err = envInt("AG_LOG_TAIL_LINES", "", c.LogTailLines); err != nil {
 		return nil, err
 	}
@@ -456,6 +464,9 @@ func Load() (*Config, error) {
 	}
 	if c.RetentionDays < 1 {
 		return nil, errors.New("config: AG_RETENTION_DAYS 必须 >0")
+	}
+	if c.PATMaxTTLDays < 1 || c.PATMaxTTLDays > 3650 {
+		return nil, fmt.Errorf("config: AG_PAT_MAX_TTL_DAYS=%d 超出范围 [1,3650]", c.PATMaxTTLDays)
 	}
 	switch c.LogLevel {
 	case "debug", "info", "warn", "error":

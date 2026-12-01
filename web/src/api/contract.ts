@@ -1,6 +1,8 @@
 import type {
   AdminCluster,
   AdminSecret,
+  ApiToken,
+  ApiTokenCreated,
   ArtifactList,
   Attempt,
   AuditEntry,
@@ -80,6 +82,17 @@ export interface Api {
   getMeta(): Promise<Meta>
   /** 登出：`POST /auth/logout`（带 X-CSRF-Token），随后清空内存身份 */
   logout(): Promise<void>
+
+  /* 访问令牌 PAT（D-79 / 07 §2.5）：Agent / CLI / MCP 的机器凭据，管理**自己的** */
+  /** `GET /api/v1/tokens`：自己的令牌列表（无明文，preview 前 12 字符；含已吊销） */
+  listTokens(): Promise<ApiToken[]>
+  /**
+   * `POST /api/v1/tokens`：创建令牌，201 应答里的 `token` 明文**只在本次响应出现**。
+   * `expiresInDays` 缺省 = 服务端上限（AG_PAT_MAX_TTL_DAYS，默认 90）。
+   */
+  createToken(name: string, expiresInDays?: number): Promise<ApiTokenCreated>
+  /** `DELETE /api/v1/tokens/{id}`：吊销自己的令牌（立即失效，幂等；他人的 404） */
+  revokeToken(id: string): Promise<ApiToken>
 
   /* Task 列表 / facets（UI 走 offset 分页拿「第几页 / 共几页」） */
   listTasks(query?: TaskListQuery): Promise<Page<Task>>

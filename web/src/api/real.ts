@@ -9,6 +9,8 @@ import { applyIdentity, clearAuth } from './auth'
 import type {
   AdminCluster,
   AdminSecret,
+  ApiToken,
+  ApiTokenCreated,
   ArtifactList,
   Attempt,
   AuditEntry,
@@ -99,6 +101,24 @@ export const realApi: Api = {
   async logout(): Promise<void> {
     await request<unknown>('/auth/logout', { method: 'POST' })
     clearAuth()
+  },
+
+  /* 访问令牌 PAT（D-79 / 07 §2.5） */
+
+  async listTokens(): Promise<ApiToken[]> {
+    const data = await request<unknown>('/tokens')
+    return asArray<ApiToken>(data)
+  },
+
+  createToken(name: string, expiresInDays?: number): Promise<ApiTokenCreated> {
+    return request<ApiTokenCreated>('/tokens', {
+      method: 'POST',
+      body: JSON.stringify(expiresInDays ? { name, expires_in_days: expiresInDays } : { name }),
+    })
+  },
+
+  revokeToken(id: string): Promise<ApiToken> {
+    return request<ApiToken>(`/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' })
   },
 
   getMeta(): Promise<Meta> {

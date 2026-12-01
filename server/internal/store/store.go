@@ -35,6 +35,8 @@ type Store struct {
 	Artifacts  *ArtifactRepo
 	// SharedMounts 是平台级统一共享挂载（D-65，运行时可管理）。
 	SharedMounts *SharedMountRepo
+	// ApiTokens 是个人访问令牌（PAT，D-83：Agent / CLI / MCP 的机器凭据）。
+	ApiTokens *ApiTokenRepo
 
 	// notifier 可为 nil：置位后，提交与 ClaimForExecution 会在提交后 NOTIFY。
 	notifier *Notifier
@@ -89,6 +91,7 @@ func New(ctx context.Context, dsn string, maxConns int32) (*Store, error) {
 	s.Profiles = &ProfileRepo{s: s}
 	s.Artifacts = &ArtifactRepo{s: s}
 	s.SharedMounts = &SharedMountRepo{s: s}
+	s.ApiTokens = &ApiTokenRepo{s: s}
 	return s, nil
 }
 

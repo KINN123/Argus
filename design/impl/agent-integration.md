@@ -520,7 +520,7 @@ argus --base-url http://127.0.0.1:8080 artifacts <task_id>
 5. **列表类命令不分页**：`runners` / `artifacts` / `profiles` 只取默认页（后两者本身不分页）；需要翻页直接用 REST。
 6. **`wait` 遇控制面 4xx/5xx 立即失败**：不无限重试；只有 SSE 断线做 3 次短退避重连，之后降级轮询。
 7. **MCP 只做 tools**：没有 resources / prompts / sampling / elicitation，也不发 `notifications/progress`。
-8. **不处理 OIDC/CSRF**：token 由外部注入（`$AG_TOKEN`）；dev 模式默认 `dev`。生产接 OIDC 后再补「如何拿 token」，但**不做凭据代理**。
+8. **不处理 OIDC/CSRF**：token 由外部注入（`$AG_TOKEN`）；dev 模式默认 `dev`。生产的取 token 方式是 **PAT（D-83）**：用户在 Web「访问令牌」入口创建 `ag_pat_…` 令牌后注入 `$AG_TOKEN` / `--token` 即可（Bearer 免 CSRF），CLI/MCP 不做 OIDC、不做凭据代理；device flow 仍不做（D-83 以 PAT 起步，见 §9）。
 9. **不复用 `internal/api` 的 DTO**：字段是本地最小投影，响应新增字段不会破坏解析，但也不会自动出现在 CLI 输出里。
 10. **`files` 不校验服务端 sha256**：控制面不返回整文件哈希；Agent 若需完整性校验，应在下载后自行比对产物清单里的 `sha256`（若已计算）。
 11. **产物路径有前缀差异**：`/tasks/{id}/artifacts` 返回的 `path` 是 storage-root 相对（含 `<task_id>/`），而 `/tasks/{id}/files?path=` 要 Task 目录内相对路径（openapi 描述与实现不一致）。CLI/MCP 统一在客户端剥离 `<task_id>/` 前缀并回显 `api_path`；理想修复在 API 侧，届时 adapter 可直接透传。
@@ -535,7 +535,7 @@ argus --base-url http://127.0.0.1:8080 artifacts <task_id>
 | 4 | 更完整的产物 | `artifacts --verify`（比对清单 sha256）；`files --dir` 按 kind 批量下载；MCP `argus_get_file` 支持 `format=full`（base64 上限内） |
 | 5 | SSE 事件时间线 | `argus events <task_id>`（`events/history` + `--follow`），供 Agent 解释「为什么失败」而不只是结局（含 runner 管道粒度） |
 | 6 | 契约门禁 | 表驱动单测：每个 CLI 子命令 / MCP 工具 ↔ openapi operationId，防止只改 REST 不改 adapter |
-| 7 | 鉴权体验 | device flow / token 刷新说明（仍不做凭据代理） |
+| 7 | 鉴权体验（PAT 已裁决，D-83） | 机器凭据 = Web「访问令牌」入口创建的 `ag_pat_` 令牌（07 §2.5），注入 `$AG_TOKEN` / `--token`，CLI/MCP **零改动**；可选后续：`argus login` 只做"打开令牌入口 + 写本地凭据文件"的引导（仍不做 device flow / 凭据代理） |
 
 ## 10 文件清单
 

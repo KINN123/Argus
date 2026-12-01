@@ -8,6 +8,11 @@
 > 所有 curl 示例假定：`$API` 是控制面地址（默认 `http://127.0.0.1:8080`）、`$TOKEN` 是 Bearer 令牌
 > （dev 鉴权口径：`Authorization: Bearer <subject>`，subject 即用户名）。
 > 每个步骤末尾给出对应的 MCP 工具与 `argus` CLI 子命令。
+>
+> **生产如何拿 `$TOKEN`（D-83，PAT）**：不要抠 `ag_session` Cookie——那是浏览器会话（8h、写操作还要 CSRF）。
+> 让用户在 Web 顶栏用户下拉的「访问令牌」入口创建 PAT：`POST /api/v1/tokens` 体 `{"name":"laptop-agent"}`，
+> 201 应答里的 `token` 字段（`ag_pat_…`）**只出现一次**，随后注入 `export AG_TOKEN=ag_pat_…`（或 CLI `--token`）。
+> 令牌可随时吊销（`DELETE /api/v1/tokens/{id}`），TTL 上限 90 天；到期 / 401 时重新创建一把即可。
 
 ## 0. 自举入口
 

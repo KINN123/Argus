@@ -8,6 +8,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -248,5 +250,81 @@ func TestRoleForSubjectAdminUsers(t *testing.T) {
 		if got := m.RoleForSubject(c.sub, c.groups, admins); got != c.want {
 			t.Fatalf("RoleForSubject(%q, %v) = %q, 期望 %q", c.sub, c.groups, got, c.want)
 		}
+	}
+}
+
+// TestFromRequestPATBranch 是 D-83 的鉴权分支验收：
+// ag_pat_ 前缀 → 查库回调；其余 → JWT；dev 模式下 PAT 前缀只是普通 subject。
+func TestFromRequestPATBranch(t *testing.T) {
+	identity := &Identity{User: "alice", Role: RoleOperator, Groups: []string{"tp-ops"}, Via: "pat"}
+	newAuthn := func(lookup func(ctx context.Context, token string) (*Identity, error)) *Authenticator {
+		t.Helper()
+		a, err := New(Config{
+			Mode: "oidc", Issuer: "https://idp.example.invalid", ClientID: "argus",
+			RedirectURL: "http://127.0.0.1:8080/auth/callback",
+			// SessionSecret ≥32B：New 的 oidc 模式字段校验（PAT 分支不触网，无需真 IdP）。
+			SessionSecret: []byte(strings.Repeat("k", 32)),
+			PATLookup:     lookup,
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		return a
+	}
+	reqWith := func(bearer string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/tasks", nil)
+		if bearer != "" {
+			r.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		return r
+	}
+
+	called := false
+	a := newAuthn(func(ctx context.Context, token string) (*Identity, error) {
+		called = true
+		if token != "ag_pat_abc" {
+			t.Fatalf("lookup 收到 %q", token)
+		}
+		return identity, nil
+	})
+	id, err := a.FromRequest(reqWith("ag_pat_abc"))
+	if err != nil || !called {
+		t.Fatalf("PAT 分支应调用 lookup: id=%+v err=%v", id, err)
+	}
+	if id.Via != "pat" || id.User != "alice" || id.Role != RoleOperator {
+		t.Fatalf("identity 不符: %+v", id)
+	}
+
+	// lookup 拒绝 → 包装 ErrUnauthenticated（failAuth 映射 401）。
+	a2 := newAuthn(func(ctx context.Context, token string) (*Identity, error) {
+		return nil, fmt.Errorf("%w: 已吊销", ErrUnauthenticated)
+	})
+	if _, err := a2.FromRequest(reqWith("ag_pat_x")); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("lookup 拒绝应包装 ErrUnauthenticated: %v", err)
+	}
+
+	// 未接线 → 401（PAT 鉴权未启用）。
+	a3 := newAuthn(nil)
+	if _, err := a3.FromRequest(reqWith("ag_pat_x")); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("PAT 未接线应 ErrUnauthenticated: %v", err)
+	}
+
+	// 非 ag_pat_ 前缀 → JWT 分支，lookup 不应被调用。
+	called = false
+	if _, err := a.FromRequest(reqWith("eyJhbGciOiJSUzI1NiJ9.abc.def")); err == nil || called {
+		t.Fatalf("非 PAT 前缀不应走 lookup（err=%v called=%v）", err, called)
+	}
+
+	// dev 模式：Bearer <subject> 即身份，PAT 前缀只是普通 subject，lookup 不被调用。
+	dev, err := New(Config{Mode: "dev", PATLookup: func(ctx context.Context, token string) (*Identity, error) {
+		t.Fatal("dev 模式不应调用 PATLookup")
+		return nil, nil
+	}})
+	if err != nil {
+		t.Fatalf("New dev: %v", err)
+	}
+	id, err = dev.FromRequest(reqWith("ag_pat_whatever"))
+	if err != nil || id.User != "ag_pat_whatever" {
+		t.Fatalf("dev 模式 PAT 前缀就是普通 subject: %+v %v", id, err)
 	}
 }

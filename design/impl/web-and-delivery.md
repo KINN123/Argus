@@ -57,7 +57,13 @@ web/
 | `/runners` | Runner 目录：名称、版本、role、失败策略、`input_format`、参数数、exports/consumes；`?open=<name>` 打开详情抽屉（参数清单、env 声明、placeholder、镜像） | 注册规则 | `GET /runners`、`GET /runners/{name}` | `testers.png` / `tester-drawer.png` |
 | `/profiles` | 执行环境：Profile / 集群 / 命名空间 / 挂载 | 边界说明 | `GET /profiles` | 无独立截图，见 `run-detail.png` 右栏 |
 
-覆盖自检（§11.2 P0）：列表 ✅（概览全量 Task 表）、详情（runner 管道时间线）✅、报告 ✅、日志 ✅、单输入框提交 ✅、Runner 目录 ✅、取消/重试 ✅（详情页头：取消；重试 = 新 attempt，二次确认"将重新部署"）、环境信息 ✅、部署状态与 Pod 日志 ✅。看板为 P1（§11.4），路由保留、导航项按 `flags.board` 隐藏。
+**访问令牌（PAT，D-83）不做独立路由页**：入口在**顶栏用户下拉**（`UserMenu`，仅 OIDC 会话显示「访问令牌」项；dev 模式鉴权不消费 PAT，不显示）。下拉项打开 `AccessTokenDialog` 弹层（`md` 尺寸）：
+
+- **创建**：备注名输入 + 「生成」；201 明文（`ag_pat_…`）用一次性警示块展示（`border-warn/30 bg-warn-weak` + `role=alert`），一键复制 + 注入方式提示（`$env:AG_TOKEN` / `--token`），**关闭弹层即清，绝不跨会话残留**；
+- **列表**：自己的令牌（`GET /api/v1/tokens`），每行显示 name、`preview`（等宽）、创建 / 到期 / 最近使用、状态徽标（已吊销 err / 已过期 warn）；**手动刷新**（ghost「刷新」按钮重拉，不自动轮询——与"列表不自动刷新"的平台行为约定一致）；
+- **吊销**：`dangerGhost` 两段确认（先「吊销」→ 3s 内点「确认吊销」，失焦复原），成功后 toast「使用它的 Agent / CLI 会立即收到 401」并重拉列表。
+
+覆盖自检（§11.2 P0）：列表 ✅（概览全量 Task 表）、详情（runner 管道时间线）✅、报告 ✅、日志 ✅、单输入框提交 ✅、Runner 目录 ✅、取消/重试 ✅（详情页头：取消；重试 = 新 attempt，二次确认"将重新部署"）、环境信息 ✅、部署状态与 Pod 日志 ✅、**访问令牌（用户下拉）✅**。看板为 P1（§11.4），路由保留、导航项按 `flags.board` 隐藏。
 
 ### 2.1 Task 详情：终态默认「结果视图」，执行细节二级展开
 
@@ -75,6 +81,7 @@ web/
 | 导航项 | viewer | operator | admin |
 |---|---|---|---|
 | 概览 / 提交 Task / Runner 目录 / **集群与队列** | ✅ 可见（提交按钮对 viewer 置灰） | ✅ | ✅ |
+| **访问令牌**（顶栏用户下拉项，非导航页；仅 OIDC 会话显示，D-83） | ✅ | ✅ | ✅ |
 | **管理台**（Profile / Cluster / Secret 引用 / 审计 / 清理产物） | —（不显示入口，直接访问显示无权限页） | — | ✅ |
 
 > `集群与队列` 对 viewer **可见是设计要求的**：普通用户要能自己判断"卡在队列还是卡在平台槽位"（`ARCHITECTURE §10`）；它只读，不提供运维写操作。

@@ -137,6 +137,21 @@ erDiagram
 
 > v1 `attempts` 的 `job_id` / `phase` / `exit_code` / `image_digest` / `log_ref` / `artifact_ref` / `result_ref` / `executor_ref` 下沉到 `task_runners`（每 runner 一个 Job，附录 B）；attempt 行只做**归组与计数**。
 
+**`api_tokens`**（个人访问令牌 PAT，D-83；Agent / CLI / MCP 的机器凭据，07 §2.5）
+
+| 列 | 类型 | 空 | 写时机 | 语义 / 规则 |
+|---|---|---|---|---|
+| `id` | text | 否 | 创建 | `at_<unixNano>_<12hex>`（不透明；`DELETE /api/v1/tokens/{id}` 用它定位） |
+| `token_hash` | text | 否 | 创建 | SHA-256(明文) hex；UNIQUE；**明文只在创建响应出现一次**，不落库、不落日志 |
+| `preview` | text | 否 | 创建 | 明文前 12 字符（`ag_pat_xxxx…`），列表回显用 |
+| `name` | text | 否 | 创建 | 用户备注（如 "laptop-agent"）；≤200 字符（D-58 同款上限） |
+| `user_sub` | text | 否 | 创建 | 创建者 IdP subject（= 会话 `sub`）；归属与 RBAC 依据 |
+| `role` | text | 否 | 创建 | **创建时会话的最终角色快照**（`viewer`/`operator`/`admin`；D-82 下 IdP 可能不带 `groups`、admin 走白名单，快照最终角色对两种形态都成立）；角色变化需重建令牌（TTL 上界兜底） |
+| `created_at` | timestamptz | 否 | 创建 | |
+| `last_used_at` | timestamptz | 是 | 鉴权成功 | 每小时最多回写一次（防写放大，07 §2.5） |
+| `expires_at` | timestamptz | 否 | 创建 | `created_at + expires_in_days`（clamp 到 `AG_PAT_MAX_TTL_DAYS`，默认 90 天）；到期即 401 |
+| `revoked_at` | timestamptz | 是 | 吊销 | 置位即失效；**行保留供审计，不物理删除** |
+
 **为什么不把这些放进 JSONB**：`status`、`endpoint_key`、`attempt_no/seq`、`current_attempt` 参与查询或并发控制；`manifest/resolved/deploy` 是快照，不参与查询。
 
 ---
@@ -385,6 +400,26 @@ CREATE TABLE secret_refs (
   created_at   timestamptz NOT NULL DEFAULT now()
 );
 
+-- 个人访问令牌（PAT，D-83）：Agent / CLI / MCP 用 `Authorization: Bearer ag_pat_…` 调 /api/v1；
+-- 查库鉴权（吊销 / 过期即时生效），明文只在创建响应出现一次，服务端只存哈希。行保留供审计，不物理删除。
+CREATE TABLE api_tokens (
+  id           text PRIMARY KEY,                            -- at_<unixNano>_<12hex>（不透明）
+  token_hash   text NOT NULL,                               -- SHA-256(明文) hex；明文不落库
+  preview      text NOT NULL,                               -- 明文前 12 字符，列表回显
+  name         text NOT NULL,                               -- 用户备注（≤200 字符，D-58 同款）
+  user_sub     text NOT NULL,                               -- 创建者 IdP subject（RBAC 归属）
+  role         text NOT NULL,                               -- 创建时会话的最终角色快照（D-82 下 groups 可能缺位）
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  last_used_at timestamptz,                                 -- 每小时最多回写一次（07 §2.5）
+  expires_at   timestamptz NOT NULL,                        -- 上限 AG_PAT_MAX_TTL_DAYS（默认 90 天）
+  revoked_at   timestamptz,                                 -- 吊销即失效；行保留供审计
+  CONSTRAINT api_tokens_hash_uq UNIQUE (token_hash),
+  CONSTRAINT api_tokens_name_ck CHECK (btrim(name) <> '' AND length(name) <= 200),
+  CONSTRAINT api_tokens_sub_ck  CHECK (btrim(user_sub) <> ''),
+  CONSTRAINT api_tokens_role_ck CHECK (role IN ('viewer','operator','admin'))
+);
+CREATE INDEX api_tokens_user_idx ON api_tokens (user_sub);
+
 -- 产物索引（可重建）：路径相对 <storage-root>/<task_id>/
 CREATE TABLE artifacts (
   task_id    text NOT NULL,
@@ -427,6 +462,7 @@ CREATE INDEX audit_object_idx ON audit_log (object_type, object_id);
 | `secret_rotated` | 轮换校验（D-55 窄例外：只对登记项做存在性检查，不读值） | `secret_ref` |
 | `cleanup_artifacts` | 人工清理某 Task 的产物 | `task` |
 | `clean_replay` | 重放内置 service-clean（`POST /tasks/{id}/clean`，泄漏兜底 §9.3 / D-72；失败也记 `rejected`） | `task` |
+| `token_created` / `token_revoked` | 创建 / 吊销 PAT（07 §2.5 / D-83；`detail.token_id` + `preview`，无明文；吊销失败也记 `rejected`） | `api_token` |
 | `rbac_rejected` | 403：角色不足（中间件拒绝，进不到 handler） | `http_request` |
 | `csrf_rejected` | 403：Cookie 写操作缺/错 `X-CSRF-Token` | `http_request` |
 | `auth_rejected` | 401：无/坏凭据（`actor=anonymous`） | `http_request` |
