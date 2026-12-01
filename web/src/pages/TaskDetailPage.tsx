@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { ArrowLeft, ArrowUpRight } from 'lucide-react'
 import { api, writeBlockedReason } from '@/api'
 import { toApiError } from '@/api/client'
 import type { ApiErrorBody, Deploy, RunnerExecution, TaskDetail } from '@/api/types'
@@ -12,9 +12,11 @@ import { DeployStateBadge, RunnerStatusBadge, TaskStatusBadge, WaitingReasonTag 
 import { Badge, Tag } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
+import { CopyButton } from '@/components/ui/copy-button'
 import { Dialog } from '@/components/ui/dialog'
 import { KV } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
+import { StatItem, StatStrip } from '@/components/ui/stat-strip'
 import { Banner, ErrorState } from '@/components/ui/states'
 import { stripErrorCodePrefix } from '@/lib/error-format'
 import { Table, TBody, TD, TH, THead, TR, TableWrap } from '@/components/ui/table'
@@ -26,10 +28,20 @@ import { NotFoundPage } from '@/pages/NotFoundPage'
 import { useIdentity } from '@/hooks/useIdentity'
 import { useLogTail } from '@/hooks/useLogTail'
 import { useTaskEvents } from '@/hooks/useTaskEvents'
-import { attemptStatusMeta, deployStateMeta, isTerminalTask, progressHeadline, resultSegments, runnerStatusMeta, waitingReasonLabel } from '@/lib/status'
+import {
+  attemptStatusMeta,
+  deployStateMeta,
+  isTerminalTask,
+  progressHeadline,
+  resultSegments,
+  runnerStatusMeta,
+  waitingReasonLabel,
+} from '@/lib/status'
 import { cn, formatDateTime, formatDuration, runDuration } from '@/lib/utils'
 
 /* ---------------------------------------------------------------- 小件 */
+
+type View = 'result' | 'detail'
 
 const DOT_TONE: Record<string, string> = {
   ok: 'bg-success',
@@ -40,7 +52,12 @@ const DOT_TONE: Record<string, string> = {
   primary: 'bg-primary',
 }
 
-/** 管道节点的角色图标语义（deploy / pre_check / test / clean 用小标签区分，不用图标库专属图标）。 */
+/** runner 状态是否仍在推进（管道里"正在跑"的节点） */
+function isRunnerActive(runner: RunnerExecution): boolean {
+  return runner.status === 'running' || runner.status === 'preparing'
+}
+
+/** 管道节点的角色标签（deploy / pre_check / test / clean 用小标签区分，不用图标库专属图标）。 */
 const ROLE_LABEL: Record<RunnerExecution['role'], string> = {
   deploy: '部署',
   pre_check: 'pre_check',
@@ -64,15 +81,36 @@ function runnerMeta(runner: RunnerExecution): string {
   return runnerDuration(runner)
 }
 
+/* ---------------------------------------------------------------- 深链参数（design/impl/web-and-delivery §2） */
+
+/**
+ * `?tab=result|detail` / `?attempt=N` / `?node=runner:N`。
+ * 三个参数都**只记录用户显式的选择**：等于缺省值时不出现在 URL 里，
+ * 这样"刚打开的详情"永远是干净的 `/tasks/:id`（分享、书签、重试回跳都依赖这一点）。
+ */
+function parseAttemptParam(raw: string | null): number | null {
+  if (raw == null || raw === '') return null
+  const value = Number(raw)
+  return Number.isInteger(value) && value > 0 ? value : null
+}
+
+function parseNodeParam(raw: string | null): number | null {
+  if (raw == null) return null
+  const match = /^runner:(\d+)$/.exec(raw)
+  return match ? Number(match[1]) : null
+}
+
+/* ---------------------------------------------------------------- 管道时间线节点 */
+
 /**
  * 管道时间线的单个节点（纯展示：节点是按钮，不是拖拽画布；严格串行单链，web-and-delivery §4.2）。
+ * 角色标签 + 状态点 + 名称 + 「状态 · 耗时」；正在跑的节点用呼吸点，失败节点描边偏红。
  */
 function PipelineNode({
   name,
   role,
   status,
   meta,
-  tone,
   active,
   onClick,
 }: {
@@ -80,30 +118,37 @@ function PipelineNode({
   role: RunnerExecution['role']
   status: string
   meta: string
-  tone: string
   active?: boolean
   onClick: () => void
 }) {
+  const statusMeta = runnerStatusMeta(status)
+  const running = status === 'running' || status === 'preparing'
   return (
     <button
       type="button"
       onClick={onClick}
-      aria-label={`${name}（${runnerStatusMeta(status).label}）`}
+      aria-label={`${name}（${statusMeta.label}）`}
       aria-current={active ? 'true' : undefined}
+      data-status={status}
       className={cn(
-        'flex w-[176px] shrink-0 flex-col gap-1 rounded-lg border px-3 py-2 text-left transition-all duration-150',
-        active ? 'border-primary bg-primary-weak/60' : 'border-line-strong bg-surface hover:border-primary/40 hover:bg-surface-2',
+        'flex w-[176px] shrink-0 flex-col gap-1.5 rounded-lg border px-3 py-2 text-left transition-colors duration-150',
+        'outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50',
+        active ? 'border-primary bg-primary-weak' : 'border-line bg-surface hover:border-line-strong hover:bg-surface-2',
+        !active && status === 'failed' && 'border-danger/40',
+        !active && status === 'succeeded' && 'border-success/30',
       )}
     >
-      <span className="flex items-center gap-1.5 text-sm font-medium text-fg">
-        <span className={cn('inline-block size-1.5 rounded-full', DOT_TONE[tone] ?? DOT_TONE['muted'])} aria-hidden />
-        <span className="truncate">{name}</span>
-      </span>
-      <span className="flex items-center gap-1.5 text-2xs text-fg-3">
+      <span className="flex items-center justify-between gap-2">
         <Tag>{ROLE_LABEL[role]}</Tag>
-        <span className="truncate">
-          {runnerStatusMeta(status).label} · {meta}
-        </span>
+        {running ? (
+          <span className="live-dot" aria-hidden />
+        ) : (
+          <span className={cn('size-1.5 rounded-full', DOT_TONE[statusMeta.tone] ?? DOT_TONE.muted)} aria-hidden />
+        )}
+      </span>
+      <span className="truncate text-sm font-medium leading-5 text-fg">{name}</span>
+      <span className="truncate text-2xs leading-4 text-fg-3">
+        {statusMeta.label} · {meta}
       </span>
     </button>
   )
@@ -158,16 +203,22 @@ function DeploySection({
   return (
     <Card id="deploy-section">
       <CardHeader
-        tone={phase === 'queued' ? 'muted' : phase === 'ready' ? 'ok' : phase === 'blocked' ? 'err' : 'info'}
         title={
-          <span className="flex items-center gap-2">
+          <span className="flex flex-wrap items-center gap-2">
             service-deploy
             <DeployStateBadge state={phase} />
             {deploy.genet_status ? <Tag mono title="Helm status 原值">{deploy.genet_status}</Tag> : null}
           </span>
         }
         sub={`deploy runner: ${deploy.runner ?? '—'}${deploy.release_name ? ` · release: ${deploy.release_name}` : ''}`}
-        actions={!isTerminalTask(task.status) ? <Badge tone="primary">状态由后端推</Badge> : null}
+        actions={
+          !isTerminalTask(task.status) ? (
+            <span className="inline-flex items-center gap-1.5 text-xs text-success-text">
+              <span className="live-dot" aria-hidden />
+              实时
+            </span>
+          ) : null
+        }
       />
 
       <CardBody className="flex flex-col gap-3">
@@ -194,30 +245,28 @@ function DeploySection({
           <KV label="阶段">{deployPhaseText(deploy)}</KV>
           <KV label="已等待时长">{waited == null ? '—' : formatDuration(waited)}</KV>
           <KV label="release">
-            <span className="font-mono text-2xs">{deploy.release_name ?? '—'}</span>
+            <span className="font-mono text-xs">{deploy.release_name ?? '—'}</span>
           </KV>
           <KV label="Pod">
             {pods.length === 0 ? '尚未产生 Pod' : `${pods.length} 个（${pods.map((p) => p.role ?? '—').join(' / ')}）`}
           </KV>
           <KV label="Endpoint">
-            {task.endpoint?.url ? <span className="break-all font-mono text-2xs">{task.endpoint.url}</span> : '—'}
+            {task.endpoint?.url ? <span className="break-all font-mono text-xs">{task.endpoint.url}</span> : '—'}
           </KV>
           <KV label="部署窗口">
             {snapshot.data?.deploy_timeout_seconds ? formatDuration(snapshot.data.deploy_timeout_seconds) : '—'}
           </KV>
           {deploy.input ? (
             <KV label="部署描述摘要">
-              <span className="font-mono text-2xs">{deploy.spec_digest ?? '—'}</span>
+              <span className="font-mono text-xs">{deploy.spec_digest ?? '—'}</span>
             </KV>
           ) : null}
         </dl>
 
         {deploy.input ? (
-          <details className="rounded-md border border-line-soft bg-surface-2 px-3 py-2" open>
-            <summary className="flex h-8 cursor-pointer items-center text-2xs text-fg-2">
-              部署描述原文
-            </summary>
-            <pre className="mt-2 overflow-x-auto font-mono text-2xs leading-[16px] text-fg-2">{deploy.input}</pre>
+          <details className="rounded-md border border-line-soft bg-surface-2 px-3 py-2">
+            <summary className="flex h-8 cursor-pointer items-center text-xs text-fg-2">部署描述原文</summary>
+            <pre className="mt-2 overflow-x-auto font-mono text-xs leading-5 text-fg-2">{deploy.input}</pre>
           </details>
         ) : null}
       </CardBody>
@@ -230,12 +279,7 @@ function DeploySection({
 
       {pods.length > 0 ? (
         <div className="border-t border-line-soft">
-          <CardHeader
-            tone="info"
-            title="Pods"
-            sub="点 Pod 名切换日志"
-            className="border-b-0 px-5 py-3"
-          />
+          <CardHeader title="Pods" sub="点 Pod 名切换日志" className="border-b-0 px-5 py-3" />
           <div data-testid="deploy-pods">
             <TableWrap>
               <Table>
@@ -259,7 +303,7 @@ function DeploySection({
                             setSelectedPod(pod.name)
                             document.getElementById('deploy-logs')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
                           }}
-                          className="inline-flex h-8 items-center break-all text-left font-mono text-2xs text-primary-text hover:underline"
+                          className="inline-flex h-8 items-center break-all text-left font-mono text-xs text-primary-text hover:underline"
                           title={`查看 ${pod.name} 的日志`}
                         >
                           {pod.name}
@@ -272,7 +316,7 @@ function DeploySection({
                       <TD className="tabular-nums">
                         {(pod.restarts ?? 0) > 0 ? <Badge tone="warn">{pod.restarts} 次</Badge> : 0}
                       </TD>
-                      <TD className="text-2xs">{pod.node ?? '—'}</TD>
+                      <TD className="text-xs">{pod.node ?? '—'}</TD>
                     </TR>
                   ))}
                 </TBody>
@@ -282,7 +326,7 @@ function DeploySection({
           <div id="deploy-logs" className="border-t border-line-soft">
             <div className="flex flex-wrap items-center gap-2 px-5 pb-1 pt-4">
               <span className="text-sm font-semibold text-fg">部署 Pod 日志</span>
-              <span className="text-2xs text-fg-3">按 Pod 分页签；落盘文件可下载 .log</span>
+              <span className="text-xs text-fg-3">按 Pod 分页签；落盘文件可下载 .log</span>
             </div>
             <DeployLogsPanel
               taskId={task.id}
@@ -298,7 +342,7 @@ function DeploySection({
         /* Pod 拓扑为空（排队中 / 已回收 / 外接模式）：日志端点返回 200 + 空列表 + message，
            面板按 deploy.phase 给"排队中 / 已回收 / 外接模式"的文案。 */
         <div className="border-t border-line-soft">
-          <CardHeader tone="info" title="Pods" className="border-b-0 px-5 py-3" />
+          <CardHeader title="Pods" className="border-b-0 px-5 py-3" />
           <div data-testid="deploy-pods">
             <p className="px-5 pb-3 text-xs text-fg-3">暂无 Pod</p>
           </div>
@@ -315,6 +359,32 @@ function DeploySection({
 }
 
 /* ---------------------------------------------------------------- runner 详情面板 */
+
+/** 产物引用：有落档路径就可点进整页查看器；没有就只是灰字说明。 */
+function RefLink({
+  href,
+  fallback,
+  label,
+  testId,
+}: {
+  href: string | null
+  fallback: string
+  label: string
+  testId?: string
+}) {
+  if (!href) return <span className="text-fg-3">{fallback}</span>
+  return (
+    <Link
+      to={href}
+      data-testid={testId}
+      className="inline-flex max-w-full items-baseline gap-1 break-all font-mono text-xs text-primary-text hover:underline"
+    >
+      <span className="min-w-0 break-all">{label}</span>
+      <ArrowUpRight className="size-3 shrink-0 translate-y-px" aria-hidden />
+      <span className="sr-only">查看</span>
+    </Link>
+  )
+}
 
 function RunnerDetailPanel({
   task,
@@ -335,51 +405,14 @@ function RunnerDetailPanel({
   /** Runner 目录里的输入示例（placeholder）：详情页也能「看示例 / 复制」（用户 2026-11-11） */
   const catalogRunner = useAsync(() => api.getRunner(runner.runner_name), [runner.runner_name])
 
+  const fileHref = (path: string | null | undefined): string | null =>
+    path
+      ? `/tasks/${encodeURIComponent(task.id)}/file?path=${encodeURIComponent(path)}&attempt=${attemptNo}&seq=${runner.seq}`
+      : null
+  const logPath = runner.log_ref ?? `attempts/${attemptNo}/runners/${runner.seq}/logs/stdout.log`
+
   return (
-    <div className="flex flex-col gap-3 border-t border-line-soft px-5 py-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-sm font-semibold text-fg">
-          seq #{runner.seq} · {runner.name}
-        </h3>
-        <RunnerStatusBadge status={runner.status} />
-        <Tag mono>
-          {runner.runner_name}@{runner.runner_version}
-        </Tag>
-        <Tag>{ROLE_LABEL[runner.role]}</Tag>
-        {runner.endpoint_exclusive ? <Tag>独占</Tag> : null}
-        {runner.waiting_reason ? <WaitingReasonTag reason={runner.waiting_reason} /> : null}
-        <span className="ml-auto font-mono text-2xs text-fg-3">attempt #{attemptNo}</span>
-      </div>
-
-      <dl className="grid gap-x-8 gap-y-2 sm:grid-cols-2">
-        <KV label="输入原文">
-          <code className="break-all font-mono text-2xs text-fg-2">{runner.input_ref || '（空文件）'}</code>
-        </KV>
-        <KV label="执行环境">{runner.profile}</KV>
-        <KV label="镜像">
-          <span className="break-all font-mono text-2xs">{runner.image_ref}</span>
-        </KV>
-        <KV label="镜像 digest">
-          <span className="break-all font-mono text-2xs text-fg-3">{runner.image_digest ?? 'unknown'}</span>
-        </KV>
-        <KV label="失败策略">{runner.on_failure}</KV>
-        <KV label="超时">{formatDuration(runner.timeout_seconds)}</KV>
-        <KV label="退出码">{runner.exit_code ?? '—'}</KV>
-        {runner.exports_ref ? (
-          <KV label="exports">
-            <code className="break-all font-mono text-2xs text-fg-3">{runner.exports_ref}</code>
-          </KV>
-        ) : null}
-        {runner.result_ref ? (
-          <KV label="result.json">
-            <code className="break-all font-mono text-2xs text-fg-3">{runner.result_ref}</code>
-          </KV>
-        ) : (
-          <KV label="result.json">—（见结果视图）</KV>
-        )}
-        {runner.status_reason ? <KV label="跳过原因">{runner.status_reason}</KV> : null}
-      </dl>
-
+    <div className="flex flex-col gap-5 border-t border-line-soft px-5 py-4">
       {runner.error ? (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-danger/25 bg-danger-weak px-3 py-2 text-xs">
           <Badge tone="err" className="font-mono">
@@ -389,6 +422,57 @@ function RunnerDetailPanel({
           {runner.error.retryable ? <Badge tone="warn">可重试</Badge> : null}
         </div>
       ) : null}
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <section aria-label="执行信息">
+          <h4 className="mb-2 text-xs font-medium text-fg-3">执行信息</h4>
+          <dl className="flex flex-col gap-1.5">
+            <KV label="Runner">
+              <span className="font-mono text-xs">{runner.runner_name}@{runner.runner_version}</span>
+            </KV>
+            <KV label="执行环境">{runner.profile}</KV>
+            <KV label="镜像">
+              <span className="break-all font-mono text-xs">{runner.image_ref}</span>
+            </KV>
+            <KV label="镜像 digest">
+              <span className="break-all font-mono text-xs text-fg-3">{runner.image_digest ?? 'unknown'}</span>
+            </KV>
+            <KV label="失败策略">{runner.on_failure}</KV>
+            <KV label="超时">{formatDuration(runner.timeout_seconds)}</KV>
+            <KV label="退出码">
+              <span className="font-mono">{runner.exit_code ?? '—'}</span>
+            </KV>
+            {runner.status_reason ? <KV label="跳过原因">{runner.status_reason}</KV> : null}
+          </dl>
+        </section>
+
+        <section aria-label="产物">
+          <h4 className="mb-2 text-xs font-medium text-fg-3">产物</h4>
+          <dl className="flex flex-col gap-1.5">
+            <KV label="输入原文">
+              <RefLink
+                href={fileHref(runner.input_ref)}
+                fallback="（空文件）"
+                label={runner.input_ref || '（空文件）'}
+                testId="runner-input-link"
+              />
+            </KV>
+            <KV label="exports">
+              <RefLink href={fileHref(runner.exports_ref)} fallback="—" label={runner.exports_ref ?? '—'} />
+            </KV>
+            <KV label="result.json">
+              <RefLink
+                href={fileHref(runner.result_ref)}
+                fallback="—（见结果视图）"
+                label={runner.result_ref ?? '—'}
+              />
+            </KV>
+            <KV label="日志">
+              <RefLink href={fileHref(logPath)} fallback="—" label={logPath} testId="runner-log-link" />
+            </KV>
+          </dl>
+        </section>
+      </div>
 
       {catalogRunner.data?.placeholder ? (
         <InputExample
@@ -420,54 +504,71 @@ function RunnerDetailPanel({
 /**
  * 重试 = 带参重新提交（D-76，用户 2026-11-11 裁决）：跳到提交页把提交原文回填，可改后
  * 生成**新 Task（新 ID）**——这才符合「重试」的直觉；attempt 级重放（§7.8）仍保留在 API/CLI。
+ *
+ * 页面状态进 URL（design/impl/web-and-delivery §2 路由表）：`tab` / `attempt` / `node` 三个参数
+ * 只记录用户**显式**的选择，缺省值不写——所以刷新、分享、前进后退都能回到同一处，
+ * 而"刚打开"的详情永远是干净的 `/tasks/:id`。
  */
 export function TaskDetailPage() {
   const { taskId = '' } = useParams<{ taskId: string }>()
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   // 终态 Task 不再订阅事件（只补历史）：live 在拿到详情后翻转
   const [live, setLive] = useState(true)
   const { events, status, version, resyncToken, reconnect } = useTaskEvents(taskId, { live })
   // 连接态唯一来源：事件区小字、页内横幅都从这一个值派生（B5）
   const connection = connectionStateOf(status)
   const toast = useToast()
-  /**
-   * v2 页签（用户 2026-11-11）：终态默认「结果」（结论 + 三选一渲染 + 产物），运行中只有
-   * 「执行细节」（管道时间线 / runner 详情 / deploy / 事件都在这里）。「报告」页签取消
-   * （report.json 只是平台产物之一，不再强制依赖，D-74）；「事件」并入执行细节（不再单独页签）。
-   */
-  const [view, setView] = useState<'result' | 'detail'>('detail')
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [actionError, setActionError] = useState<ApiErrorBody | null>(null)
-  // 选中的 attempt（?attempt 语义在组件内；重试只追加不覆盖，历史 attempt 只读）
-  const [attemptNo, setAttemptNo] = useState<number | null>(null)
 
   const { auth } = useIdentity()
   /** viewer 只读：写按钮置灰 + title 提示（不靠后端 403 兜底） */
   const blocked = writeBlockedReason(auth)
 
   const task = useAsync(() => api.getTask(taskId), [taskId, version, resyncToken])
+  const detail = task.data
 
-  // 只在"首屏"与"刚跑完"这两个时刻决定默认视图；
-  // 数据刷新（SSE 推 version）不能把用户手选的页签顶回去
-  const lastStatusRef = useRef<string | null>(null)
+  /** 改 URL 参数：`null` / 空串 = 删除。页签切换 push（后退能回上一页签），节点 / attempt 用 replace。 */
+  const patchParams = useCallback(
+    (patch: Record<string, string | null>, options?: { replace?: boolean }) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          for (const [key, value] of Object.entries(patch)) {
+            if (value == null || value === '') next.delete(key)
+            else next.set(key, value)
+          }
+          return next
+        },
+        { replace: options?.replace ?? true },
+      )
+    },
+    [setSearchParams],
+  )
+
+  /* -------- 深链参数解析（非法值静默回退，不报错） -------- */
+  const tabParam = searchParams.get('tab')
+  const attemptParam = parseAttemptParam(searchParams.get('attempt'))
+  const nodeParam = parseNodeParam(searchParams.get('node'))
+
+  const terminal = detail ? isTerminalTask(detail.status) : false
+  // 缺省视图按状态推导：终态先看结果，运行中只有执行细节
+  const defaultView: View = terminal ? 'result' : 'detail'
+  const requestedView: View | null = tabParam === 'result' || tabParam === 'detail' ? tabParam : null
+  const view: View = terminal ? (requestedView ?? defaultView) : 'detail'
+
   useEffect(() => {
     if (!task.data) return
-    const status = task.data.status
-    const done = isTerminalTask(status)
-    setLive(!done)
-    const prev = lastStatusRef.current
-    const firstLoad = prev === null
-    const justFinished = prev !== null && !isTerminalTask(prev) && done
-    if (firstLoad) setView(done ? 'result' : 'detail')
-    if (justFinished) setView('result')
-    lastStatusRef.current = status
+    setLive(!isTerminalTask(task.data.status))
   }, [task.data])
 
-  const detail = task.data
   // attempt 展示列表：默认最后一个（重试是追加不是覆盖，§7.2）
   const attempts = detail?.attempts ?? []
-  const activeAttemptNo = attemptNo ?? attempts[attempts.length - 1]?.attempt_no ?? 0
+  const latestAttemptNo = attempts.length > 0 ? attempts[attempts.length - 1]!.attempt_no : 0
+  const attemptValid = attemptParam != null && attempts.some((attempt) => attempt.attempt_no === attemptParam)
+  const activeAttemptNo = attemptValid && attemptParam != null ? attemptParam : latestAttemptNo
   // 当前展示的 runner 列表：最新 attempt 用详情自带的 runners[]，历史 attempt 显式拉取
   const isLatestAttempt = detail != null && activeAttemptNo === detail.current_attempt
   const attemptRunners = useAsync(async () => {
@@ -480,18 +581,42 @@ export function TaskDetailPage() {
     if (isLatestAttempt && detail) return detail.runners
     return attemptRunners.data ?? []
   }, [isLatestAttempt, detail, attemptRunners.data])
+  // 历史 attempt 的 runner 列表是异步拉回来的：拉回来之前不校验 node（否则会把合法的深链当非法删掉）
+  const runnersReady = isLatestAttempt || !attemptRunners.loading
 
-  // 选中节点（runner seq）；默认选第一个未终态的（串行管道里"正在跑"的那一个）
-  const [selectedSeq, setSelectedSeq] = useState<number | null>(null)
-  const selectedRunner = useMemo(() => {
-    if (runners.length === 0) return null
-    if (selectedSeq != null) return runners.find((r) => r.seq === selectedSeq) ?? null
-    return runners.find((r) => r.status === 'running' || r.status === 'preparing') ?? null
-  }, [runners, selectedSeq])
-
+  // 清掉 URL 里的非法 / 已失效参数（replace，不产生历史记录）
   useEffect(() => {
-    setSelectedSeq(null)
-  }, [taskId, activeAttemptNo])
+    if (!detail) return
+    const patch: Record<string, string | null> = {}
+    if (tabParam != null && requestedView !== view) patch.tab = null
+    if (attemptParam != null && !attemptValid) patch.attempt = null
+    if (nodeParam != null && runnersReady && !runners.some((runner) => runner.seq === nodeParam)) patch.node = null
+    if (Object.keys(patch).length === 0) return
+    patchParams(patch, { replace: true })
+  }, [detail, tabParam, requestedView, view, attemptParam, attemptValid, nodeParam, runnersReady, runners, patchParams])
+
+  /* -------- 选中节点（runner seq）：URL 里的 node 优先；否则"正在跑的那个"；终态失败任务默认落在失败的 runner 上 -------- */
+  const nodeValid = nodeParam != null && runners.some((runner) => runner.seq === nodeParam)
+  const selectedSeq =
+    nodeValid && nodeParam != null
+      ? nodeParam
+      : (runners.find(isRunnerActive)?.seq ?? (terminal ? (runners.find((runner) => runner.status === 'failed')?.seq ?? null) : null))
+  const selectedRunner = selectedSeq == null ? null : (runners.find((runner) => runner.seq === selectedSeq) ?? null)
+  // 管道游标：第一个尚未落终态的节点；它之前的连接线视为"已走过"
+  const cursorIndex = runners.findIndex((runner) => !['succeeded', 'failed', 'skipped', 'canceled'].includes(runner.status))
+
+  const selectView = (next: View) => {
+    // 点回缺省页签 → 参数删掉（URL 保持干净）
+    patchParams({ tab: next === defaultView ? null : next }, { replace: false })
+  }
+  const selectAttempt = (attemptNo: number) => {
+    // attempt 是节点的作用域：换 attempt 就把 node 一起清掉
+    patchParams(
+      { attempt: attemptNo === latestAttemptNo ? null : String(attemptNo), node: null },
+      { replace: true },
+    )
+  }
+  const selectNode = (seq: number) => patchParams({ node: `runner:${seq}` }, { replace: true })
 
   const cancel = async () => {
     setCancelling(true)
@@ -546,21 +671,42 @@ export function TaskDetailPage() {
     )
   }
 
-  const terminal = detail ? isTerminalTask(detail.status) : false
   const counts = detail?.runner_counts
   const retryBlocked = blocked
+  // 标题 = Task 名（与列表"名称主行 + ID 副行"同一口径）；没起名时平台用 ID 当名字，这时只显示一次
+  const displayName = detail?.name?.trim() || taskId
+  const unnamed = displayName === taskId
 
   return (
     <>
       <div className="flex flex-wrap items-start gap-5 pb-1">
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-3">
-            <h1 className="font-mono text-xl font-semibold tracking-[-0.02em] text-fg">{taskId}</h1>
+            <h1
+              className={cn(
+                'min-w-0 font-semibold leading-tight tracking-[-0.02em] text-fg',
+                unnamed ? 'font-mono text-xl' : 'text-xl',
+              )}
+              data-testid="task-title"
+            >
+              {displayName}
+            </h1>
             {detail ? <TaskStatusBadge status={detail.status} /> : null}
+            <span className="flex min-w-0 items-center gap-1">
+              <Tag mono data-testid="task-id" className="max-w-full">
+                <span className="truncate">{taskId}</span>
+              </Tag>
+              <CopyButton value={taskId} label="复制 Task ID" copiedLabel="已复制 Task ID" testId="copy-task-id" />
+            </span>
           </div>
-          {detail ? <p className="mt-1.5 text-sm text-fg-3">{detail.name} · Attempt #{detail.current_attempt || '—'} · {formatDateTime(detail.submitted_at)}</p> : null}
+          {detail ? (
+            <p className="mt-1.5 text-sm text-fg-3">
+              Attempt #{detail.current_attempt || '—'} · {detail.submitted_by} 提交于{' '}
+              {formatDateTime(detail.submitted_at)} · 耗时 {formatDuration(runDuration(detail))}
+            </p>
+          ) : null}
         </div>
-        <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           <Link to="/"><Button variant="ghost" icon={<ArrowLeft className="size-4" aria-hidden />}>返回概览</Button></Link>
           {detail && !terminal ? <Button variant="dangerGhost" data-testid="cancel-task" disabled={Boolean(blocked)} title={blocked ?? undefined} onClick={() => setConfirmOpen(true)}>取消 Task</Button> : null}
           {detail && terminal ? <Button variant="secondary" data-testid="retry-task" disabled={Boolean(retryBlocked)} title={retryBlocked ?? '把参数带回提交页，修改后生成新 Task'} onClick={confirmRetry}>修改并重新提交</Button> : null}
@@ -577,16 +723,16 @@ export function TaskDetailPage() {
               立即重试
             </Button>
           }
-          >
-            恢复后这条提示会自动消失。
-          </Banner>
+        >
+          恢复后这条提示会自动消失。
+        </Banner>
       ) : null}
 
       {actionError ? <ErrorState error={actionError} compact /> : null}
 
       {task.loading && !detail ? (
         <Card>
-          <CardHeader tone="muted" title="加载 Task 详情" />
+          <CardHeader title="加载 Task 详情" />
           <CardBody className="flex flex-col gap-3">
             <Skeleton className="h-3 w-1/3" />
             <Skeleton className="h-3 w-2/3" />
@@ -600,7 +746,7 @@ export function TaskDetailPage() {
           ariaLabel="Task 详情视图"
           idBase="task-view"
           value={view}
-          onChange={(next: string) => setView(next as 'result' | 'detail')}
+          onChange={(next: string) => selectView(next as View)}
           items={
             terminal
               ? [
@@ -622,31 +768,75 @@ export function TaskDetailPage() {
 
       {detail && view === 'detail' ? (
         <section {...tabPanelProps('task-view', 'detail')} className="flex flex-col gap-4">
-          <Card>
+          {/* 执行概览 = 原来的"概要卡" + "管道时间线卡"（§2.1：主内容不超过 4 个块） */}
+          <Card data-testid="detail-overview">
             <CardHeader
-              tone="muted"
-              title={
-                <span className="flex flex-wrap items-center gap-2">
-                  {/* 页面内 h1（对象名）：19px/600，压过卡头 15px 的普通标题 */}
-                  <h1 className="text-xl font-semibold leading-tight tracking-[-0.02em]">{detail.name}</h1>
-                  <TaskStatusBadge status={detail.status} />
-                  <Tag mono>{detail.id}</Tag>
-                  {detail.retry_of ? <Tag title={`续跑自 ${detail.retry_of}`}>retry_of</Tag> : null}
-                </span>
-              }
-              sub={
-                status === 'open'
-                  ? '实时更新中'
-                  : status === 'polling'
-                    ? '3s 轮询中'
-                    : status === 'reconnecting'
-                      ? '重连中'
-                      : status === 'closed'
-                        ? '已结束'
-                        : undefined
+              title="执行概览"
+              sub={!terminal ? CONNECTION_LABEL[connection] : undefined}
+              actions={
+                attempts.length > 1 ? (
+                  <div role="group" aria-label="切换 attempt" className="flex flex-wrap items-center gap-1.5">
+                    {attempts.map((attempt) => {
+                      const active = attempt.attempt_no === activeAttemptNo
+                      return (
+                        <button
+                          key={attempt.attempt_no}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => selectAttempt(attempt.attempt_no)}
+                          className={cn(
+                            'inline-flex h-8 items-center whitespace-nowrap rounded-full border px-3 text-xs transition-colors duration-150',
+                            'outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50',
+                            active
+                              ? 'border-primary bg-primary-weak font-medium text-primary-text'
+                              : 'border-line bg-surface text-fg-2 hover:border-line-strong hover:text-fg',
+                          )}
+                        >
+                          attempt #{attempt.attempt_no} · {attemptStatusMeta(attempt.status).label}
+                          {attempt.trigger === 'retry' ? ' · 重试' : ''}
+                        </button>
+                      )
+                    })}
+                    {!isLatestAttempt ? <span className="text-xs text-fg-3">历史 attempt（只读）</span> : null}
+                  </div>
+                ) : (
+                  <span className="text-xs text-fg-3">attempt #{latestAttemptNo || '—'}</span>
+                )
               }
             />
-            <CardBody className="flex flex-col gap-3">
+
+            <StatStrip>
+              <StatItem
+                data-testid="detail-progress"
+                label="执行进度"
+                sub={
+                  resultSegments(counts)
+                    .filter((segment) => ['failed', 'succeeded', 'skipped', 'canceled'].includes(segment.key))
+                    .map((segment) => `${segment.label} ${segment.count}`)
+                    .join(' · ') || '尚无结论'
+                }
+              >
+                {counts
+                  ? progressHeadline({
+                      status: detail.status,
+                      counts,
+                      deployPhase: detail.deploy?.phase ?? null,
+                      deployWaitedSeconds: detail.deploy?.waited_seconds ?? null,
+                    })
+                  : '—'}
+              </StatItem>
+              <StatItem label="耗时" size="lg">
+                {formatDuration(runDuration(detail))}
+              </StatItem>
+              <StatItem label="提交人" sub={formatDateTime(detail.submitted_at)}>
+                {detail.submitted_by}
+              </StatItem>
+              <StatItem label="Endpoint" mono sub={detail.endpoint?.model_name ? `模型 ${detail.endpoint.model_name}` : undefined}>
+                {detail.endpoint?.url ?? '—'}
+              </StatItem>
+            </StatStrip>
+
+            <CardBody className="flex flex-col gap-5">
               {detail.error ? (
                 <div className="flex flex-wrap items-center gap-2 rounded-md border border-danger/25 bg-danger-weak px-3 py-2 text-xs">
                   <Badge tone="err" className="font-mono">
@@ -658,39 +848,9 @@ export function TaskDetailPage() {
               ) : null}
 
               <dl className="grid gap-x-10 gap-y-2 sm:grid-cols-2 xl:grid-cols-3">
-                <KV label="提交人">{detail.submitted_by}</KV>
-                <KV label="提交时间">{formatDateTime(detail.submitted_at)}</KV>
                 <KV label="开始时间">{formatDateTime(detail.started_at)}</KV>
                 <KV label="结束时间">{formatDateTime(detail.finished_at)}</KV>
-                <KV label="耗时">{formatDuration(runDuration(detail))}</KV>
                 <KV label="当前 attempt">{detail.current_attempt === 0 ? '—（尚未开始）' : `#${detail.current_attempt}`}</KV>
-                <KV label="执行进度">
-                  {counts ? (
-                    <span data-testid="detail-progress">
-                      {progressHeadline({
-                        status: detail.status,
-                        counts,
-                        deployPhase: detail.deploy?.phase ?? null,
-                        deployWaitedSeconds: detail.deploy?.waited_seconds ?? null,
-                      })}
-                      <span className="ml-2 text-fg-3">
-                        {resultSegments(counts)
-                          .filter((segment) => ['failed', 'succeeded', 'skipped', 'canceled'].includes(segment.key))
-                          .map((segment) => `${segment.label} ${segment.count}`)
-                          .join(' · ') || '尚无结论'}
-                      </span>
-                    </span>
-                  ) : (
-                    '—'
-                  )}
-                </KV>
-                <KV label="Endpoint">
-                  {detail.endpoint ? (
-                    <span className="break-all font-mono text-2xs">{detail.endpoint.url}</span>
-                  ) : (
-                    '—（没有部署）'
-                  )}
-                </KV>
                 <KV label="模型">{detail.endpoint?.model_name ?? '—'}</KV>
                 {detail.secret_env && detail.secret_env.length > 0 ? (
                   <KV label="凭据引用">
@@ -702,76 +862,59 @@ export function TaskDetailPage() {
                   </KV>
                 ) : null}
                 <KV label="revision">{detail.revision ?? '—'}</KV>
+                {detail.retry_of ? (
+                  <KV label="retry_of">
+                    <Link to={`/tasks/${encodeURIComponent(detail.retry_of)}`} className="font-mono text-xs text-primary-text hover:underline">
+                      {detail.retry_of}
+                    </Link>
+                  </KV>
+                ) : null}
               </dl>
 
-              {/* attempt 切换：列表永远全量展示（重试是追加不是覆盖，§7.2）；历史 attempt 只读 */}
-              {attempts.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {attempts.map((attempt) => (
-                    <button
-                      key={attempt.attempt_no}
-                      type="button"
-                      onClick={() => setAttemptNo(attempt.attempt_no)}
-                      className={cn(
-                        'rounded-full border px-3 py-1.5 text-2xs transition-colors',
-                        activeAttemptNo === attempt.attempt_no
-                          ? 'border-primary bg-primary-weak text-primary-text'
-                          : 'border-line-strong text-fg-2 hover:bg-surface-2',
-                      )}
-                    >
-                      attempt #{attempt.attempt_no} · {attemptStatusMeta(attempt.status).label}
-                      {attempt.trigger === 'retry' ? ' · 重试' : ''}
-                    </button>
-                  ))}
-                  <span className="ml-auto text-2xs text-fg-3">
-                    {isLatestAttempt ? '最新 attempt' : '历史 attempt（只读）'} · 重试追加新 attempt，不覆盖历史
+              <section aria-labelledby="pipeline-title">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <h3 id="pipeline-title" className="text-sm font-semibold text-fg">
+                    runner 管道时间线
+                  </h3>
+                  <span className="text-xs text-fg-3">
+                    attempt #{activeAttemptNo || '—'} · {runners.length} 个节点
                   </span>
                 </div>
-              ) : (
-                <p className="text-2xs text-fg-3">还没有 attempt（Task 在进入 running 时创建 attempt）。</p>
-              )}
-            </CardBody>
-          </Card>
-
-          <Card>
-            <CardHeader
-              tone="primary"
-              title="runner 管道时间线"
-              sub="deploy → precheck → tests → clean，点任一节点看详情"
-              actions={
-                <span className="text-2xs text-fg-3">
-                  attempt #{activeAttemptNo || '—'} · {runners.length} 个节点
-                </span>
-              }
-            />
-            <CardBody>
-              {runners.length === 0 ? (
-                <p className="text-2xs text-fg-3">该 attempt 还没有 runner 执行记录。</p>
-              ) : (
-                <ol className="flex items-stretch gap-2 overflow-x-auto pb-1" aria-label="runner 管道时间线">
-                  {runners.map((runner, index) => (
-                    <li key={runner.seq} className="flex shrink-0 items-center gap-2" data-chain-node>
-                      <PipelineNode
-                        name={runner.name}
-                        role={runner.role}
-                        status={runner.status}
-                        meta={runnerMeta(runner)}
-                        tone={runnerStatusMeta(runner.status).tone}
-                        active={selectedRunner?.seq === runner.seq}
-                        onClick={() => setSelectedSeq(runner.seq)}
-                      />
-                      {index === runners.length - 1 ? null : (
-                        <span data-testid="task-chain-arrow" className="text-fg-3" aria-hidden>
-                          →
-                        </span>
-                      )}
-                    </li>
-                  ))}
-                </ol>
-              )}
-              {deployStateMeta(detail.deploy?.phase).label !== '未启动' ? (
-                <p className="mt-2 text-2xs text-fg-3">当前部署阶段：{deployStateMeta(detail.deploy?.phase).label}</p>
-              ) : null}
+                {runners.length === 0 ? (
+                  <p className="text-xs text-fg-3">该 attempt 还没有 runner 执行记录。</p>
+                ) : (
+                  <ol className="flex items-center gap-2 overflow-x-auto pb-1" aria-label="runner 管道时间线">
+                    {runners.map((runner, index) => (
+                      <li key={runner.seq} className="flex shrink-0 items-center gap-2" data-chain-node>
+                        <PipelineNode
+                          name={runner.name}
+                          role={runner.role}
+                          status={runner.status}
+                          meta={runnerMeta(runner)}
+                          active={selectedRunner?.seq === runner.seq}
+                          onClick={() => selectNode(runner.seq)}
+                        />
+                        {index === runners.length - 1 ? null : (
+                          /* 连接线：游标之前（已走过）淡主色，之后浅灰 */
+                          <span
+                            data-testid="task-chain-arrow"
+                            aria-hidden
+                            className={cn(
+                              'h-px w-5 shrink-0',
+                              cursorIndex === -1 || index < cursorIndex ? 'bg-primary/40' : 'bg-line-strong',
+                            )}
+                          />
+                        )}
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                {deployStateMeta(detail.deploy?.phase).label !== '未启动' ? (
+                  <p className="mt-2 text-xs text-fg-3">
+                    当前部署阶段：{deployStateMeta(detail.deploy?.phase).label}
+                  </p>
+                ) : null}
+              </section>
             </CardBody>
           </Card>
 
@@ -781,7 +924,22 @@ export function TaskDetailPage() {
           {/* 选中 runner 的详情（含日志）；deploy / clean 的日志也在各自节点下读 */}
           {selectedRunner ? (
             <Card>
-              <CardHeader tone="muted" title={`runner 详情 · seq #${selectedRunner.seq}`} />
+              <CardHeader
+                title={
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span className="mr-1.5 font-mono text-xs font-normal text-fg-3">#{selectedRunner.seq}</span>
+                    {selectedRunner.name}
+                  </span>
+                }
+                sub={`${selectedRunner.runner_name}@${selectedRunner.runner_version} · ${ROLE_LABEL[selectedRunner.role]} · attempt #${activeAttemptNo || '—'}`}
+                actions={
+                  <span className="flex flex-wrap items-center gap-2">
+                    {selectedRunner.endpoint_exclusive ? <Tag>独占</Tag> : null}
+                    {selectedRunner.waiting_reason ? <WaitingReasonTag reason={selectedRunner.waiting_reason} /> : null}
+                    <RunnerStatusBadge status={selectedRunner.status} />
+                  </span>
+                }
+              />
               <RunnerDetailPanel
                 task={detail}
                 runner={selectedRunner}
@@ -794,7 +952,6 @@ export function TaskDetailPage() {
           {/* 事件（用户 2026-11-11：事件是执行细节的一部分，不再单独页签） */}
           <Card data-testid="task-events-panel">
             <CardHeader
-              tone="muted"
               title="执行事件"
               sub={
                 terminal

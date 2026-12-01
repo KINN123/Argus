@@ -126,17 +126,35 @@ export function EventTimeline({
       {events.length === 0 ? (
         <p className="py-4 text-center text-xs text-fg-3">还没有事件</p>
       ) : (
-        <ol className="max-h-[22rem] space-y-2.5 overflow-y-auto pr-1">
-          {events.map((event) => (
-            <li key={`${event.seq}-${event.type}`} className="flex gap-2.5">
-              <span className="w-14 shrink-0 pt-0.5 font-mono text-2xs text-fg-3">{formatClock(event.at)}</span>
-              <span
-                className={cn('mt-1.5 size-1.5 shrink-0 rounded-full', DOT[event.type] ?? 'bg-line-strong')}
-                aria-hidden
-              />
-              <p className="min-w-0 flex-1 text-2xs leading-[16px] text-fg-2">{eventText(event)}</p>
-            </li>
-          ))}
+        /* 竖向时间线：时间列 · 圆点 + 连接线 · 事件文案。
+           `role="list"`：Tailwind preflight 把 ol 的 list-style 清掉了，显式补回列表语义。 */
+        <ol role="list" className="max-h-[22rem] overflow-y-auto pr-1">
+          {events.map((event, index) => {
+            const first = index === 0
+            const last = index === events.length - 1
+            return (
+              <li key={`${event.seq}-${event.type}`} className="relative flex gap-3 pb-4 last:pb-0">
+                <span className="w-14 shrink-0 font-mono text-2xs leading-5 text-fg-3">{formatClock(event.at)}</span>
+                <span className="relative flex w-3.5 shrink-0 justify-center" aria-hidden>
+                  {/* 连接线贯穿整行；首行从圆点中心起、末行到圆点中心止。
+                      圆点用与卡面同色的描边把线"截断"，不需要 ring（审计只认两级阴影）。 */}
+                  <span
+                    className={cn(
+                      'absolute w-px bg-line-soft',
+                      first ? 'top-2.5 bottom-0' : last ? 'top-0 h-2.5' : 'inset-y-0',
+                    )}
+                  />
+                  <span
+                    className={cn(
+                      'relative mt-1 box-content size-1.5 rounded-full border-[3px] border-surface',
+                      DOT[event.type] ?? 'bg-line-strong',
+                    )}
+                  />
+                </span>
+                <p className="min-w-0 flex-1 text-xs leading-5 text-fg-2">{eventText(event)}</p>
+              </li>
+            )
+          })}
         </ol>
       )}
       <div ref={bottomRef} />

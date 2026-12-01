@@ -23,6 +23,20 @@
 
 > 截图里的 Run ID（`r-20261105-*`）是当次演示的真实记录，集群重置后无法复现；看形态而非复现数据。
 
+## `20–26 ux-*`：2026-11-30 体验优化后的关键页（mock，1440 宽）
+
+由 `web/tests/ux-screenshots.spec.ts` 生成（每个页面还另截 1280 / 1920 两档，落在 `web/.data/ux-overhaul/`，不入库）；入库的是 **1440** 这一档，给 PR 评审肉眼复核用。改了这些页面就重跑并把副本换掉。
+
+| 文件 | 界面 | 这一屏要证明什么 |
+|---|---|---|
+| `20-ux-overview.png` | 概览 | KPI 四卡 + 「更新于」小字 + 页头刷新；Task 表行可点、名称主行 + ID 副行、等宽进度 `E/T` + 细条 |
+| `21-ux-detail-success.png` | Task 详情 · 成功（结果页签） | 结论 + 主动作「查看报告」+ 计数条 + runner 结果 + 产物下载；页头标题是 Task 名，ID 可复制 |
+| `22-ux-detail-failed.png` | Task 详情 · 失败（结果页签） | 「测试 runner「…」失败」+ 影响 + 下一步，主动作「查看失败日志」 |
+| `23-ux-detail-exec.png` | Task 详情 · 执行细节（深链 `?tab=detail`） | 执行概览卡：统计条 + attempt 胶囊 + 管道时间线（连接线分"已走过 / 未走到"）；失败任务默认选中失败的 runner → 日志面板直接可见 |
+| `24-ux-runners.png` | Runner 目录 | 名称格 = 显示名主行 + mono 名副行，整格可点开抽屉 |
+| `25-ux-clusters.png` | 集群与队列 | 平台槽位四瓦片 + 用量条 + 「更新于」与刷新 |
+| `26-ux-submit.png` | 提交 Task | ① 服务来源 ② 测试配置 ③ 高级配置 + sticky 提交检查（本轮未改，作对照） |
+
 ## 怎么重新生成
 
 ```powershell
@@ -37,4 +51,8 @@ node tests/demo-capture.mjs
 
 # 3) mock 形态（CI 友好，不依赖后端）
 pnpm exec playwright test tests/demo.spec.ts
+
+# 4) 20–26 ux-*：mock、三档宽度，断言无横向溢出 / 无脚本错误；入库副本取 1440
+pnpm exec playwright test tests/ux-screenshots.spec.ts
+Copy-Item .data\ux-overhaul\overview-1440.png ..\docs\demo\20-ux-overview.png   # 其余六张同理
 ```

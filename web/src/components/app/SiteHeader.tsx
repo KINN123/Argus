@@ -1,10 +1,14 @@
 import { Link, useLocation } from 'react-router-dom'
-import { ChevronRight, Plus } from 'lucide-react'
+import { ChevronRight, Plus, Search } from 'lucide-react'
+import { useCommandMenu } from '@/components/app/CommandMenu'
 import { UserMenu } from '@/components/app/UserMenu'
 import { Wordmark } from '@/components/app/Wordmark'
-import { Button } from '@/components/ui/button'
+import { Button, buttonClassName } from '@/components/ui/button'
 import { Separator } from '@/components/ui/shadcn/separator'
 import { SidebarTrigger } from '@/components/ui/shadcn/sidebar'
+
+/** 快捷键提示按平台写：Mac 显示 ⌘，其它显示 Ctrl（只是提示文案，两个键都监听）。 */
+const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
 /** 路由 → 页头标题（页面级信息在页头，操作也在页头）。 */
 const TITLES: Array<{ test: (path: string) => boolean; title: string; sub: string }> = [
@@ -37,12 +41,14 @@ function titleFor(pathname: string): { title: string; sub: string } {
  *
  * 左起：侧栏折叠按钮（移动端就是汉堡，点开 sheet）→ 面包屑（当前页名）；**不显示页面副标题**（用户 2026-11-09：
  * "集群忙不忙、谁在排队……"这类副标题是自说自话，删掉；面包屑本身就够说明在哪一页）；
- * 右端：「新建 Run」+ 用户菜单（角色徽章 / 登出 / dev 身份切换都还在 UserMenu 里）。
+ * 右端：命令面板入口（Ctrl/⌘+K，窄屏只留图标）→「新建 Task」（概览 / 提交 / Task 详情页不放，这些页自己有主行动）→ 用户菜单
+ * （角色徽章 / 登出 / dev 身份切换都还在 UserMenu 里）。
  * 折叠按钮的 `aria-label` 与移动端 sheet 的标题/描述由 sidebar 组件自己兜住。
  */
 export function SiteHeader() {
   const { pathname } = useLocation()
   const { title } = titleFor(pathname)
+  const commandMenu = useCommandMenu()
 
   return (
     <header className="flex h-14 shrink-0 items-center gap-2.5 border-b border-border/60 bg-background px-4">
@@ -73,6 +79,26 @@ export function SiteHeader() {
       </nav>
 
       <div className="ml-auto flex shrink-0 items-center gap-2">
+        {/* 命令面板入口（Ctrl/⌘+K）：找页面 / 跳 Task / 开 Runner 都从这里走；窄屏只留图标 */}
+        <button
+          type="button"
+          data-testid="command-menu-trigger"
+          aria-label="打开命令面板（Ctrl+K）"
+          title="命令面板（Ctrl+K）"
+          onClick={() => commandMenu?.open()}
+          className={buttonClassName({
+            variant: 'secondary',
+            size: 'sm',
+            className: 'gap-2 px-2.5 font-normal text-fg-3 hover:text-fg has-[>svg]:px-2.5',
+          })}
+        >
+          <Search className="size-3.5" aria-hidden />
+          <span className="hidden sm:inline">搜索</span>
+          <kbd className="hidden rounded-sm border border-line bg-surface-2 px-1 font-mono text-2xs leading-none text-fg-3 md:inline">
+            {isMac ? '⌘' : 'Ctrl'}
+            K
+          </kbd>
+        </button>
         {/* 概览页的动作行里已经有「新建 Task」（本轮不改页面结构），这里不重复放一颗；
             其余页面由页头统一提供入口。 */}
         {pathname !== '/' && pathname !== '/submit' && !pathname.startsWith('/tasks/') && !pathname.startsWith('/runs/') ? (

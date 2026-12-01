@@ -632,8 +632,11 @@ function seedTask(seed: TaskSeed): TaskDetail {
       ? endpointOf(seed.service.url, seed.service.model_name ?? 'Qwen3-32B', 'service')
       : null
 
+  // 当前 attempt 的序号：有历史 attempt（重试产生的）时，正在跑的这一轮是最后一个。
+  // runner / deploy 快照 / 日志 / 事件都挂在**当前** attempt 上——否则状态机按 current_attempt
+  // 找不到 runner，会把一条运行中的 Task 在 3.5s 内判成「成功，0 个 runner」。
   const extraAttempts = seed.extraAttempts ?? 0
-  const attemptNo = 1
+  const attemptNo = extraAttempts + 1
   const runners = buildRunners(taskId, attemptNo, seed.runners)
   const attempts: Attempt[] = []
   for (let i = 1; i <= extraAttempts; i += 1) {
@@ -679,7 +682,7 @@ function seedTask(seed: TaskSeed): TaskDetail {
           spec_digest: 'sha256:9f2a',
           namespace: 'argus',
           release_name: 'arg-mock0001',
-          deploy_state_ref: `attempts/1/deploy-state.json`,
+          deploy_state_ref: `attempts/${attemptNo}/deploy-state.json`,
           phase: seed.deployState ?? 'ready',
           genet_status: (seed.deployState ?? 'ready') === 'ready' ? 'deployed' : 'pending-install',
           reason: seed.deployState === 'blocked' ? 'timeout' : null,
@@ -771,7 +774,7 @@ function seedTask(seed: TaskSeed): TaskDetail {
       seq: seqNo,
       type,
       task_id: taskId,
-      attempt_no: extra?.attempt_no ?? 1,
+      attempt_no: extra?.attempt_no ?? attemptNo,
       runner_seq: extra?.runner_seq ?? null,
       at: iso(Math.max(0, seed.submittedMinAgo - seqNo * 0.3)),
       from,

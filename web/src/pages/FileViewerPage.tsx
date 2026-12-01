@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '@/api'
 import type { Artifact } from '@/api/types'
 import { ArtifactViewerDialog, artifactViewKindOf } from '@/components/app/ArtifactViewer'
@@ -15,15 +15,35 @@ import { TaskDetailPage } from '@/pages/TaskDetailPage'
  *
  * 保留原 URL，因而刷新、收藏和分享链接仍可用；背景始终是该 Task 的详情，而不是孤立页面。
  * 所有现有 `/file` 链接因此自动获得相同的弹窗行为。关闭只退出文件上下文，不丢失 Task。
+ *
+ * 关闭分两种（2026-11-30）：
+ *  - 站内打开（从详情页点「查看 / 看日志」过来）→ `navigate(-1)`：**原样回到打开前的 URL**，
+ *    用户停在哪个页签、选中哪个 runner 节点都还在；
+ *  - 直接加载的文件链接（刷新 / 书签 / 别人分享）没有上一页 → 回到干净的详情地址，
+ *    只带上 `tab` / `node` 这两个描述"看哪儿"的参数（文件自己的 `path` / `attempt` / `seq` 丢掉）。
  */
 export function FileViewerPage() {
   const { taskId = '' } = useParams<{ taskId: string }>()
   const [searchParams] = useSearchParams()
+  const location = useLocation()
   const navigate = useNavigate()
   const path = searchParams.get('path') ?? ''
   const attempt = searchParams.get('attempt')
   const seq = searchParams.get('seq')
-  const close = () => navigate(`/tasks/${encodeURIComponent(taskId)}`, { replace: true })
+
+  const close = () => {
+    if (location.key !== 'default') {
+      navigate(-1)
+      return
+    }
+    const next = new URLSearchParams()
+    for (const key of ['tab', 'node']) {
+      const value = searchParams.get(key)
+      if (value) next.set(key, value)
+    }
+    const query = next.toString()
+    navigate(`/tasks/${encodeURIComponent(taskId)}${query ? `?${query}` : ''}`, { replace: true })
+  }
 
   const artifacts = useAsync(() => api.listTaskArtifacts(taskId), [taskId])
   const artifact: Artifact = useMemo(() => {

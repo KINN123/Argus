@@ -1,6 +1,7 @@
 import { Suspense } from 'react'
-import { Outlet } from 'react-router-dom'
+import { Outlet, useLocation } from 'react-router-dom'
 import { AppSidebar } from '@/components/app/AppSidebar'
+import { CommandMenuProvider } from '@/components/app/CommandMenu'
 import { SiteHeader } from '@/components/app/SiteHeader'
 import { SidebarInset, SidebarProvider } from '@/components/ui/shadcn/sidebar'
 
@@ -11,7 +12,7 @@ import { SidebarInset, SidebarProvider } from '@/components/ui/shadcn/sidebar'
  * <SidebarProvider>
  *   <AppSidebar variant="inset" />   ← 可折叠 256px ↔ icon rail，Ctrl/Cmd+B
  *   <SidebarInset>
- *     <SiteHeader />                 ← sticky h-14：面包屑 + 新建 Task + 用户菜单
+ *     <SiteHeader />                 ← sticky h-14：面包屑 + 命令面板入口 + 新建 Task + 用户菜单
  *     <main id="main">…</main>
  *   </SidebarInset>
  * </SidebarProvider>
@@ -25,10 +26,14 @@ import { SidebarInset, SidebarProvider } from '@/components/ui/shadcn/sidebar'
  *
  * `SidebarInset` 在 registry 里是 `<main>`，这里渲染成 `div`，真正的 landmark 是下面这个
  * `<main id="main">`（全页唯一 main；测试与读屏都按这个来）。
+ *
+ * `CommandMenuProvider` 包在外壳上：命令面板（Ctrl/⌘+K）是全站的，切路由不丢；
+ * 它内部要用 `useNavigate`，所以必须在 `<BrowserRouter>` 之内（外壳是路由元素，天然满足）。
  */
 export function AppShell() {
   // D-62：概览也要整幅宽度承载全量 Task 表 —— 现在没有页面需要右栏
   const hasRail = false
+  const { pathname } = useLocation()
 
   return (
     <SidebarProvider data-rail={hasRail ? 'on' : 'off'}>
@@ -39,31 +44,38 @@ export function AppShell() {
         跳到主内容
       </a>
 
-      <AppSidebar />
+      <CommandMenuProvider>
+        <AppSidebar />
 
-      <SidebarInset>
-        <SiteHeader />
+        <SidebarInset>
+          <SiteHeader />
 
-        <main id="main" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
-          {/* 内容封顶居中（对齐 design/prototype/shadcn-ux-reference 的 .container: 1380px）：
-              宽屏不再横向铺满，信息密度回到 shadcn dashboard 的舒适区 */}
-          <div className="mx-auto flex w-full max-w-[1380px] flex-col gap-5 p-7 max-[768px]:p-4 [&>*]:shrink-0">
-            <Suspense
-              fallback={
-                <div className="flex items-center justify-center rounded-xl border border-line bg-surface py-16 text-xs text-fg-3 shadow-xs">
-                  页面加载中…
-                </div>
-              }
+          <main id="main" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+            {/* 内容封顶居中（对齐 design/prototype/shadcn-ux-reference 的 .container: 1380px）：
+                宽屏不再横向铺满，信息密度回到 shadcn dashboard 的舒适区。
+                按 pathname 作 key + 150ms 淡入：换页时内容"落定"而不是硬切；
+                `motion-safe` 让系统开了"减少动效"的用户直接看到终态。 */}
+            <div
+              key={pathname}
+              className="mx-auto flex w-full max-w-[1380px] flex-col gap-5 p-7 motion-safe:animate-fade-in max-[768px]:p-4 [&>*]:shrink-0"
             >
-              <Outlet />
-            </Suspense>
+              <Suspense
+                fallback={
+                  <div className="flex items-center justify-center rounded-xl border border-line bg-surface py-16 text-xs text-fg-3 shadow-xs">
+                    页面加载中…
+                  </div>
+                }
+              >
+                <Outlet />
+              </Suspense>
 
-            {/* ≤1024px 时右栏被收成两列：页面把右栏内容 portal 到这里（主内容底部的可展开区块），
-                折叠 ≠ 隐藏 —— 事件流与边界说明仍然可达（C4）。当前 hasRail 恒 false，这段是保底。 */}
-            {hasRail ? <div id="rail-inline" data-testid="rail-inline" className="min-[1025px]:hidden" /> : null}
-          </div>
-        </main>
-      </SidebarInset>
+              {/* ≤1024px 时右栏被收成两列：页面把右栏内容 portal 到这里（主内容底部的可展开区块），
+                  折叠 ≠ 隐藏 —— 事件流与边界说明仍然可达（C4）。当前 hasRail 恒 false，这段是保底。 */}
+              {hasRail ? <div id="rail-inline" data-testid="rail-inline" className="min-[1025px]:hidden" /> : null}
+            </div>
+          </main>
+        </SidebarInset>
+      </CommandMenuProvider>
     </SidebarProvider>
   )
 }

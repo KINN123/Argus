@@ -1254,7 +1254,7 @@ export function AdminPage() {
         value={tab}
         onChange={setTab}
         items={TAB_ITEMS}
-        className="rounded-xl border border-line bg-surface px-3 pt-1 shadow-xs"
+        className="gap-6 border-b border-line bg-transparent px-0 shadow-none"
       />
 
       <section {...tabPanelProps('admin', tab)}>

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { Search, X } from 'lucide-react'
 import type { ColumnDef } from '@tanstack/react-table'
 import { api } from '@/api'
@@ -33,6 +33,12 @@ import { cn, formatDateTime, formatDuration, formatRelative, runDuration } from 
  * 搜索语义（#113）：`GET /tasks` 契约只有 status/runner/submitter 过滤，**没有名称/ID 查询**；
  * 在不改契约的前提下，`q` 是**页内查找**——输入框、结果计数与空态都必须把范围写在明面上，
  * 不伪装成全库搜索，也不能让"另一个页里存在的 ID"被读成"Task 不存在"。
+ *
+ * 交互：
+ *  - `refreshKey`（页头「刷新」）变化 → 列表与列筛选候选值一起重拉；表格本身不自动刷新（§2.4）；
+ *  - 行可点：点在非交互元素上就进详情（鼠标用户的整行热区）；键盘走名称链接，
+ *    刻意不给 `tr` 加 tabIndex——否则每行两个 Tab 站，密集表格里反而更慢；
+ *  - `/` 聚焦页内查找框（焦点不在输入控件时），Esc 清空。
  */
 
 const DEFAULT_PAGE_SIZE = 20
@@ -112,8 +118,10 @@ function ProgressCell({ task }: { task: Task }) {
   )
 }
 
-export function TasksTable() {
+export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
+  const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
+  const searchRef = useRef<HTMLInputElement>(null)
 
   const page = Math.max(1, Number(params.get('page') ?? 1) || 1)
   const pageSize = pickPageSize(params.get('page_size'))
@@ -121,6 +129,16 @@ export function TasksTable() {
   const submitterRaw = params.get('submitter')
   const runnerRaw = params.get('runner')
   const search = params.get('q') ?? ''
+
+  /**
+   * 查找框的本地草稿：URL 是真源，但 URL 更新走的是 transition（低优先级），
+   * 连续快速打字时中间若有渲染拿到的还是旧值，受控输入会把刚敲的字抹掉（实测 0ms 连打只剩最后一个字符）。
+   * 草稿同步提交、URL 异步跟上；URL 被外部改掉（后退 / Esc 清空）时再同步回草稿。
+   */
+  const [searchDraft, setSearchDraft] = useState(search)
+  useEffect(() => {
+    setSearchDraft(search)
+  }, [search])
 
   const filters = useMemo(
     () => ({
@@ -167,7 +185,7 @@ export function TasksTable() {
     [filters],
   )
 
-  // 列表：page / page_size / 过滤条件任何一个变都重拉
+  // 列表：page / page_size / 过滤条件 / 页头刷新信号任何一个变都重拉
   useEffect(() => {
     const id = ++requestId.current
     setLoading(true)
@@ -188,7 +206,7 @@ export function TasksTable() {
       .finally(() => {
         if (id === requestId.current) setLoading(false)
       })
-  }, [query, page, pageSize, reloadToken])
+  }, [query, page, pageSize, reloadToken, refreshKey])
 
   // 表头候选值：筛选变化就重拉（计数随其它列变化）
   useEffect(() => {
@@ -208,7 +226,20 @@ export function TasksTable() {
     return () => {
       alive = false
     }
-  }, [query, reloadToken])
+  }, [query, reloadToken, refreshKey])
+
+  /* 快捷键：`/` 聚焦页内查找框（焦点已在输入控件里时不插手）；查找框里 Esc 清空 */
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return
+      const target = event.target as HTMLElement | null
+      if (target && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return
+      event.preventDefault()
+      searchRef.current?.focus()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   /** 本页内的关键字查找（服务端没有全文搜索；文案已写清"在当前页内查找"） */
   const visible = useMemo(() => {
@@ -327,11 +358,18 @@ export function TasksTable() {
                   aria-hidden
                 />
                 <Input
-                  value={search}
-                  onChange={(event) => updateQuery({ q: event.target.value }, { resetPage: true })}
+                  ref={searchRef}
+                  value={searchDraft}
+                  onChange={(event) => {
+                    setSearchDraft(event.target.value)
+                    updateQuery({ q: event.target.value }, { resetPage: true })
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape' && search) updateQuery({ q: null }, { resetPage: true })
+                  }}
                   placeholder="在当前页查找名称 / ID"
                   aria-label="在当前页查找名称 / ID"
-                  title="查找只在当前页内进行，不跨页"
+                  title="查找只在当前页内进行，不跨页；按 / 快速聚焦"
                   className="h-9 w-72 pl-9"
                 />
               </div>
@@ -405,6 +443,16 @@ export function TasksTable() {
               columns={columns}
               data={visible}
               rowTestId={(task) => `task-row-${task.id}`}
+              /* 整行可点（鼠标）：点在链接 / 按钮上不重复处理；正在拖选文字时也不跳 */
+              rowProps={(task) => ({
+                className: 'cursor-pointer',
+                onClick: (event: MouseEvent<HTMLTableRowElement>) => {
+                  const target = event.target as HTMLElement | null
+                  if (target?.closest('a, button, input, select, textarea, label, summary, [role="button"], [role="option"]')) return
+                  if (window.getSelection()?.toString()) return
+                  navigate(`/tasks/${encodeURIComponent(task.id)}`)
+                },
+              })}
               empty={
                 /**
                  * 空态按条件组合分文案（#113）：

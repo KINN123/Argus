@@ -158,7 +158,20 @@ export function RunnersPage() {
                   const isOpen = Boolean(expanded[group.name])
                   return [
                     <TR key={`${group.name}-latest`}>
-                      <TD className="font-mono text-2xs text-fg">{group.name}</TD>
+                      <TD className="min-w-[13rem]">
+                        {/* 名称格 = 主行显示名 + 副行 mono 名（与概览 Task 列同一口径），整格可点开抽屉 */}
+                        <button
+                          type="button"
+                          onClick={() => setOpenName(group.name)}
+                          title={`查看 ${runner.display_name || group.name} 的参数与详情`}
+                          className="group block max-w-[18rem] text-left"
+                        >
+                          <span className="block truncate text-sm font-medium leading-5 text-fg group-hover:text-primary-text group-hover:underline">
+                            {runner.display_name || group.name}
+                          </span>
+                          <span className="block truncate font-mono text-2xs font-normal leading-4 text-fg-3">{group.name}</span>
+                        </button>
+                      </TD>
                       <TD>
                         <button
                           type="button"
