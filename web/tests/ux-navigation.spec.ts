@@ -309,9 +309,11 @@ test('⑨ 从执行细节打开文件再关闭：回到原来的页签与节点'
   await page.goto(`/tasks/${FAILED}?tab=detail&node=runner%3A3`)
   await expect(page.getByRole('log').first()).toBeVisible({ timeout: 20_000 })
 
-  // runner 面板里的日志引用可点进查看器
+  // runner 面板里的日志引用可点进查看器（#176：弹窗 URL 带上 tab/node，关闭后不跳回默认页签）
   await page.getByTestId('runner-log-link').click()
-  await expect(page).toHaveURL(/\/file\?path=/)
+  await expect(page).toHaveURL(/\/file\?.*path=/)
+  await expect(page).toHaveURL(/tab=detail/)
+  await expect(page).toHaveURL(/node=runner%3A3/)
   const viewer = page.getByRole('dialog')
   await expect(viewer).toBeVisible()
 
@@ -321,4 +323,43 @@ test('⑨ 从执行细节打开文件再关闭：回到原来的页签与节点'
   await expect(page).toHaveURL(/tab=detail/)
   await expect(page).toHaveURL(/node=runner%3A3/)
   await expect(page.getByRole('log').first()).toBeVisible({ timeout: 20_000 })
+})
+
+test('⑩ #176 关闭文件弹窗后页内状态不丢：产物分组展开态与滚动位置保留', async ({ page }) => {
+  await asRole(page)
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  // 结果页签：产物清单在这里，默认三组折叠
+  await page.goto(`/tasks/${FAILED}?tab=result`)
+  const resultPanel = page.getByTestId('task-result-panel')
+  await expect(resultPanel).toBeVisible({ timeout: 20_000 })
+  // 等产物清单到达（分组 summary 出现）
+  const groups = resultPanel.locator('[data-testid^="artifact-group-"] summary')
+  await expect(groups.first()).toBeVisible({ timeout: 20_000 })
+
+  // 展开「runner 日志」分组，滚到它那里（详情页的滚动容器是 <main id="main">，不是 window）
+  const testsGroup = page.getByTestId('artifact-group-tests')
+  const groupContent = testsGroup.locator('[data-testid="artifact-view"]').first()
+  await expect(groupContent).toBeHidden() // 默认折叠
+  await testsGroup.locator('summary').click()
+  await expect(groupContent).toBeVisible()
+  await testsGroup.scrollIntoViewIfNeeded()
+  const main = page.locator('main#main')
+  await main.evaluate((el) => el.scrollBy(0, 120))
+  const scrollBefore = await main.evaluate((el) => el.scrollTop)
+  expect(scrollBefore).toBeGreaterThan(0)
+
+  // 从展开的分组里打开一个文件
+  await groupContent.click()
+  await expect(page.getByRole('dialog')).toBeVisible({ timeout: 15_000 })
+  // 弹窗 URL 带上了页签
+  await expect(page).toHaveURL(/tab=result/)
+
+  // 关闭：分组仍展开（内容可见）、滚动位置不回顶（TaskDetailPage 在两条路由间复用同一实例）
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByTestId('task-result-panel')).toBeVisible()
+  await expect(groupContent).toBeVisible()
+  const scrollAfter = await main.evaluate((el) => el.scrollTop)
+  // 允许几像素的布局抖动，但不许回到页顶
+  expect(Math.abs(scrollAfter - scrollBefore)).toBeLessThan(40)
 })

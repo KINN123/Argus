@@ -17,6 +17,7 @@ import { KV } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Banner, ErrorState } from '@/components/ui/states'
 import { stripErrorCodePrefix } from '@/lib/error-format'
+import { fileViewerUrl } from '@/lib/file-viewer'
 import { Table, TBody, TD, TH, THead, TR, TableWrap } from '@/components/ui/table'
 import { Tabs, tabPanelProps } from '@/components/ui/tabs'
 import { useToast } from '@/components/ui/toast'
@@ -402,7 +403,7 @@ function RunnerDetailPanel({
 
   const fileHref = (path: string | null | undefined): string | null =>
     path
-      ? `/tasks/${encodeURIComponent(task.id)}/file?path=${encodeURIComponent(path)}&attempt=${attemptNo}&seq=${runner.seq}`
+      ? fileViewerUrl(task.id, { path, attempt: attemptNo, seq: runner.seq }, window.location.search)
       : null
   const logPath = runner.log_ref ?? `attempts/${attemptNo}/runners/${runner.seq}/logs/stdout.log`
   const failed = runner.status === 'failed'

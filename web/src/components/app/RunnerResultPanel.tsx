@@ -9,6 +9,7 @@ import { RunnerStatusBadge } from '@/components/app/StatusBadge'
 import { Badge } from '@/components/ui/badge'
 import { buttonClassName } from '@/components/ui/button'
 import { parseCsv } from '@/components/app/ArtifactViewer'
+import { fileViewerUrl } from '@/lib/file-viewer'
 import { saveBlob } from '@/lib/download'
 import { stripErrorCodePrefix } from '@/lib/error-format'
 import { formatDuration } from '@/lib/utils'
@@ -310,7 +311,7 @@ export function RunnerResultPanel({
                   {/* input_ref 是目录（E-Q8）；有派生文件路径时指向 params.<ext>（可预览） */}
                   {runner.input_ref ? (
                     <Link
-                      to={`/tasks/${encodeURIComponent(taskId)}/file?path=${encodeURIComponent(runner.input_file || runner.input_ref)}&attempt=${attemptNo}&seq=${runner.seq}`}
+                      to={fileViewerUrl(taskId, { path: runner.input_file || runner.input_ref, attempt: attemptNo, seq: runner.seq }, window.location.search)}
                       className="text-primary-text hover:underline"
                     >
                       {runner.input_file || runner.input_ref}
@@ -325,7 +326,7 @@ export function RunnerResultPanel({
                 <dd className="min-w-0 break-all font-mono text-fg-2">
                   {runner.exports_ref ? (
                     <Link
-                      to={`/tasks/${encodeURIComponent(taskId)}/file?path=${encodeURIComponent(runner.exports_ref)}&attempt=${attemptNo}&seq=${runner.seq}`}
+                      to={fileViewerUrl(taskId, { path: runner.exports_ref, attempt: attemptNo, seq: runner.seq }, window.location.search)}
                       className="text-primary-text hover:underline"
                     >
                       {runner.exports_ref}
@@ -346,7 +347,7 @@ export function RunnerResultPanel({
                     {roleArtifacts.map((item) => (
                       <Link
                         key={item.path}
-                        to={`/tasks/${encodeURIComponent(taskId)}/file?path=${encodeURIComponent(item.path)}&attempt=${attemptNo}&seq=${runner.seq}`}
+                        to={fileViewerUrl(taskId, { path: item.path, attempt: attemptNo, seq: runner.seq }, window.location.search)}
                         className="break-all font-mono text-primary-text hover:underline"
                       >
                         {item.path}
@@ -362,7 +363,7 @@ export function RunnerResultPanel({
             {picked ? (
               <>
                 <Link
-                  to={`/tasks/${encodeURIComponent(taskId)}/file?path=${encodeURIComponent(picked.path)}&attempt=${attemptNo}&seq=${runner.seq}`}
+                  to={fileViewerUrl(taskId, { path: picked.path, attempt: attemptNo, seq: runner.seq }, window.location.search)}
                   className={buttonClassName({ size: 'sm', variant: 'secondary' })}
                 >
                   查看 ↗
@@ -378,7 +379,7 @@ export function RunnerResultPanel({
               </>
             ) : null}
             <Link
-              to={`/tasks/${encodeURIComponent(taskId)}/file?path=${encodeURIComponent(runner.log_ref ?? `attempts/${attemptNo}/runners/${runner.seq}/logs/stdout.log`)}&attempt=${attemptNo}&seq=${runner.seq}`}
+              to={fileViewerUrl(taskId, { path: runner.log_ref ?? `attempts/${attemptNo}/runners/${runner.seq}/logs/stdout.log`, attempt: attemptNo, seq: runner.seq }, window.location.search)}
               className={buttonClassName({ size: 'sm', variant: 'secondary' })}
             >
               日志 <ArrowUpRight className="size-3" aria-hidden />

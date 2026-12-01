@@ -10,6 +10,7 @@ import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { EmptyState, ErrorState, LoadingBlock } from '@/components/ui/states'
 import { Table, TBody, TD, TH, THead, TR, TableWrap } from '@/components/ui/table'
 import { useAsync } from '@/hooks/useAsync'
+import { fileViewerUrl } from '@/lib/file-viewer'
 import { ARTIFACT_GROUPS, groupArtifacts, relativeArtifactPath } from '@/lib/artifact-groups'
 import { artifactViewKindOf } from '@/components/app/ArtifactViewer'
 import { formatBytes } from '@/lib/download'
@@ -39,12 +40,9 @@ const KIND_LABEL: Record<Artifact['kind'], string> = {
   other: '其它',
 }
 
-/** 整页查看器地址（`path` 用 artifacts 返回的 task 目录相对路径；attempt / seq 用于定位）。 */
+/** 整页查看器地址：合并当前页的 tab/node（#B：关闭弹窗后页签不跳回默认）。 */
 function viewerUrl(taskId: string, path: string, attempt?: number | null, seq?: number | null): string {
-  const params = new URLSearchParams({ path })
-  if (attempt != null) params.set('attempt', String(attempt))
-  if (seq != null) params.set('seq', String(seq))
-  return `/tasks/${encodeURIComponent(taskId)}/file?${params.toString()}`
+  return fileViewerUrl(taskId, { path, attempt, seq }, window.location.search)
 }
 
 /** `/files?path=` 的直链下载地址（带鉴权走 cookie；`download` 属性触发保存）。 */

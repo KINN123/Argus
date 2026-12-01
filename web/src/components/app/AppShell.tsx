@@ -34,6 +34,10 @@ export function AppShell() {
   // D-62：概览也要整幅宽度承载全量 Task 表 —— 现在没有页面需要右栏
   const hasRail = false
   const { pathname } = useLocation()
+  // 淡入动画的 key 用**页面身份**而不是整个 pathname（#176）：`/tasks/:id` 与 `/tasks/:id/file`
+  // 是同一条路由（详情 + 叠加的文件弹窗），若 key 跟着变，打开弹窗就会把整棵子树（含详情页）
+  // 卸载重挂——产物分组的展开态 / 滚动位置 / 选中节点全丢。只剥 `/file` 后缀，别的照旧。
+  const pageKey = pathname.replace(/\/file\/?$/, '') || '/'
 
   return (
     <SidebarProvider data-rail={hasRail ? 'on' : 'off'}>
@@ -56,7 +60,7 @@ export function AppShell() {
                 按 pathname 作 key + 150ms 淡入：换页时内容"落定"而不是硬切；
                 `motion-safe` 让系统开了"减少动效"的用户直接看到终态。 */}
             <div
-              key={pathname}
+              key={pageKey}
               className="mx-auto flex w-full max-w-[1380px] flex-col gap-5 p-7 motion-safe:animate-fade-in max-[768px]:p-4 [&>*]:shrink-0"
             >
               <Suspense

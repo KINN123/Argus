@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { api } from '@/api'
 import type { Artifact } from '@/api/types'
 import { ArtifactViewerDialog, artifactViewKindOf } from '@/components/app/ArtifactViewer'
@@ -8,13 +8,13 @@ import { Dialog } from '@/components/ui/dialog'
 import { EmptyState } from '@/components/ui/states'
 import { useAsync } from '@/hooks/useAsync'
 import { relativeArtifactPath } from '@/lib/artifact-groups'
-import { TaskDetailPage } from '@/pages/TaskDetailPage'
 
 /**
  * Task 上下文的文件弹窗（`/tasks/:taskId/file?path=&attempt=&seq=`）。
  *
- * 保留原 URL，因而刷新、收藏和分享链接仍可用；背景始终是该 Task 的详情，而不是孤立页面。
- * 所有现有 `/file` 链接因此自动获得相同的弹窗行为。关闭只退出文件上下文，不丢失 Task。
+ * 由 `TaskDetailRoute` 在 pathname 带-file 时**叠加**渲染；背景（TaskDetailPage）是同一个实例，
+ * 不卸载——产物分组的展开态 / 滚动位置 / 选中节点全部保留（#176）。URL 保留，刷新、收藏、
+ * 分享链接仍可用；所有现有 `/file` 链接自动获得相同的弹窗行为。
  *
  * 关闭分两种（2026-11-30）：
  *  - 站内打开（从详情页点「查看 / 看日志」过来）→ `navigate(-1)`：**原样回到打开前的 URL**，
@@ -27,8 +27,7 @@ import { TaskDetailPage } from '@/pages/TaskDetailPage'
  * 这里从产物清单按目录前缀解析出目录下的第一个文件（输入目录里恒为 params.<ext>），
  * 解析成功则直接预览该文件，弹窗里提示来源。
  */
-export function FileViewerPage() {
-  const { taskId = '' } = useParams<{ taskId: string }>()
+export function FileViewerDialog({ taskId }: { taskId: string }) {
   const [searchParams] = useSearchParams()
   const location = useLocation()
   const navigate = useNavigate()
@@ -77,24 +76,22 @@ export function FileViewerPage() {
     }
   }, [resolved, path, attempt, seq])
 
-  return (
-    <>
-      <TaskDetailPage />
-      {path.trim() ? (
-        <ArtifactViewerDialog
-          taskId={taskId}
-          artifact={artifact}
-          onClose={close}
-          resolvedFrom={resolved?.fromDir || undefined}
+  if (!path.trim()) {
+    return (
+      <Dialog open onClose={close} title="无法查看文件" description="链接中缺少 path 参数。">
+        <EmptyState
+          title="没有指定文件"
+          action={<Button variant="primary" onClick={close}>返回 Task 详情</Button>}
         />
-      ) : (
-        <Dialog open onClose={close} title="无法查看文件" description="链接中缺少 path 参数。">
-          <EmptyState
-            title="没有指定文件"
-            action={<Button variant="primary" onClick={close}>返回 Task 详情</Button>}
-          />
-        </Dialog>
-      )}
-    </>
+      </Dialog>
+    )
+  }
+  return (
+    <ArtifactViewerDialog
+      taskId={taskId}
+      artifact={artifact}
+      onClose={close}
+      resolvedFrom={resolved?.fromDir || undefined}
+    />
   )
 }

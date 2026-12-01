@@ -11,17 +11,27 @@ const RunnersPage = lazy(() => import('@/pages/RunnersPage').then((m) => ({ defa
 const ClustersPage = lazy(() => import('@/pages/ClustersPage').then((m) => ({ default: m.ClustersPage })))
 /** 报告页已并入 Task 详情的「结果」页签（D-74：report.json 只是产物之一）；旧链接重定向回详情 */
 const ReportRedirect = lazy(() => import('@/pages/ReportRedirect').then((m) => ({ default: m.ReportRedirect })))
-/** v2：整页文件查看器（产物清单「查看」从弹窗改为导航，URL 可收藏可分享） */
-const FileViewerPage = lazy(() => import('@/pages/FileViewerPage').then((m) => ({ default: m.FileViewerPage })))
+/** 文件查看弹窗：由 TaskDetailRoute 在 `/file` 后缀时叠加渲染（#176），背景详情页不卸载 */
+const FileViewerDialog = lazy(() => import('@/pages/FileViewerDialog').then((m) => ({ default: m.FileViewerDialog })))
 const AdminPage = lazy(() => import('@/pages/AdminPage').then((m) => ({ default: m.AdminPage })))
 const NotFoundPage = lazy(() => import('@/pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage })))
 const DocsPage = lazy(() => import('@/pages/DocsPage').then((m) => ({ default: m.DocsPage })))
 const ApiPage = lazy(() => import('@/pages/ApiPage').then((m) => ({ default: m.ApiPage })))
 
-/** 换 Task 时整体重挂：详情页内部的选中节点/Attempt 状态一律重置。 */
+/**
+ * 换 Task 时整体重挂：详情页内部的选中节点/Attempt 状态一律重置。
+ * 同一 Task 的 `/tasks/:id` 与 `/tasks/:id/file` 是**同一条路由**（#176）：pathname 带 `/file`
+ * 后缀时叠加弹窗，TaskDetailPage 本身不卸载——产物分组的展开态、滚动位置、选中节点都保留。
+ */
 function TaskDetailRoute() {
   const { taskId = '' } = useParams<{ taskId: string }>()
-  return <TaskDetailPage key={taskId} />
+  const { pathname } = useLocation()
+  return (
+    <>
+      <TaskDetailPage key={taskId} />
+      {/\/file\/?$/.test(pathname) ? <FileViewerDialog taskId={taskId} /> : null}
+    </>
+  )
 }
 
 /**
@@ -60,9 +70,13 @@ export function App() {
               概览仍承载全量 Task 表（D-62），`/tasks` 本身重定向回概览。
             */}
             <Route path="tasks" element={<RunsIndexRedirect />} />
-            <Route path="tasks/:taskId" element={<TaskDetailRoute />} />
+            {/* `/report` 旧链接重定向要排在 `/*` 前面，否则会被详情路由吞掉 */}
             <Route path="tasks/:taskId/report" element={<ReportRedirect />} />
-            <Route path="tasks/:taskId/file" element={<FileViewerPage />} />
+            {/* 详情 + 文件弹窗合并成一条路由（#176）：`/tasks/:id` 与 `/tasks/:id/file` 渲染同一个
+                element，TaskDetailPage 在打开/关闭文件时**不卸载**——产物分组的展开态、滚动位置、
+                选中节点全部保留。此前是两条 <Route>，切换时 React 会卸载旧 element 再挂新的，
+                子元素同 key 也救不回来（不同父节点）。`/*` 让 `/file` 后缀落回这条路由。 */}
+            <Route path="tasks/:taskId/*" element={<TaskDetailRoute />} />
             {/*
               D-62：概览与运行列表合并 —— `/runs` 保留成兼容重定向，**query 原样带过去**：
               /runs?status=failed&page=2 → /?status=failed&page=2；/runs/:id → /tasks/:id。

@@ -6,6 +6,7 @@ import { toApiError } from '@/api/client'
 import type { ApiErrorBody } from '@/api/types'
 import { ARTIFACT_PREVIEW_LIMIT, formatPreviewLimit } from '@/components/app/ArtifactViewer'
 import { formatBytes } from '@/lib/download'
+import { fileViewerUrl } from '@/lib/file-viewer'
 import { cn } from '@/lib/utils'
 
 /**
@@ -41,7 +42,7 @@ export function InputSnapshot({
   const [error, setError] = useState<ApiErrorBody | null>(null)
   const [copied, setCopied] = useState(false)
 
-  const viewerUrl = `/tasks/${encodeURIComponent(taskId)}/file?path=${encodeURIComponent(path)}&attempt=${attemptNo}${seq != null ? `&seq=${seq}` : ''}`
+  const viewerUrl = fileViewerUrl(taskId, { path, attempt: attemptNo, seq }, window.location.search)
 
   // 折叠态不拉取；点开且尚无内容时取一次。失败允许再点开重试（text 仍为 null）。
   useEffect(() => {
