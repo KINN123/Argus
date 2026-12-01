@@ -10,15 +10,15 @@ oauth2 鉴权模式与 AG_ADMIN_USERS 白名单（D-82）、以及一波 Web UX 
 
 | 镜像 | index digest |
 |---|---|
-| `ghcr.io/ucm-system/argus-server:0.4.0` | `（回填）` |
-| `ghcr.io/ucm-system/argus-web:0.4.0` | `（回填）` |
-| `ghcr.io/ucm-system/argus-runner-agentx:0.4.0` | `（回填）` |
-| `ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.4.0` | `（回填）` |
-| `ghcr.io/ucm-system/argus-runner-aisbench-sla:0.4.0` | `（回填）` |
-| `ghcr.io/ucm-system/argus-runner-endpoint-probe:0.4.0` | `（回填）` |
-| `ghcr.io/ucm-system/argus-runner-exist-deploy:0.4.0` | `（回填）` |
-| `ghcr.io/ucm-system/argus-runner-genet-clean:0.4.0` | `（回填）` |
-| `ghcr.io/ucm-system/argus-runner-genet-deploy:0.4.0` | `（回填）` |
+| `ghcr.io/ucm-system/argus-server:0.4.0` | `sha256:c7407a52f783da6153df87c51ffa6367fde0a66508943ea226041a9020a765fe` |
+| `ghcr.io/ucm-system/argus-web:0.4.0` | `sha256:fe24aa9f8c59661d3187c04008e4537fb8a7d673ced51d9d92f2e99aec424239` |
+| `ghcr.io/ucm-system/argus-runner-agentx:0.4.0` | `sha256:1160c10488aa7e1c25bb1015198c2530989b67f29f9430ded0f8f09420139176` |
+| `ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.4.0` | `sha256:cfe8604cd6d39c46c1bf9ee82b7420455feffd7809915132f25771c29fa92de6` |
+| `ghcr.io/ucm-system/argus-runner-aisbench-sla:0.4.0` | `sha256:b2093a9205dc56c463ecff7d439caa3ce28bc2be4b2967fb964cfb6e35513cfc` |
+| `ghcr.io/ucm-system/argus-runner-endpoint-probe:0.4.0` | `sha256:1a20bc1b09b710098a97597fba9a4bca2395c92b56d49c1407ae737bb5c9908a` |
+| `ghcr.io/ucm-system/argus-runner-exist-deploy:0.4.0` | `sha256:7ef70f1e758d3625a530d49828198dc20ed9d92c1796893f29b0e817324e9779` |
+| `ghcr.io/ucm-system/argus-runner-genet-clean:0.4.0` | `sha256:224f222df7610c2f2bf41d42ec47cc0ce023cd0991d400ff8bf642b1c1262d73` |
+| `ghcr.io/ucm-system/argus-runner-genet-deploy:0.4.0` | `sha256:110e60fd00d699e7b1d2fe24fe8c994f6b812a8ba2eb52fe5e2e0913ac77d605` |
 
 > 发版矩阵自动发现 `runners/*/build/Dockerfile`（加 Runner 不用改 workflow）。**mock-deploy 镜像
 > 自 v0.4.0 起停更**（收敛为 exist-deploy 的预设，D-79/D-80）——旧 ghcr 路径
@@ -26,16 +26,16 @@ oauth2 鉴权模式与 AG_ADMIN_USERS 白名单（D-82）、以及一波 Web UX 
 
 ## 升级注意
 
-- **digest 回填前勿用生产 values 部署**：`_helpers.tpl` 里 digest 优先于 tag——回填 PR 落地前，
-  values 里的 digest 仍指向 v0.3.0 的镜像（回填窗口的已知口径，v0.1.2/v0.2.0/v0.3.0 同款）。
+- **digest 已回填**：values.yaml 钉 argus-server 的 index digest（发版第 4 步）。回填窗口（tag 推送 →
+  回填 PR 合入）内 digest 仍指向 v0.3.0 镜像——该窗口内勿用生产 values 部署（v0.1.2 起的固定口径）。
 - **mock-deploy → exist-deploy**：内置 deploy runner 换名，见上表说明（D-79/D-80）。
 - **PAT 配置**（D-83，可选）：`AG_PAT_MAX_TTL_DAYS`（默认 90，范围 [1,3650]）；令牌数据表
   `api_tokens` 随迁移自动创建（migration 0004）；dev 模式鉴权不消费 PAT。
 - **观测配置**（可选）：`AG_OBSERVE_ENABLED`（默认 true）、`AG_GENET_URL` + API Key + 独立 CA
   （`tls_error` 先查 CA 挂载）；Genet 未接线时对应区块按「未知（—）」渲染，不当作 0；
   chart 已带 ClusterRole pods/events 只读与独立 CA 挂载（deploy/README 观测层章节有降级排查表）。
-- **GHCR 包可见性**：新包由 Actions 推送默认 internal（仅组织成员可拉）——需要公开拉取时逐包在
-  package settings → Danger Zone 手动改 Public（v0.2.0 实测过，REST 无端点）。
+- **GHCR 包可见性**：新包由 Actions 推送默认 internal（仅组织成员可拉）——**exist-deploy 是本版新包，
+  当前 internal**，需要公开拉取时在 package settings → Danger Zone 手动改 Public（v0.2.0 实测过，REST 无端点）。
 
 ## 1. PAT 访问令牌（D-83，#147）
 

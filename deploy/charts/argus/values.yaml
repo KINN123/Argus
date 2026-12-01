@@ -21,10 +21,8 @@ image:
   # digest 来自 `release.yml`（打 v* tag）或 `deploy/docker/build-push.ps1 -Push` 的输出。
   # 下面的值对应 **v0.4.0 正式发布**（多架构 index digest，linux/amd64 + linux/arm64），
   # 由 `.github/workflows/release.yml` 打 tag 时产出；换版本时同时改 tag 与 digest。
-  # ⚠️ v0.4.0 的 digest 尚未回填（镜像还没构建）——digest 非空时 `_helpers.tpl` 优先用 digest，
-  # 在回填 PR（发版第 4 步）落地前，这份 values 部署的仍是 v0.3.0 的镜像。
   tag: "0.4.0"
-  digest: "sha256:5488baf1b55e70deb7741a0830af29659df5e7838706a70de2407a047cc4965b"
+  digest: "sha256:c7407a52f783da6153df87c51ffa6367fde0a66508943ea226041a9020a765fe"
   pullPolicy: IfNotPresent
   pullSecrets: []
 
