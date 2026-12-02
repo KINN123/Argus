@@ -13,9 +13,9 @@ kubelet Evicted，运维不该为了调它换二进制。同期 **发版说明�
 
 | 镜像 | index digest |
 |---|---|
-| `ghcr.io/ucm-system/argus-server:0.6.1` | `sha256:PENDING` |
-| `ghcr.io/ucm-system/argus-web:0.6.1` | `sha256:PENDING` |
-| `ghcr.io/ucm-system/argus-mock-llm:0.6.1` | `sha256:PENDING`（上游 GPT-Zero `v4.0.1`，`mock-llm-upstream.ref` 钉版，本版无变化） |
+| `ghcr.io/ucm-system/argus-server:0.6.1` | `sha256:b8395841f1f11f7e7aa4baf118fbd1343edea24bb7b1a716cb3317811681ea27` |
+| `ghcr.io/ucm-system/argus-web:0.6.1` | `sha256:75f9e50c9704b284d9c7cbe282910ecc09ffc0359350fb9ac206e5f11eb3e356` |
+| `ghcr.io/ucm-system/argus-mock-llm:0.6.1` | `sha256:a5e98df20f254dea810f2300d730d99a07b6aff3cd4741e4cbd7093b964ae9fb`（上游 GPT-Zero `v4.0.1`，`mock-llm-upstream.ref` 钉版，本版无变化） |
 
 ### Runner 镜像（与平台版本**两套号**，#158）
 
