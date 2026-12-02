@@ -196,6 +196,41 @@ SPEC_MODEL="$(sed -n -E 's/^model(_name|Name)?[[:space:]]*:[[:space:]]*([^#]*)[[
 MODEL_PATH="$(sed -n -E 's/^model_path[[:space:]]*:[[:space:]]*([^#]*)[[:space:]]*#?.*$/\1/p' "${PARAMS_FILE}" | head -n 1 | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/^["'"'"']//; s/["'"'"']$//')"
 [ -n "${MODEL_PATH}" ] || MODEL_PATH="$(sed -n -E 's/^modelPath[[:space:]]*:[[:space:]]*([^#]*)[[:space:]]*#?.*$/\1/p' "${PARAMS_FILE}" | head -n 1 | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/^["'"'"']//; s/["'"'"']$//')"
 
+# roles 模板（unified-cache-stack 新版）启发式提取：模型路径/服务名以 shell 形态藏在
+# roles[].files 的脚本体里（如 MODEL_PATH="/mnt/model/X" 与 --served-model-name glm）。
+# best-effort：找不到保持原值（顶层键优先），解析失败不影响部署（这里只是给下游测试
+# 用的路由字段，§9.1 不解释部署语义）。
+#   M1: MODEL_PATH="…"（可带 export 前缀；剥行内注释与引号）
+#   M2: `vllm serve` 首参回退——$MODEL_PATH 引用用 M1 的值解析，其它变量宁缺勿错
+#   S:  --served-model-name（仅当 Genet 的 callInfo.model 只是 release 兜底时采用）
+SCRIPT_MODEL_PATH="$(grep -m1 -E '(^|[;[:space:]])(export[[:space:]]+)?MODEL_PATH=' "${PARAMS_FILE}" 2>/dev/null | head -n 1 \
+  | sed -E "s/[[:space:]]+#.*\$//; s/^[^=]*=[[:space:]]*//; s/^\"//; s/^'//; s/[\"']\$//; s/[[:space:]]*\$//" \
+  || true )"
+if [ -z "${MODEL_PATH}" ] && [ -n "${SCRIPT_MODEL_PATH}" ]; then
+  MODEL_PATH="${SCRIPT_MODEL_PATH}"
+  log "model_path 来源：roles 脚本体 MODEL_PATH= 赋值（启发式，原样导出）"
+fi
+SERVED_NAME="$(grep -m1 -E '(^|[;&[:space:]])--served-model-name[= ]' "${PARAMS_FILE}" 2>/dev/null | head -n 1 \
+  | sed -E "s/.*--served-model-name[= ][[:space:]]*//; s/[\"']//g; s/[[:space:]].*\$//" \
+  || true )"
+if [ -z "${MODEL_PATH}" ]; then
+  SERVE_LINE="$(grep -m1 -E '(^|[;&[:space:]])vllm serve[[:space:]]' "${PARAMS_FILE}" 2>/dev/null | head -n 1 || true)"
+  SERVE_MODEL=""
+  if [ -n "${SERVE_LINE}" ]; then
+    SERVE_MODEL="$(printf '%s\n' "${SERVE_LINE}" | awk '{for (i = 1; i <= NF; i++) if ($i == "serve") { print $(i + 1); exit }}')"
+  fi
+  case "${SERVE_MODEL}" in
+    ''|'-') : ;;
+    '$MODEL_PATH'|'${MODEL_PATH}')
+      if [ -n "${SCRIPT_MODEL_PATH}" ]; then
+        MODEL_PATH="${SCRIPT_MODEL_PATH}"
+        log "model_path 来源：vllm serve \$MODEL_PATH → 脚本赋值（启发式）"
+      fi ;;
+    *'$'*) : ;;   # 解析不了的其它变量引用：宁缺勿错（保持为空）
+    *) MODEL_PATH="${SERVE_MODEL}"; log "model_path 来源：vllm serve 首参（启发式）" ;;
+  esac
+fi
+
 VALUES_DIGEST="$(sha256sum "${PARAMS_FILE}" | cut -c1-16)"
 
 log "service-deploy v${VERSION} 启动：task=${TASK_ID} attempt=${ATTEMPT} releaseName=${RELEASE_NAME}"
@@ -312,8 +347,12 @@ classify_release() {  # 前提：parse_release 已执行
       ;;
     ready)
       if [ "${GENET_STATUS}" = "deployed" ] && [ -n "${EP_URL}" ]; then
-        # 就绪两根轴（D-45）。AG_SERVED_MODEL_NAME：callInfo.model → 描述里的 model → releaseName。
+        # 就绪两根轴（D-45）。AG_SERVED_MODEL_NAME 优先级：
+        #   callInfo.model（非 release 兜底时）→ roles 脚本体 --served-model-name（启发式）→ 描述 model → releaseName。
         local model_src="genet"
+        if [ "${EP_MODEL}" = "${RELEASE_NAME}" ] && [ -n "${SERVED_NAME}" ]; then
+          EP_MODEL="${SERVED_NAME}"; model_src="spec(script served-model-name)"
+        fi
         [ -n "${EP_MODEL}" ] || { EP_MODEL="${SPEC_MODEL}"; model_src="spec"; }
         [ -n "${EP_MODEL}" ] || { EP_MODEL="${RELEASE_NAME}"; model_src="release_name"; }
         log "服务就绪：status=deployed 且 endpoint.status=ready（D-45：仅地址可解析，可用性由 pre_check 判定；model 来源=${model_src}）"

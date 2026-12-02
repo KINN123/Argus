@@ -175,10 +175,14 @@ echo "== service-deploy 冒烟测试（mode=${MODE}）=="
 
 if [ "${MODE}" = "docker" ]; then
   echo "-- 构建 ${DEPLOY_IMAGE}（build/Dockerfile，上下文=Runner 根目录）"
-  if ! docker build -q -f "${DEPLOY_DIR}/build/Dockerfile" -t "${DEPLOY_IMAGE}" "${DEPLOY_DIR}" >/dev/null 2>&1; then
+  # Git Bash（MSYS）会把 /d/... 形态的路径改写进 docker 参数——构建上下文同样要用
+  # Windows 混合形式（与下方 run 阶段的 cygpath 处理同因，实测 /mnt/d/... 会被 docker 拒绝）。
+  local_deploy_dir="${DEPLOY_DIR}"
+  if command -v cygpath >/dev/null 2>&1; then local_deploy_dir="$(cygpath -m "${DEPLOY_DIR}")"; fi
+  if ! docker build -q -f "${DEPLOY_DIR}/build/Dockerfile" -t "${DEPLOY_IMAGE}" "${local_deploy_dir}" >/dev/null 2>&1; then
     echo "   默认源构建失败，改用清华 apk 镜像重试（网络环境旋钮 APK_MIRROR）"
     docker build -q --build-arg APK_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/alpine \
-      -f "${DEPLOY_DIR}/build/Dockerfile" -t "${DEPLOY_IMAGE}" "${DEPLOY_DIR}" >/dev/null || {
+      -f "${DEPLOY_DIR}/build/Dockerfile" -t "${DEPLOY_IMAGE}" "${local_deploy_dir}" >/dev/null || {
       echo "镜像构建失败"; exit 1; }
   fi
 fi
@@ -295,6 +299,66 @@ if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_P
 run_deploy "${CASE}" "${EMPTY_PARAMS}" "t-s8" "AG_DEPLOY_TIMEOUT=10"; RC=$?
 check_eq "S8: exit=2" "2" "${RC}"
 check_eq "S8: 未发任何 POST（参数预检拦截，§9.2）" "0" "$(counter post_install)"
+stop_stub
+
+# ============== S9 roles 模板启发式：脚本体里的模型路径与服务名 ==============
+echo "-- S9 roles 模板：MODEL_PATH= 赋值 + --served-model-name（启发式导出）"
+ROLES_PARAMS="${WORK}/params-roles.yaml"
+cat > "${ROLES_PARAMS}" <<'EOF'
+# roles 模板（unified-cache-stack 新版）：模型路径与服务名在脚本体里
+roles:
+  - name: prefill
+    image: example/vllm-ascend:dev
+    replicas: 1
+    podsPerInstance: 4
+    script: /uc-stack/prefill.sh
+    files:
+      /uc-stack/prefill.sh: |
+        #!/usr/bin/env bash
+        set -eo pipefail
+        MODEL_PATH="/mnt/model/GLM-5.3-w8a8c8"   # 权重挂载点
+        export HCCL_BUFFSIZE=1024
+        exec vllm serve "$MODEL_PATH" \
+          --port "$PORT" \
+          --served-model-name glm \
+          --trust-remote-code
+gang:
+  - prefill
+service:
+  role: prefill
+EOF
+CASE="s9"; RN="$(relname t-s9 1)"
+# --model 传 release 名：复现真实 Genet 的 callInfo.model 兜底形态（此时脚本服务名应获胜）
+start_stub "${CASE}" --ready-after 0 --model "${RN}"
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${ROLES_PARAMS}" "t-s9" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S9: exit=0" "0" "${RC}"
+E="${RUN_OUT_DIR}/exports.env"
+check_eq "S9: AG_MODEL_PATH（脚本体 MODEL_PATH=）" "/mnt/model/GLM-5.3-w8a8c8" "$(sed -n 's/^AG_MODEL_PATH=//p' "${E}" 2>/dev/null)"
+check_eq "S9: AG_SERVED_MODEL_NAME（--served-model-name 优先于 release 兜底）" "glm" "$(sed -n 's/^AG_SERVED_MODEL_NAME=//p' "${E}" 2>/dev/null)"
+assert_state "${CASE}" "ready" "none"
+stop_stub
+
+# ============== S9b roles 模板启发式：vllm serve 首参是字面路径 ==============
+echo "-- S9b roles 模板：vllm serve 首参为字面路径（M2 回退）"
+LIT_PARAMS="${WORK}/params-roles-literal.yaml"
+cat > "${LIT_PARAMS}" <<'EOF'
+roles:
+  - name: prefill
+    image: example/vllm-ascend:dev
+    script: /uc-stack/prefill.sh
+    files:
+      /uc-stack/prefill.sh: |
+        #!/usr/bin/env bash
+        exec vllm serve /models/Literal-7B --port "$PORT"
+EOF
+CASE="s9b"; start_stub "${CASE}" --ready-after 0
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${LIT_PARAMS}" "t-s9b" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S9b: exit=0" "0" "${RC}"
+E="${RUN_OUT_DIR}/exports.env"
+check_eq "S9b: AG_MODEL_PATH（serve 首参字面路径）" "/models/Literal-7B" "$(sed -n 's/^AG_MODEL_PATH=//p' "${E}" 2>/dev/null)"
+assert_state "${CASE}" "ready" "none"
 stop_stub
 
 echo "== 结果：PASS=${PASS} FAIL=${FAIL} =="

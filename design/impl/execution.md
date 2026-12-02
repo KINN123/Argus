@@ -392,6 +392,12 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
 
 **输入**：`/workspace/input/params.yaml`（`input_format: yaml`，平台不解析语义）；env：`AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` / `AG_OUTPUT_DIR` + `secret_env`（Genet Open API Key、genet-local 地址等）。
 
+> **展示/路由字段解析**（仅导出用，不改写透传内容）：顶层 `package_type` / `template_path` / `model` / `model_path`；
+> **roles 模板启发式**（新版 unified-cache-stack）：顶层键缺省时从 `roles[].files` 脚本体提取模型路径
+> （`MODEL_PATH="…"` 赋值 → `vllm serve` 首参回退，`$VAR` 引用用赋值解析、其它变量宁缺勿错）与
+> `--served-model-name`（仅当 Genet 的 `callInfo.model` 只是 release 兜底时采用）。全部 best-effort，
+> 解析失败不影响部署。
+
 **行为序列**：
 
 1. 派生 `release_name = "arg-" + hex(sha256(task_id + ":" + attempt_no))[:12]`；
