@@ -15,9 +15,9 @@ result.json 终端黑底、部署描述原文走文件查看器、切 Pod 不闪
 
 | 镜像 | index digest |
 |---|---|
-| `ghcr.io/ucm-system/argus-server:0.6.0` | `sha256:PENDING`（发版第 3/4 步回填） |
-| `ghcr.io/ucm-system/argus-web:0.6.0` | `sha256:PENDING`（发版第 3/4 步回填） |
-| `ghcr.io/ucm-system/argus-mock-llm:0.6.0` | `sha256:PENDING`（上游 GPT-Zero `v4.0.1`，`mock-llm-upstream.ref` 钉版） |
+| `ghcr.io/ucm-system/argus-server:0.6.0` | `sha256:fe6d76ea454417f816a1f5366f783bdccb1e384fac4c2cc97b7a878c29fb2fc1` |
+| `ghcr.io/ucm-system/argus-web:0.6.0` | `sha256:1f9dc50bcecb22e5632c1c9c35a8ead1364cb3a5b45a323b6b75bda3082a1e40` |
+| `ghcr.io/ucm-system/argus-mock-llm:0.6.0` | `sha256:ff0176cc38369c929de93c78ef7020f6d336146fd581ecfd4333aff5a14f3471`（上游 GPT-Zero `v4.0.1`，`mock-llm-upstream.ref` 钉版） |
 
 ### Runner 镜像（与平台版本**两套号**，#158）
 
