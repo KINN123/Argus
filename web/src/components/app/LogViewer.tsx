@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Banner, ErrorState } from '@/components/ui/states'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useToast } from '@/components/ui/toast'
@@ -89,6 +89,9 @@ export function LogViewer({
   const lines = useMemo(() => (text ? text.split('\n') : []), [text])
   const follow = useFollowScroll(text, lines.length > 0)
   const notReady = isLogNotReady(error)
+  // 展开为大窗（issue #190 讨论补充）：内嵌形态下滚动区脱离 28/36rem 上限。
+  // 整页查看器（stretch）本来就吃满高度，不显示展开钮。
+  const [expanded, setExpanded] = useState(false)
 
   const copyAll = async () => {
     const ok = await copyText(text)
@@ -109,6 +112,8 @@ export function LogViewer({
         onPause={() => follow.setFollowing(false)}
         onResume={follow.resume}
         onCopy={text ? () => void copyAll() : undefined}
+        expanded={expanded}
+        onToggleExpand={stretch ? undefined : () => setExpanded((v) => !v)}
       />
 
       {error && lines.length === 0 ? (
@@ -176,7 +181,13 @@ export function LogViewer({
                 data-testid={`${testIdPrefix}-scroller`}
                 className={cn(
                   'overflow-auto px-4 py-3 font-mono text-xs leading-[22px]',
-                  stretch ? 'min-h-0 flex-1' : live ? 'max-h-[28rem]' : 'max-h-[36rem]',
+                  stretch
+                    ? 'min-h-0 flex-1'
+                    : expanded
+                      ? 'min-h-[70vh]'
+                      : live
+                        ? 'max-h-[28rem]'
+                        : 'max-h-[36rem]',
                 )}
                 role="log"
                 aria-live="off"

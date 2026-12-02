@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowUpRight, Copy, Pause, Play } from 'lucide-react'
+import { ArrowUpRight, Copy, Maximize2, Minimize2, Pause, Play } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn, formatClock } from '@/lib/utils'
 
@@ -32,6 +32,9 @@ export function LogToolbar({
   onResume,
   onCopy,
   copying = false,
+  /** 展开为大窗（issue #190 讨论补充）：给了 onToggleExpand 就渲染展开/收起按钮 */
+  expanded = false,
+  onToggleExpand,
   children,
   className,
 }: {
@@ -50,6 +53,9 @@ export function LogToolbar({
   onResume?: () => void
   onCopy?: () => void
   copying?: boolean
+  /** 展开为大窗：滚动区脱离 24/28/36rem 内嵌上限（真看日志时不至于每屏只看十几行） */
+  expanded?: boolean
+  onToggleExpand?: () => void
   /** 面板特有的额外动作（下载 .log / 先看最新 …） */
   children?: ReactNode
   className?: string
@@ -123,6 +129,25 @@ export function LogToolbar({
               已暂停跟随 · 回到底部
             </Button>
           )
+        ) : null}
+        {onToggleExpand ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            data-testid={`${testIdPrefix}-expand`}
+            aria-pressed={expanded ? 'true' : 'false'}
+            title={expanded ? '收起，恢复内嵌高度' : '展开为大窗'}
+            icon={
+              expanded ? (
+                <Minimize2 className="size-3.5" aria-hidden />
+              ) : (
+                <Maximize2 className="size-3.5" aria-hidden />
+              )
+            }
+            onClick={onToggleExpand}
+          >
+            {expanded ? '收起' : '展开'}
+          </Button>
         ) : null}
         {onCopy ? (
           <Button size="sm" variant="secondary" loading={copying} icon={<Copy className="size-3.5" aria-hidden />} onClick={onCopy}>

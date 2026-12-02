@@ -148,6 +148,8 @@ export function DeployLogsPanel({
   const [downloading, setDownloading] = useState(false)
   const [downloadNotice, setDownloadNotice] = useState<string | null>(null)
   const [downloadError, setDownloadError] = useState<ApiErrorBody | null>(null)
+  /** 展开为大窗（issue #190 讨论补充）：滚动区脱离 24rem 内嵌上限 */
+  const [expanded, setExpanded] = useState(false)
 
   const cursorRef = useRef(0)
 
@@ -467,6 +469,8 @@ export function DeployLogsPanel({
         following={live && lineCount > 0 && !tailLatest ? follow.following : undefined}
         onPause={() => follow.setFollowing(false)}
         onResume={follow.resume}
+        expanded={expanded}
+        onToggleExpand={() => setExpanded((v) => !v)}
       >
         <span className="mr-1 text-xs tabular-nums text-fg-3">
           {lineCount} 行{data.truncated ? ' · 还有更多' : ''}
@@ -485,7 +489,12 @@ export function DeployLogsPanel({
       </LogToolbar>
 
       <div className="overflow-hidden rounded-md bg-terminal">
-        <div ref={follow.ref} onScroll={follow.onScroll} data-testid="deploy-log-scroller" className="max-h-[24rem] overflow-auto px-3 py-2 pb-3">
+        <div
+          ref={follow.ref}
+          onScroll={follow.onScroll}
+          data-testid="deploy-log-scroller"
+          className={cn('overflow-auto px-3 py-2 pb-3', expanded ? 'min-h-[70vh]' : 'max-h-[24rem]')}
+        >
           {data.entries.length === 0 ? (
             <p className="py-6 text-center font-mono text-xs text-log-muted">（这段区间没有日志行）</p>
           ) : (
