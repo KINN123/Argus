@@ -21,7 +21,8 @@ import (
 type fakeSource struct {
 	mu   sync.Mutex
 	pods []ports.PodInfo
-	logs map[string][]string // pod\x00container → 台词（无时间戳前缀，写出时补）
+	logs map[string][]string // pod\x00container → 当前容器实例台词（无时间戳前缀，写出时补）
+	prev map[string][]string // pod\x00container → previous 容器实例台词（Previous 流返回）
 	seq  int64               // 台词时间戳递增基准
 
 	opens int // StreamLogs 次数（诊断用）
@@ -39,6 +40,12 @@ func (f *fakeSource) setLines(pod, container string, lines []string) {
 	f.mu.Unlock()
 }
 
+func (f *fakeSource) setPrevious(pod, container string, lines []string) {
+	f.mu.Lock()
+	f.prev[pod+"\x00"+container] = lines
+	f.mu.Unlock()
+}
+
 func (f *fakeSource) ListPods(ctx context.Context, namespace string) ([]ports.PodInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -52,10 +59,26 @@ func (f *fakeSource) ListPods(ctx context.Context, namespace string) ([]ports.Po
 func (f *fakeSource) StreamLogs(ctx context.Context, namespace, pod, container string, opts ports.LogStreamOptions) (io.ReadCloser, error) {
 	f.mu.Lock()
 	f.opens++
-	lines := append([]string(nil), f.logs[pod+"\x00"+container]...)
+	var lines []string
+	if opts.Previous {
+		lines = append([]string(nil), f.prev[pod+"\x00"+container]...)
+	} else {
+		lines = append([]string(nil), f.logs[pod+"\x00"+container]...)
+	}
 	f.mu.Unlock()
 	pr, pw := io.Pipe()
 	go func() {
+		// Previous 流 = 非 follow：写完即 EOF（对齐真实 k8s GetLogs 行为）。
+		if opts.Previous {
+			for i, l := range lines {
+				ts := time.Now().UTC().Add(time.Duration(f.seq+int64(i))*time.Millisecond).Format(time.RFC3339Nano)
+				if _, err := pw.Write([]byte(ts + " " + l + "\n")); err != nil {
+					break
+				}
+			}
+			pw.Close()
+			return
+		}
 		for i, l := range lines {
 			ts := time.Now().UTC().Add(time.Duration(f.seq+int64(i))*time.Millisecond).Format(time.RFC3339Nano)
 			if _, err := pw.Write([]byte(ts + " " + l + "\n")); err != nil {
@@ -76,16 +99,25 @@ func (f *fakeSource) StreamLogs(ctx context.Context, namespace, pod, container s
 	return pr, nil
 }
 
-func newTestManager(t *testing.T, src ports.PodLogSource) (*Manager, string) {
+func newFakeSource() *fakeSource {
+	return &fakeSource{logs: map[string][]string{}, prev: map[string][]string{}}
+}
+
+func newTestManager(t *testing.T, src ports.PodLogSource, segmentBytes ...int64) (*Manager, string) {
 	t.Helper()
 	root := t.TempDir()
+	maxBytes := int64(256)
+	if len(segmentBytes) > 0 && segmentBytes[0] > 0 {
+		maxBytes = segmentBytes[0]
+	}
 	m := New(Options{
 		Source:             src,
 		StorageRoot:        root,
-		SegmentMaxBytes:    256,
+		SegmentMaxBytes:    maxBytes,
 		StatePollInterval:  5 * time.Millisecond,
 		RediscoverInterval: 30 * time.Millisecond,
 		StreamRetryWait:    5 * time.Millisecond,
+		Logf:               t.Logf,
 	})
 	t.Cleanup(func() {
 		m.StopAll("test end")
@@ -112,6 +144,11 @@ func logsDirOf(root, taskID string, attemptNo, deploySeq int) string {
 }
 
 func waitFor(t *testing.T, timeout time.Duration, what string, cond func() bool) {
+	waitForDump(t, timeout, what, "", cond)
+}
+
+// waitForDump 超时时把指定文件内容打进失败信息（调试用；dumpPath 为空则只报超时）。
+func waitForDump(t *testing.T, timeout time.Duration, what, dumpPath string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -120,7 +157,24 @@ func waitFor(t *testing.T, timeout time.Duration, what string, cond func() bool)
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
+	if dumpPath != "" {
+		raw, _ := os.ReadFile(dumpPath)
+		t.Fatalf("timeout waiting for %s; file %s content:\n%s\ndir entries: %v", what, dumpPath, raw, dirList(filepath.Dir(dumpPath)))
+	}
 	t.Fatalf("timeout waiting for %s", what)
+}
+
+func dirList(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return []string{"(no dir: " + err.Error() + ")"}
+	}
+	out := []string{}
+	for _, e := range entries {
+		info, _ := e.Info()
+		out = append(out, fmt.Sprintf("%s (%dB)", e.Name(), info.Size()))
+	}
+	return out
 }
 
 // fileContains 非致命地判断文件是否包含子串（waitFor 条件用；文件未出现返回 false）。
@@ -139,7 +193,7 @@ func readLogFile(t *testing.T, path string) string {
 }
 
 func TestFollowDiscoveryAndPodsJSON(t *testing.T) {
-	src := &fakeSource{logs: map[string][]string{}}
+	src := newFakeSource()
 	src.setLines("arg-x-mock-llm-aaa", "", []string{"line-1", "line-2"})
 	src.setPods([]ports.PodInfo{{
 		Name: "arg-x-mock-llm-aaa", Namespace: "argus-svc", Phase: "Running", Node: "node-1", Ready: true,
@@ -179,7 +233,7 @@ func TestFollowDiscoveryAndPodsJSON(t *testing.T) {
 
 // TestSelectorFallback：chart 没打 helm-release-name 标签时退回 instance 标签（issue #190）。
 func TestSelectorFallback(t *testing.T) {
-	src := &fakeSource{logs: map[string][]string{}}
+	src := newFakeSource()
 	src.setLines("arg-y-svc-bbb", "", []string{"fallback-line"})
 	src.setPods([]ports.PodInfo{{
 		Name: "arg-y-svc-bbb", Namespace: "argus-svc",
@@ -201,7 +255,7 @@ func TestSelectorFallback(t *testing.T) {
 
 // TestUnlabeledPodsIgnored：同 namespace 里不匹配 selector 的 Pod 不采集。
 func TestUnlabeledPodsIgnored(t *testing.T) {
-	src := &fakeSource{logs: map[string][]string{}}
+	src := newFakeSource()
 	src.setLines("other-pod", "", []string{"should-not-appear"})
 	src.setPods([]ports.PodInfo{{
 		Name: "other-pod", Namespace: "argus-svc",
@@ -221,17 +275,21 @@ func TestUnlabeledPodsIgnored(t *testing.T) {
 	m.Stop("t-3", 1, "test")
 }
 
-// TestRestartMarker：restartCount 增加后同文件续写重启标记（§7.2）。
+// TestRestartMarker：restartCount 增加后，先把 previous 前序日志补进同一文件（§8.6），
+// 再落重启标记，然后跟新实例续写。**不新建 <pod>.previous.log**（会被 api 归并规则当别的 Pod）。
 func TestRestartMarker(t *testing.T) {
-	src := &fakeSource{logs: map[string][]string{}}
-	src.setLines("arg-r-pod", "", []string{"before-restart"})
+	src := newFakeSource()
+	// live 流只含首行；崩溃现场那一行只在 previous 日志里（模拟"流断开到崩溃之间"的缺口）。
+	src.setLines("arg-r-pod", "", []string{"before-restart", "never-delivered-crash-trace"})
+	src.setPrevious("arg-r-pod", "", []string{"previous-tail-crash-trace"})
 	pod := ports.PodInfo{
 		Name: "arg-r-pod", Namespace: "argus-svc",
 		Labels:     map[string]string{"helm-release-name": "arg-r"},
 		Containers: []ports.ContainerInfo{{Name: "c", Restarts: 0}},
 	}
 	src.setPods([]ports.PodInfo{pod})
-	m, root := newTestManager(t, src)
+	// 段阈值 4KiB：本用例体量内不滚段，重启标记稳定落在活动段（滚段正确性由 TestSegmentRoll 单测）。
+	m, root := newTestManager(t, src, 4096)
 	seedDeployState(t, root, "t-4", 1, 1, deployStateDoc{
 		Namespace: "argus-svc", ReleaseName: "arg-r", LabelSelector: "helm-release-name=arg-r",
 	})
@@ -247,21 +305,85 @@ func TestRestartMarker(t *testing.T) {
 	src.setPods([]ports.PodInfo{pod})
 	src.setLines("arg-r-pod", "", []string{"after-restart"})
 
-	waitFor(t, 3*time.Second, "restart marker", func() bool {
-		return fileContains(live, "--- [container restarted #1 at ")
-	})
-	content := readLogFile(t, live)
+	deadlineT4 := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadlineT4) {
+		if strings.Contains(concatSegments(logsDirOf(root, "t-4", 1, 1), "arg-r-pod"), "--- [container restarted #1 at ") {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	logsDirT4 := logsDirOf(root, "t-4", 1, 1)
+	content := concatSegments(logsDirT4, "arg-r-pod")
+	if !strings.Contains(content, "--- [container restarted #1 at ") {
+		t.Fatalf("restart marker missing; dir=%v\nconcat:\n%s", dirList(logsDirT4), content)
+	}
 	if !strings.Contains(content, "previous exit: OOMKilled") {
 		t.Fatalf("restart marker missing previous exit: %s", content)
 	}
 	waitFor(t, 3*time.Second, "post-restart line", func() bool {
 		return fileContains(live, "after-restart")
 	})
+	content = concatSegments(logsDirOf(root, "t-4", 1, 1), "arg-r-pod")
+	idxPrev := strings.Index(content, "previous-tail-crash-trace")
+	idxMark := strings.Index(content, "--- [container restarted #1")
+	idxAfter := strings.Index(content, "after-restart")
+	if idxPrev < 0 || idxMark < 0 || idxAfter < 0 || !(idxPrev < idxMark && idxMark < idxAfter) {
+		t.Fatalf("order wrong: prev=%d mark=%d after=%d\n%s", idxPrev, idxMark, idxAfter, content)
+	}
+	// 命名：只有 <pod>.log / 滚段（+pods.json），没有 previous 之类的旁支文件。
+	entries, _ := os.ReadDir(logsDirOf(root, "t-4", 1, 1))
+	for _, e := range entries {
+		if strings.Contains(e.Name(), "previous") {
+			t.Fatalf("unexpected previous-named file: %s", e.Name())
+		}
+	}
+}
+
+// concatSegments 按 api.deployPodLogSegments 的顺序（滚段降序 + 活动段）拼接一个 Pod 的日志。
+func concatSegments(logsDir, pod string) string {
+	var sb strings.Builder
+	for i := MaxSegments; i >= 1; i-- {
+		p := filepath.Join(logsDir, pod+"."+strconv.Itoa(i)+".log")
+		if raw, err := os.ReadFile(p); err == nil {
+			sb.Write(raw)
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(logsDir, pod+".log")); err == nil {
+		sb.Write(raw)
+	}
+	return sb.String()
+}
+
+// TestAdoptExistingRestarts：采集开始前 Pod 就已重启过 → 只落标注，不出重启标记。
+func TestAdoptExistingRestarts(t *testing.T) {
+	src := newFakeSource()
+	src.setLines("arg-p-pod", "", []string{"fresh-instance-line"})
+	src.setPods([]ports.PodInfo{{
+		Name: "arg-p-pod", Namespace: "argus-svc",
+		Labels:     map[string]string{"helm-release-name": "arg-p"},
+		Containers: []ports.ContainerInfo{{Name: "c", Restarts: 2}},
+	}})
+	m, root := newTestManager(t, src)
+	seedDeployState(t, root, "t-4b", 1, 1, deployStateDoc{
+		Namespace: "argus-svc", ReleaseName: "arg-p", LabelSelector: "helm-release-name=arg-p",
+	})
+	m.Ensure("t-4b", 1, 1)
+	live := filepath.Join(logsDirOf(root, "t-4b", 1, 1), "arg-p-pod.log")
+	waitFor(t, 3*time.Second, "initial line", func() bool {
+		return fileContains(live, "fresh-instance-line")
+	})
+	content := readLogFile(t, live)
+	if !strings.Contains(content, "--- [pod already restarted #2 before collection started at ") {
+		t.Fatalf("pre-collection restart note missing: %s", content)
+	}
+	if strings.Contains(content, "--- [container restarted #") {
+		t.Fatalf("adopted restarts must not produce a witnessed restart marker: %s", content)
+	}
 }
 
 // TestTerminatedMarker：Pod 消失 → terminated 标记（§7.2）。
 func TestTerminatedMarker(t *testing.T) {
-	src := &fakeSource{logs: map[string][]string{}}
+	src := newFakeSource()
 	src.setLines("arg-t-pod", "", []string{"bye"})
 	src.setPods([]ports.PodInfo{{
 		Name: "arg-t-pod", Namespace: "argus-svc",
@@ -286,7 +408,7 @@ func TestTerminatedMarker(t *testing.T) {
 
 // TestSegmentRoll：小段阈值触发滚段；[.1, 活动段] 拼接 = 时间正序（api 读取约定）。
 func TestSegmentRoll(t *testing.T) {
-	src := &fakeSource{logs: map[string][]string{}}
+	src := newFakeSource()
 	var lines []string
 	for i := 0; i < 30; i++ {
 		lines = append(lines, fmt.Sprintf("content-%02d-with-padding", i))
@@ -364,7 +486,7 @@ func TestSegmentRoll(t *testing.T) {
 
 // TestStopBeforeResolve：deploy-state 一直不出现时，Stop 也干净退出、不落任何文件。
 func TestStopBeforeResolve(t *testing.T) {
-	src := &fakeSource{logs: map[string][]string{}}
+	src := newFakeSource()
 	m, root := newTestManager(t, src)
 	m.Ensure("t-7", 1, 1)
 	time.Sleep(30 * time.Millisecond)
@@ -395,5 +517,6 @@ func listDeployPodsCompat(logsDir string) []string {
 	}
 	return out
 }
+
 
 

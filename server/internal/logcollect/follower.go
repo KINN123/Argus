@@ -105,8 +105,10 @@ func (f *podFollower) run() {
 		if f.ctx.Err() != nil {
 			return
 		}
-		// 上一轮留下的重启标记先落盘再重开（重启标记必须在新容器日志之前）。
+		// 上一轮留下的重启事件：先补 previous 前序日志（§8.6），再落重启标记，然后跟新实例。
 		if pr := f.takeRestart(); pr != nil {
+			f.mgr.opts.Logf("logcollect: follower %s/%s processing restart #%d", f.pod, f.container, pr.count)
+			f.fetchPrevious()
 			f.appendMarker(fmt.Sprintf("--- [container restarted #%d at %s, previous exit: %s] ---",
 				pr.count, nowRFC3339(), orNone(pr.lastExit)))
 		}
@@ -309,6 +311,7 @@ func (f *podFollower) Restarted(count int32, lastExit string) {
 	f.restarts = count
 	sc := f.streamCancel
 	f.mu.Unlock()
+	f.mgr.opts.Logf("logcollect: follower %s/%s restart event (count=%d exit=%s)", f.pod, f.container, count, lastExit)
 	if sc != nil {
 		sc()
 	}
@@ -318,13 +321,58 @@ func (f *podFollower) Restarted(count int32, lastExit string) {
 	}
 }
 
-// adoptRestarts 记录首次观测到的 restartCount（不算重启，不出标记）。
-func (f *podFollower) adoptRestarts(count int32) {
+// fetchPrevious 把"上一份容器实例"的日志尾部补进当前段（§8.6 previous 段）。
+//
+// 命名约定（issue #190 讨论）：**续写同一文件，不新建 <pod>.previous.log**——
+// api.listDeployPods 按文件名归并 Pod，多出来的后缀会被当成别的 Pod/容器。
+// 去重：SinceTime = 当前段末行时间戳，k8s 只回"我们流断开之后"新产生的行
+//（重启多发生在两次重发现之间，那一窗口的崩溃现场只存在于 previous 日志里）。
+// 拿不到（previous 未保留 / 权限）按 gap 语义标注缺口，不伪造连续。
+func (f *podFollower) fetchPrevious() {
 	f.mu.Lock()
+	since := f.curEnd
+	f.mu.Unlock()
+	opts := ports.LogStreamOptions{Container: f.container, Previous: true, Timestamps: true}
+	if since != "" {
+		if tt, perr := time.Parse(time.RFC3339Nano, since); perr == nil {
+			opts.SinceTime = &tt
+		}
+	}
+	// 有界读取：previous 流是非 follow 的有限流，真实 k8s 写完即 EOF；
+	// 超时兜底防病态数据源把 run 循环挂死。
+	pctx, pcancel := context.WithTimeout(f.ctx, f.mgr.opts.RediscoverInterval)
+	stream, err := f.mgr.opts.Source.StreamLogs(pctx, f.sess.ns, f.pod, f.container, opts)
+	if err != nil {
+		pcancel()
+		f.appendMarker(fmt.Sprintf("--- [log gap: %s – %s, previous container log unavailable: %v] ---",
+			orUnknown(since), nowRFC3339(), err))
+		return
+	}
+	perr := f.pump(stream)
+	pcancel()
+	stream.Close()
+	if perr != nil && !errors.Is(perr, io.EOF) && f.ctx.Err() == nil {
+		f.appendMarker(fmt.Sprintf("--- [log gap: %s – %s, previous container log read error: %v] ---",
+			orUnknown(since), nowRFC3339(), perr))
+	}
+}
+
+// adoptRestarts 记录首次观测到的 restartCount。
+// 返回 true 表示"采集开始前就已经重启过"——落一条标注（读者不会误以为文件
+// 从 Pod 诞生起就连续），不当作 witnessed restart 出重启标记。
+func (f *podFollower) adoptRestarts(count int32) bool {
+	f.mu.Lock()
+	was := f.restarts
 	if f.restarts < 0 {
 		f.restarts = count
 	}
 	f.mu.Unlock()
+	if was < 0 && count > 0 {
+		f.appendMarker(fmt.Sprintf("--- [pod already restarted #%d before collection started at %s] ---",
+			count, nowRFC3339()))
+		return true
+	}
+	return false
 }
 
 // Terminated 由 session 在 Pod 从匹配集消失时调用：补 terminated 标记并结束 follower。
@@ -406,6 +454,13 @@ func (f *podFollower) lastEnd() string {
 }
 
 func orNone(s string) string {
+	if s == "" {
+		return "unknown"
+	}
+	return s
+}
+
+func orUnknown(s string) string {
 	if s == "" {
 		return "unknown"
 	}

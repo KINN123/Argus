@@ -299,6 +299,7 @@ func (s *session) rediscover() {
 			continue
 		}
 		if f.currentRestarts() < 0 {
+			// 首次观测：只记基线；采集前已重启过的落一条标注（不算 witnessed restart）。
 			f.adoptRestarts(ci.Restarts)
 		} else if ci.Restarts > f.currentRestarts() {
 			f.Restarted(ci.Restarts, ci.LastExit)
