@@ -241,20 +241,25 @@ Invoke-RestMethod -Uri "$BASE/api/open/helm/releases/arg-ucs-0001" -Headers @{ A
 
 ## 已知阻塞 / 未完成
 
-1. **真 Genet 路径的「终态卸载」没接上**（backend 修，已派单）：
-   Run `r-20261105-Z2K9`（真 Genet）跑到 `succeeded`、`cleanup.started` 也发了，但 release
-   `tp-5095cf6caa26` 仍 `deployed`，Genet 日志里**没有**来自 `argus-controller` 的 DELETE。
-   两个连带事实：
-   - 手工 `helm uninstall` 会被 inadmission 拒绝：`Helm release storage is managed exclusively by the Genet backend`；
-     只能走 `DELETE /api/open/helm/releases/{name}`（实测 200，可清干净）。
-   - 所以修复判据应是：终态后必须发 DELETE 并校验 `GET → 404` + `pods == []`，失败落
-     `uninstall.state=failed` 交给对账补偿。
-   （fake-genet 路线的卸载是好的：Lead 的 Run `r-20261105-N7YP` 卸载后 `helm list` 里已无该 release。）
-2. `runs.deploy` 的 §4.4 字段不全：当前只有 `{state, queue_reason, queue_position}`，
-   没有 `genet_release_status` / `endpoint_status`（fake 路线同样如此）；backend 正在补齐。
-3. 前端镜像未构建（`frontend.replicas=0`，用不到）。
-4. 真实集群的 `vc-scheduler /metrics`（`deserved`/`realCapability`）未接，`queue_full` 只能靠
+0. **2026-12-02 重部署复核**（详见 `docs/research/genet-local-integration.md`）：集群重建后按本
+   README 全新装了一遍，全链路 E2E（deploy→precheck→clean，Task `t-20261202-SS89`）通过。
+   新增 4 个坑：kubeconfig 丢 `kind-argus`（从容器导 admin.conf 改 server 端口）；github 不通
+   （cert-manager 改走 jetstack helm chart + quay.io）；`kind load` 沙箱管道受限（docker save +
+   `ctr --namespace=k8s.io images import`，`docker cp` 在本环境静默失败勿用）；helm 配置目录
+   权限（`--repository-config/--repository-cache` flag 重定向）。**Task 级 secrets 现在是硬要求**：
+   `secrets: {GENET_API_KEY: argus-genet/api-key}`，且提交体 `deploy` 需显式
+   `runner: genet-deploy` + `version`（openapi 文档尚未跟上，只有 provider 会 400）。
+   旧阻塞 #1（终态卸载没接上）复核不成立：genet-clean 在管道内正常 DELETE 并双确认删干净。
+1. ~~`runs.deploy` 的 §4.4 字段不全~~（2026-12-02 复核已补齐）：Task 详情的 `deploy` 投影现在有
+   `{phase, genet_status, release_name, namespace, label_selector, spec_digest, queue, waited_seconds,
+   reason}`，`GET /tasks/{id}/deploy` 也能从归档 deploy-state.json 读出 `pods[]`（旧缺口已修）。
+2. 前端镜像未构建（`frontend.replicas=0`，用不到）。
+3. 真实集群的 `vc-scheduler /metrics`（`deserved`/`realCapability`）未接，`queue_full` 只能靠
    `queue.state=Closed`。
+4. ~~**部署 POD 日志采集器仍未实现**~~（2026-12-02 按 issue #190 实现 M1）：`server/internal/logcollect`
+   + orchestrator 接线 + 集群级只读 RBAC `argus-deploy-pod-view`（`deploy/k8s/rbac.yaml`，需重新
+   apply）。E2E `t-20261202-KS68` 实测通过（`/deploy/logs` 返回真 POD 日志、bundle 含
+   `logs/deploy/<pod>.log`、clean 后有 collection stopped 标记）。M2（Lease 选主/多副本续采）留后续。
 
 > 已修复的历史阻塞（留档，别重复排查）：controller 在 `Start` 前没把 `DeployManifest` 冻进
 > `runs.deploy`，报 `genet: deploy manifest is empty`。现在已能取到冻结的 manifest 并成功部署。
