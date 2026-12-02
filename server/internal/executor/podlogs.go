@@ -69,6 +69,10 @@ func podInfoOf(pod *corev1.Pod) ports.PodInfo {
 		Phase:     string(pod.Status.Phase),
 		Node:      pod.Spec.NodeName,
 		CreatedAt: pod.CreationTimestamp.Time.UTC(),
+		Labels:    map[string]string{},
+	}
+	for k, v := range pod.ObjectMeta.Labels {
+		info.Labels[k] = v
 	}
 	for _, c := range pod.Status.ContainerStatuses {
 		if c.Ready {

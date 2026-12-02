@@ -1,0 +1,350 @@
+// Package logcollect 部署 POD 日志采集（D-59 / execution.md §7.2 的 M1 实现）。
+//
+// 职责（§7.2）：deploy runner 起来后，按 deploy-state.json 的 namespace + label_selector
+// 发现 Genet 渲染的服务 Pod，逐 Pod 流式跟读（follow + timestamps），一 Pod 一文件
+// 持续追加到 deploy runner 的产物目录 logs/<pod>.log（多容器 <pod>.<container>.log）；
+// 重启/gap/terminated/collection stopped 四种标记、pods.json 周期快照、200MiB 滚段；
+// **clean 完成或 Task 终态**才停（§7.2/§8.6），不随 Pod 回收提前停。
+//
+// 位置与分层：adapter（control-plane.md C-1），只写文件与物理事实，不写库、不改状态；
+// 生命周期由 orchestrator（controller 角色）驱动：launch deploy 行时 Ensure，
+// clean 终态 / Task 终态 / 取消落终态时 Stop，ReconcileOnce 里对运行中的部署 Task 兜底 Ensure
+//（进程重启恢复，恢复后按 §7.3 语义补 gap 标记，不伪造连续）。
+//
+// 单写者（§7.3）：每个日志文件只有本包的 follower 一个写者（O_APPEND），API 与 bundle 只读。
+// Lease 选主与多副本续采是 §7.3 的 M2 内容，单 argusd 副本（本地/kind/当前部署形态）不需要。
+package logcollect
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/ucm-system/testplane/server/internal/ports"
+)
+
+// 采集节奏（§7.2：每 30s 重新发现；deploy-state 用短轮询等它出现）。
+const (
+	DefaultStatePollInterval   = 2 * time.Second
+	DefaultRediscoverInterval  = 30 * time.Second
+	DefaultStreamRetryWait     = 3 * time.Second
+	DefaultSegmentMaxBytes     = 200 << 20
+	// MaxSegments 是单 Pod 保留的滚档段上限（api 读取窗口 deployPodLogSegments 只认 1..99）。
+	MaxSegments = 99
+	// PodsJSONName 是 Pod 拓扑快照文件名（与日志同目录）。
+	PodsJSONName = "pods.json"
+)
+
+// Options 是 Manager 的构造输入（零值字段取默认）。
+type Options struct {
+	// Source 是 Pod 列举与日志流来源（executor 实现 ports.PodLogSource）。nil = 采集关闭。
+	Source ports.PodLogSource
+	// StorageRoot 是 controller 侧的产物根（<storage-root>）。空 = 采集关闭。
+	StorageRoot string
+	// SegmentMaxBytes 是单文件滚段阈值（§7.2：200MiB，config.AG_LOG_SEGMENT_MAX_BYTES 投影）。
+	SegmentMaxBytes int64
+	// StatePollInterval 是 deploy-state.json 出现前的轮询周期。
+	StatePollInterval time.Duration
+	// RediscoverInterval 是 Pod 重新发现与 pods.json 快照的周期（§7.2：30s）。
+	RediscoverInterval time.Duration
+	// StreamRetryWait 是日志流断开后的重开等待。
+	StreamRetryWait time.Duration
+	// Logf 是日志钩子（nil = 静默）。
+	Logf func(format string, args ...any)
+}
+
+func (o *Options) withDefaults() Options {
+	if o.SegmentMaxBytes <= 0 {
+		o.SegmentMaxBytes = DefaultSegmentMaxBytes
+	}
+	if o.StatePollInterval <= 0 {
+		o.StatePollInterval = DefaultStatePollInterval
+	}
+	if o.RediscoverInterval <= 0 {
+		o.RediscoverInterval = DefaultRediscoverInterval
+	}
+	if o.StreamRetryWait <= 0 {
+		o.StreamRetryWait = DefaultStreamRetryWait
+	}
+	if o.Logf == nil {
+		o.Logf = func(string, ...any) {}
+	}
+	return *o
+}
+
+// Manager 管理所有 (task, attempt) 的采集会话。并发安全。
+type Manager struct {
+	opts     Options
+	mu       sync.Mutex
+	sessions map[string]*session
+	wg       sync.WaitGroup
+}
+
+// New 构造 Manager。Source 或 StorageRoot 为空时返回的 Manager 所有方法都是 no-op
+//（平台没挂存储 / 没有集群客户端时不影响主流程）。
+func New(opts Options) *Manager {
+	o := opts.withDefaults()
+	return &Manager{opts: o, sessions: make(map[string]*session)}
+}
+
+// Enabled 报告采集是否可用（装配层健康检查与测试用）。
+func (m *Manager) Enabled() bool { return m.opts.Source != nil && m.opts.StorageRoot != "" }
+
+func sessionKey(taskID string, attemptNo int) string {
+	return taskID + "/" + itoa(attemptNo)
+}
+
+// Ensure 确保该 (task, attempt) 的采集会话在跑（幂等；已在跑则 no-op）。
+// deploySeq 是 deploy runner 执行行号：日志落 its 产物目录 attempts/<n>/runners/<seq>/logs/。
+func (m *Manager) Ensure(taskID string, attemptNo, deploySeq int) {
+	if !m.Enabled() {
+		return
+	}
+	key := sessionKey(taskID, attemptNo)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.sessions[key]; ok {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &session{
+		mgr:       m,
+		taskID:    taskID,
+		attemptNo: attemptNo,
+		deploySeq: deploySeq,
+		logsDir: joinLogsDir(m.opts.StorageRoot, taskID, attemptNo, deploySeq),
+		ctx:       ctx,
+		cancel:    cancel,
+		done:      make(chan struct{}),
+		followers: make(map[string]*podFollower),
+	}
+	m.sessions[key] = s
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		s.run()
+	}()
+	m.opts.Logf("logcollect: session started task=%s attempt=%d deploy_seq=%d", taskID, attemptNo, deploySeq)
+}
+
+// Stop 停掉该 (task, attempt) 的会话并阻塞到它退出；退出前给每个仍在跟的文件补
+// `collection stopped` 标记并写最后一份 pods.json（§7.2：clean 完成或 Task 终态调用）。
+// 幂等：没有会话时 no-op。
+func (m *Manager) Stop(taskID string, attemptNo int, reason string) {
+	m.mu.Lock()
+	s := m.sessions[sessionKey(taskID, attemptNo)]
+	delete(m.sessions, sessionKey(taskID, attemptNo))
+	m.mu.Unlock()
+	if s == nil {
+		return
+	}
+	s.shutdown(reason)
+}
+
+// StopAll 停掉全部会话（argusd 优雅退出）。
+func (m *Manager) StopAll(reason string) {
+	m.mu.Lock()
+	all := make([]*session, 0, len(m.sessions))
+	for k, s := range m.sessions {
+		all = append(all, s)
+		delete(m.sessions, k)
+	}
+	m.mu.Unlock()
+	for _, s := range all {
+		s.shutdown(reason)
+	}
+}
+
+// Wait 等全部会话 goroutine 退出（测试与优雅关闭用）。
+func (m *Manager) Wait() { m.wg.Wait() }
+
+// session 是单个 (task, attempt) 的采集会话。
+type session struct {
+	mgr       *Manager
+	taskID    string
+	attemptNo int
+	deploySeq int
+	logsDir   string
+	ctx       context.Context
+	cancel    context.CancelFunc
+	done      chan struct{}
+
+	mu        sync.Mutex
+	resolved  bool
+	ns        string
+	release   string
+	selector  string // label_selector 原文（deploy-state.json）
+	phase     string
+	stopReason string // Stop 的原因（finalize 写标记用）
+	followers map[string]*podFollower // key: pod + "\x00" + container
+}
+
+// run 是会话主循环：未解析时短轮询 deploy-state.json；解析后按 RediscoverInterval
+// 重新发现 Pod（新增自动跟随、消失写 terminated）、对比 restartCount、写 pods.json。
+func (s *session) run() {
+	defer close(s.done)
+	defer s.finalize()
+	interval := s.mgr.opts.StatePollInterval
+	rediscoverTicks := int(s.mgr.opts.RediscoverInterval / interval)
+	if rediscoverTicks < 1 {
+		rediscoverTicks = 1
+	}
+	since := 0
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		default:
+		}
+		if !s.isResolved() {
+			s.tryResolve()
+		} else if since >= rediscoverTicks {
+			s.rediscover()
+			since = 0
+		}
+		since++
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-time.After(interval):
+		}
+	}
+}
+
+func (s *session) isResolved() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.resolved
+}
+
+// tryResolve 读 runner 产出的 deploy-state.json（原子改写，读到的一定是完整快照）。
+// 文件未出现 / 解析失败都不致命：下一轮重读（§9.5）。
+func (s *session) tryResolve() {
+	var doc deployStateDoc
+	if err := readJSONFile(joinStateFile(s.logsDir), &doc); err != nil {
+		return // 尚未写出 / 读失败：下轮再试
+	}
+	if doc.Namespace == "" || (doc.LabelSelector == "" && doc.ReleaseName == "") {
+		return // 还没写出定位键
+	}
+	s.mu.Lock()
+	s.ns = doc.Namespace
+	s.release = doc.ReleaseName
+	s.selector = doc.LabelSelector
+	s.phase = doc.Phase
+	s.resolved = true
+	s.mu.Unlock()
+	s.mgr.opts.Logf("logcollect: resolved task=%s attempt=%d ns=%s selector=%q release=%q",
+		s.taskID, s.attemptNo, s.ns, s.selector, s.release)
+}
+
+// selectorCandidates 是发现依据的兜底链（issue #190 M1）：
+// 1) deploy-state.json 的 label_selector（E-7.2，chart 需要打该标签）；
+// 2) app.kubernetes.io/instance=<release>（Helm 标准标签，任意 chart 都有）。
+func (s *session) selectorCandidates() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	if s.selector != "" {
+		out = append(out, s.selector)
+	}
+	if s.release != "" {
+		out = append(out, "app.kubernetes.io/instance="+s.release)
+	}
+	return out
+}
+
+// rediscover 一轮重新发现：匹配 → 起新 follower / 重启对比 / 收掉消失的 / 写 pods.json。
+func (s *session) rediscover() {
+	s.mu.Lock()
+	ns := s.ns
+	s.mu.Unlock()
+	pods, err := s.mgr.opts.Source.ListPods(s.ctx, ns)
+	if err != nil {
+		if s.ctx.Err() == nil {
+			s.mgr.opts.Logf("logcollect: WARN list pods task=%s: %v", s.taskID, err)
+		}
+		return
+	}
+	matched := matchPods(pods, s.selectorCandidates())
+
+	s.mu.Lock()
+	// 1) 新 Pod（或新容器）→ 起 follower。
+	for i := range matched {
+		pod := &matched[i]
+		for _, c := range containersOf(pod) {
+			key := followerKey(pod.Name, c)
+			if _, ok := s.followers[key]; ok {
+				continue
+			}
+			f := newPodFollower(s.mgr, s, pod.Name, c)
+			s.followers[key] = f
+			s.mgr.wg.Add(1)
+			go func() {
+				defer s.mgr.wg.Done()
+				f.run()
+			}()
+		}
+	}
+	// 2) 重启对比：该 follower 对应容器的 restartCount 增加 → 通知它重开（重启标记）。
+	//    首次观测（restarts<0）只 adopt 基线，不出标记。
+	for key, f := range s.followers {
+		podName, container := splitFollowerKey(key)
+		pod := findPod(matched, podName)
+		if pod == nil {
+			continue
+		}
+		ci := findContainer(pod, container)
+		if ci == nil {
+			continue
+		}
+		if f.currentRestarts() < 0 {
+			f.adoptRestarts(ci.Restarts)
+		} else if ci.Restarts > f.currentRestarts() {
+			f.Restarted(ci.Restarts, ci.LastExit)
+		}
+	}
+	// 3) 消失的 Pod → terminated 标记并收掉（§7.2：消失的写标记）。
+	for key, f := range s.followers {
+		podName, _ := splitFollowerKey(key)
+		if findPod(matched, podName) == nil {
+			f.Terminated()
+			delete(s.followers, key)
+		}
+	}
+	s.mu.Unlock()
+
+	s.writePodsJSON(matched)
+}
+
+// shutdown 取消会话并等待退出（Manager.Stop / StopAll 调用）。
+func (s *session) shutdown(reason string) {
+	s.mu.Lock()
+	s.stopReason = reason
+	s.mu.Unlock()
+	s.cancel()
+	<-s.done
+}
+
+// finalize 是会话退出前的收尾：给仍在跟的文件补 collection stopped 标记（§7.2），
+// 再写最后一份 pods.json（range 冻结在停采集时刻）。
+func (s *session) finalize() {
+	s.mu.Lock()
+	reason := s.stopReason
+	followers := make([]*podFollower, 0, len(s.followers))
+	for _, f := range s.followers {
+		followers = append(followers, f)
+	}
+	resolved := s.resolved
+	s.mu.Unlock()
+	if reason == "" {
+		reason = "unknown"
+	}
+	for _, f := range followers {
+		f.Stopped(reason)
+	}
+	if resolved {
+		s.writePodsJSON(nil)
+	}
+	s.mgr.opts.Logf("logcollect: session stopped task=%s attempt=%d reason=%q", s.taskID, s.attemptNo, reason)
+}

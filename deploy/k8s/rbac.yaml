@@ -108,6 +108,42 @@ subjects:
     name: argus
     namespace: argus
 ---
+# 部署 POD 日志采集（D-59 / execution.md §7.2）：collector 要对 **Genet 服务 namespace**
+# （API Key 绑定的 ns，如 argus-svc；名字由 Genet 侧决定、不可预知，故必须 cluster 级）
+# 列 Pod 并流式读日志。**只读最小面**：pods get/list（30s LIST 重发现，不给 watch）、
+# pods/log get（follow 流）。不授 exec、不授写权限（06 §4.4；与 rbac.yaml 顶部 Role 的
+# "按 label 发现 Deploy Pod / 日志采集 follow" 同源，只是作用域到服务 ns）。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: argus-deploy-pod-view
+  labels:
+    app.kubernetes.io/name: argus
+    app.kubernetes.io/part-of: argus
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: argus-deploy-pod-view
+  labels:
+    app.kubernetes.io/name: argus
+    app.kubernetes.io/part-of: argus
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: argus-deploy-pod-view
+subjects:
+  - kind: ServiceAccount
+    name: argus
+    namespace: argus
+---
 # Volcano 队列快照（E-11、design/views/06 §2.1）：`queues` 与 `podgroups` 都是
 # **cluster-scoped**，上面的 namespace 级 Role 绑不到，所以必须 ClusterRole。
 #

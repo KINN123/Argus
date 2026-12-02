@@ -1,0 +1,399 @@
+package logcollect
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ucm-system/testplane/server/internal/ports"
+)
+
+// fakeSource 是可编程的 PodLogSource：Pod 集合可变，每个 (pod,container) 有固定台词，
+// 流写完台词后挂住（follow 语义），Close（ctx 取消）才结束。
+type fakeSource struct {
+	mu   sync.Mutex
+	pods []ports.PodInfo
+	logs map[string][]string // pod\x00container → 台词（无时间戳前缀，写出时补）
+	seq  int64               // 台词时间戳递增基准
+
+	opens int // StreamLogs 次数（诊断用）
+}
+
+func (f *fakeSource) setPods(pods []ports.PodInfo) {
+	f.mu.Lock()
+	f.pods = pods
+	f.mu.Unlock()
+}
+
+func (f *fakeSource) setLines(pod, container string, lines []string) {
+	f.mu.Lock()
+	f.logs[pod+"\x00"+container] = lines
+	f.mu.Unlock()
+}
+
+func (f *fakeSource) ListPods(ctx context.Context, namespace string) ([]ports.PodInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]ports.PodInfo, len(f.pods))
+	for i := range f.pods {
+		out[i] = f.pods[i]
+	}
+	return out, nil
+}
+
+func (f *fakeSource) StreamLogs(ctx context.Context, namespace, pod, container string, opts ports.LogStreamOptions) (io.ReadCloser, error) {
+	f.mu.Lock()
+	f.opens++
+	lines := append([]string(nil), f.logs[pod+"\x00"+container]...)
+	f.mu.Unlock()
+	pr, pw := io.Pipe()
+	go func() {
+		for i, l := range lines {
+			ts := time.Now().UTC().Add(time.Duration(f.seq+int64(i))*time.Millisecond).Format(time.RFC3339Nano)
+			if _, err := pw.Write([]byte(ts + " " + l + "\n")); err != nil {
+				pw.Close()
+				return
+			}
+			// 写完台词挂住模拟 follow；ctx 取消（follower 重开/停止）时结束。
+			select {
+			case <-ctx.Done():
+				pw.Close()
+				return
+			case <-time.After(2 * time.Millisecond):
+			}
+		}
+		<-ctx.Done()
+		pw.Close()
+	}()
+	return pr, nil
+}
+
+func newTestManager(t *testing.T, src ports.PodLogSource) (*Manager, string) {
+	t.Helper()
+	root := t.TempDir()
+	m := New(Options{
+		Source:             src,
+		StorageRoot:        root,
+		SegmentMaxBytes:    256,
+		StatePollInterval:  5 * time.Millisecond,
+		RediscoverInterval: 30 * time.Millisecond,
+		StreamRetryWait:    5 * time.Millisecond,
+	})
+	t.Cleanup(func() {
+		m.StopAll("test end")
+		m.Wait()
+	})
+	return m, root
+}
+
+// seedDeployState 写 runner 产出的 deploy-state.json（collector 的解析入口）。
+func seedDeployState(t *testing.T, root, taskID string, attemptNo, deploySeq int, doc deployStateDoc) {
+	t.Helper()
+	dir := filepath.Join(root, taskID, "attempts", strconv.Itoa(attemptNo), "runners", strconv.Itoa(deploySeq))
+	if err := os.MkdirAll(dir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(doc)
+	if err := os.WriteFile(filepath.Join(dir, "deploy-state.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func logsDirOf(root, taskID string, attemptNo, deploySeq int) string {
+	return joinLogsDir(root, taskID, attemptNo, deploySeq)
+}
+
+func waitFor(t *testing.T, timeout time.Duration, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("timeout waiting for %s", what)
+}
+
+// fileContains 非致命地判断文件是否包含子串（waitFor 条件用；文件未出现返回 false）。
+func fileContains(path, sub string) bool {
+	raw, err := os.ReadFile(path)
+	return err == nil && strings.Contains(string(raw), sub)
+}
+
+func readLogFile(t *testing.T, path string) string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return string(raw)
+}
+
+func TestFollowDiscoveryAndPodsJSON(t *testing.T) {
+	src := &fakeSource{logs: map[string][]string{}}
+	src.setLines("arg-x-mock-llm-aaa", "", []string{"line-1", "line-2"})
+	src.setPods([]ports.PodInfo{{
+		Name: "arg-x-mock-llm-aaa", Namespace: "argus-svc", Phase: "Running", Node: "node-1", Ready: true,
+		Labels: map[string]string{"helm-release-name": "arg-x"},
+		Containers: []ports.ContainerInfo{{Name: "mock-llm", Restarts: 0}},
+	}})
+	m, root := newTestManager(t, src)
+	seedDeployState(t, root, "t-1", 1, 1, deployStateDoc{
+		Namespace: "argus-svc", ReleaseName: "arg-x", LabelSelector: "helm-release-name=arg-x", Phase: "ready",
+	})
+	m.Ensure("t-1", 1, 1)
+
+	live := filepath.Join(logsDirOf(root, "t-1", 1, 1), "arg-x-mock-llm-aaa.log")
+	waitFor(t, 3*time.Second, "live log content", func() bool {
+		return fileContains(live, "line-2")
+	})
+	if !strings.Contains(readLogFile(t, live), "line-1") || !strings.Contains(readLogFile(t, live), "line-2") {
+		t.Fatalf("live log missing lines: %s", readLogFile(t, live))
+	}
+	// pods.json：权威 Pod 清单 + 段区间。
+	waitFor(t, 3*time.Second, "pods.json", func() bool {
+		raw, err := os.ReadFile(filepath.Join(logsDirOf(root, "t-1", 1, 1), PodsJSONName))
+		return err == nil && strings.Contains(string(raw), "arg-x-mock-llm-aaa")
+	})
+	pods := listDeployPodsCompat(logsDirOf(root, "t-1", 1, 1))
+	if len(pods) != 1 || pods[0] != "arg-x-mock-llm-aaa" {
+		t.Fatalf("pods.json pod list = %v", pods)
+	}
+
+	m.Stop("t-1", 1, "clean finished")
+	m.Wait()
+	content := readLogFile(t, live)
+	if !strings.Contains(content, "--- [collection stopped: clean finished at ") {
+		t.Fatalf("collection stopped marker missing: %s", content)
+	}
+}
+
+// TestSelectorFallback：chart 没打 helm-release-name 标签时退回 instance 标签（issue #190）。
+func TestSelectorFallback(t *testing.T) {
+	src := &fakeSource{logs: map[string][]string{}}
+	src.setLines("arg-y-svc-bbb", "", []string{"fallback-line"})
+	src.setPods([]ports.PodInfo{{
+		Name: "arg-y-svc-bbb", Namespace: "argus-svc",
+		Labels:     map[string]string{"app.kubernetes.io/instance": "arg-y"},
+		Containers: []ports.ContainerInfo{{Name: "c", Restarts: 0}},
+	}})
+	m, root := newTestManager(t, src)
+	// label_selector 指向一个没人打的标签：兜底链生效。
+	seedDeployState(t, root, "t-2", 1, 1, deployStateDoc{
+		Namespace: "argus-svc", ReleaseName: "arg-y", LabelSelector: "helm-release-name=arg-y",
+	})
+	m.Ensure("t-2", 1, 1)
+
+	live := filepath.Join(logsDirOf(root, "t-2", 1, 1), "arg-y-svc-bbb.log")
+	waitFor(t, 3*time.Second, "fallback follow", func() bool {
+		return fileContains(live, "fallback-line")
+	})
+}
+
+// TestUnlabeledPodsIgnored：同 namespace 里不匹配 selector 的 Pod 不采集。
+func TestUnlabeledPodsIgnored(t *testing.T) {
+	src := &fakeSource{logs: map[string][]string{}}
+	src.setLines("other-pod", "", []string{"should-not-appear"})
+	src.setPods([]ports.PodInfo{{
+		Name: "other-pod", Namespace: "argus-svc",
+		Labels:     map[string]string{"app": "x"},
+		Containers: []ports.ContainerInfo{{Name: "c"}},
+	}})
+	m, root := newTestManager(t, src)
+	seedDeployState(t, root, "t-3", 1, 1, deployStateDoc{
+		Namespace: "argus-svc", ReleaseName: "arg-z", LabelSelector: "helm-release-name=arg-z",
+	})
+	m.Ensure("t-3", 1, 1)
+	time.Sleep(80 * time.Millisecond)
+
+	if _, err := os.Stat(filepath.Join(logsDirOf(root, "t-3", 1, 1), "other-pod.log")); err == nil {
+		t.Fatal("unlabeled pod must not be collected")
+	}
+	m.Stop("t-3", 1, "test")
+}
+
+// TestRestartMarker：restartCount 增加后同文件续写重启标记（§7.2）。
+func TestRestartMarker(t *testing.T) {
+	src := &fakeSource{logs: map[string][]string{}}
+	src.setLines("arg-r-pod", "", []string{"before-restart"})
+	pod := ports.PodInfo{
+		Name: "arg-r-pod", Namespace: "argus-svc",
+		Labels:     map[string]string{"helm-release-name": "arg-r"},
+		Containers: []ports.ContainerInfo{{Name: "c", Restarts: 0}},
+	}
+	src.setPods([]ports.PodInfo{pod})
+	m, root := newTestManager(t, src)
+	seedDeployState(t, root, "t-4", 1, 1, deployStateDoc{
+		Namespace: "argus-svc", ReleaseName: "arg-r", LabelSelector: "helm-release-name=arg-r",
+	})
+	m.Ensure("t-4", 1, 1)
+	live := filepath.Join(logsDirOf(root, "t-4", 1, 1), "arg-r-pod.log")
+	waitFor(t, 3*time.Second, "initial line", func() bool {
+		return fileContains(live, "before-restart")
+	})
+
+	// 容器重启：restartCount 0→1 + 台词换新（新容器实例的输出）。
+	pod.Containers[0].Restarts = 1
+	pod.Containers[0].LastExit = "OOMKilled"
+	src.setPods([]ports.PodInfo{pod})
+	src.setLines("arg-r-pod", "", []string{"after-restart"})
+
+	waitFor(t, 3*time.Second, "restart marker", func() bool {
+		return fileContains(live, "--- [container restarted #1 at ")
+	})
+	content := readLogFile(t, live)
+	if !strings.Contains(content, "previous exit: OOMKilled") {
+		t.Fatalf("restart marker missing previous exit: %s", content)
+	}
+	waitFor(t, 3*time.Second, "post-restart line", func() bool {
+		return fileContains(live, "after-restart")
+	})
+}
+
+// TestTerminatedMarker：Pod 消失 → terminated 标记（§7.2）。
+func TestTerminatedMarker(t *testing.T) {
+	src := &fakeSource{logs: map[string][]string{}}
+	src.setLines("arg-t-pod", "", []string{"bye"})
+	src.setPods([]ports.PodInfo{{
+		Name: "arg-t-pod", Namespace: "argus-svc",
+		Labels:     map[string]string{"helm-release-name": "arg-t"},
+		Containers: []ports.ContainerInfo{{Name: "c"}},
+	}})
+	m, root := newTestManager(t, src)
+	seedDeployState(t, root, "t-5", 1, 1, deployStateDoc{
+		Namespace: "argus-svc", ReleaseName: "arg-t", LabelSelector: "helm-release-name=arg-t",
+	})
+	m.Ensure("t-5", 1, 1)
+	live := filepath.Join(logsDirOf(root, "t-5", 1, 1), "arg-t-pod.log")
+	waitFor(t, 3*time.Second, "line", func() bool {
+		return fileContains(live, "bye")
+	})
+
+	src.setPods(nil)
+	waitFor(t, 3*time.Second, "terminated marker", func() bool {
+		return fileContains(live, "--- [pod terminated at ")
+	})
+}
+
+// TestSegmentRoll：小段阈值触发滚段；[.1, 活动段] 拼接 = 时间正序（api 读取约定）。
+func TestSegmentRoll(t *testing.T) {
+	src := &fakeSource{logs: map[string][]string{}}
+	var lines []string
+	for i := 0; i < 30; i++ {
+		lines = append(lines, fmt.Sprintf("content-%02d-with-padding", i))
+	}
+	src.setLines("arg-s-pod", "", lines)
+	src.setPods([]ports.PodInfo{{
+		Name: "arg-s-pod", Namespace: "argus-svc",
+		Labels:     map[string]string{"helm-release-name": "arg-s"},
+		Containers: []ports.ContainerInfo{{Name: "c"}},
+	}})
+	m, root := newTestManager(t, src)
+	seedDeployState(t, root, "t-6", 1, 1, deployStateDoc{
+		Namespace: "argus-svc", ReleaseName: "arg-s", LabelSelector: "helm-release-name=arg-s",
+	})
+	m.Ensure("t-6", 1, 1)
+	logsDir := logsDirOf(root, "t-6", 1, 1)
+
+	waitFor(t, 3*time.Second, "rolled segment", func() bool {
+		_, err := os.Stat(filepath.Join(logsDir, "arg-s-pod.1.log"))
+		return err == nil
+	})
+	// 等全部 30 行落盘（最后一个 Segments 里出现 content-29）再数行。
+	waitFor(t, 3*time.Second, "all content flushed", func() bool {
+		for i := MaxSegments; i >= 0; i-- {
+			name := "arg-s-pod.log"
+			if i > 0 {
+				name = "arg-s-pod." + strconv.Itoa(i) + ".log"
+			}
+			if fileContains(filepath.Join(logsDir, name), "content-29") {
+				return true
+			}
+		}
+		return false
+	})
+
+	// 按 api.deployPodLogSegments 的顺序（滚段降序 + 活动段）拼接，时间戳必须单调不减。
+	files := []string{}
+	for i := MaxSegments; i >= 1; i-- {
+		p := filepath.Join(logsDir, "arg-s-pod."+strconv.Itoa(i)+".log")
+		if _, err := os.Stat(p); err == nil {
+			files = append(files, p)
+		}
+	}
+	files = append(files, filepath.Join(logsDir, "arg-s-pod.log"))
+	if len(files) < 2 {
+		t.Fatalf("expected >=2 segments, got %d", len(files))
+	}
+	var stamps []string
+	for _, f := range files {
+		for _, line := range strings.Split(readLogFile(t, f), "\n") {
+			if ts := k8sLineTimestamp(line); ts != "" {
+				stamps = append(stamps, ts)
+			}
+		}
+	}
+	if len(stamps) < 10 {
+		t.Fatalf("too few timestamped lines: %d", len(stamps))
+	}
+	for i := 1; i < len(stamps); i++ {
+		if stamps[i] < stamps[i-1] {
+			t.Fatalf("segments not chronological at %d: %s > %s", i, stamps[i-1], stamps[i])
+		}
+	}
+
+	// pods.json 里每段有区间事实。
+	raw, err := os.ReadFile(filepath.Join(logsDir, PodsJSONName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := strings.Contains(string(raw), `"file"`) && strings.Contains(string(raw), `"bytes"`)
+	if !doc {
+		t.Fatalf("pods.json missing segment facts: %s", raw)
+	}
+}
+
+// TestStopBeforeResolve：deploy-state 一直不出现时，Stop 也干净退出、不落任何文件。
+func TestStopBeforeResolve(t *testing.T) {
+	src := &fakeSource{logs: map[string][]string{}}
+	m, root := newTestManager(t, src)
+	m.Ensure("t-7", 1, 1)
+	time.Sleep(30 * time.Millisecond)
+	m.Stop("t-7", 1, "task finished")
+	m.Wait()
+	if _, err := os.Stat(logsDirOf(root, "t-7", 1, 1)); err == nil {
+		// logs 目录可能由 Ensure 的其它路径创建——只要有内容就算失败。
+		entries, _ := os.ReadDir(logsDirOf(root, "t-7", 1, 1))
+		if len(entries) > 0 {
+			t.Fatalf("unexpected files before resolve: %v", entries)
+		}
+	}
+}
+
+// listDeployPodsCompat 复刻 api.listDeployPods 的 pods.json 读取约定（避免测试跨包依赖）。
+func listDeployPodsCompat(logsDir string) []string {
+	raw, err := os.ReadFile(filepath.Join(logsDir, PodsJSONName))
+	if err != nil {
+		return nil
+	}
+	var doc podsJSONDoc
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	out := []string{}
+	for _, p := range doc.Pods {
+		out = append(out, p.Name)
+	}
+	return out
+}
+
+

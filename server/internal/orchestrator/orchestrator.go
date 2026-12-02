@@ -32,6 +32,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/ucm-system/testplane/server/internal/domain"
+	"github.com/ucm-system/testplane/server/internal/logcollect"
 	"github.com/ucm-system/testplane/server/internal/ports"
 	"github.com/ucm-system/testplane/server/internal/store"
 )
@@ -94,6 +95,9 @@ type Config struct {
 	// DeploySampleInterval 是 deploy-state.json 采样周期（默认 5s，DefaultDeploySampleInterval；
 	// 仅在有 RUNNING 的 service-deploy 时才产生实际归档动作，§9.2）。
 	DeploySampleInterval time.Duration
+	// LogSegmentMaxBytes 是部署 POD 日志的单文件滚段阈值（§7.2：200MiB 默认，
+	// config.AG_LOG_SEGMENT_MAX_BYTES 投影；collector 关闭时无效果）。
+	LogSegmentMaxBytes int64
 	// GCTick 是一轮 Job/Pod 回收。cmd 装配时绑到 executor.CollectGarbage（GCOptions 由
 	// 装配层构造：RunnerRunStates 查 store、OnStaleRunning 回 MarkStaleRunnerTimeout）；
 	// 编排层不 import executor，保持依赖方向。nil = 不跑 GC。
@@ -142,6 +146,9 @@ func (c Config) withDefaults() Config {
 	if c.DeploySampleInterval <= 0 {
 		c.DeploySampleInterval = DefaultDeploySampleInterval
 	}
+	if c.LogSegmentMaxBytes <= 0 {
+		c.LogSegmentMaxBytes = logcollect.DefaultSegmentMaxBytes
+	}
 	if c.MaxCandidates <= 0 {
 		c.MaxCandidates = DefaultMaxCandidates
 	}
@@ -158,6 +165,9 @@ type Options struct {
 	Executor ports.Executor
 	// Validator 是 runner 产物校验器（report.Validator：D-74 三选一 + exports 词法）。
 	Validator ports.ResultValidator
+	// PodLogs 是部署 POD 日志采集的数据源（executor 实现 ports.PodLogSource，D-59/§7.2）。
+	// 可选：nil 或 StorageRoot 为空时采集关闭（不影响主流程）。
+	PodLogs ports.PodLogSource
 	Config    Config
 	Logf      func(format string, args ...any)
 	// Clock 是业务时间来源（05 §6.5）。为空时用 domain.SystemClock。
@@ -171,6 +181,7 @@ type Scheduler struct {
 	mach      *store.Machines
 	exec      ports.Executor
 	validator ports.ResultValidator
+	collector *logcollect.Manager
 	cfg       Config
 	logf      func(format string, args ...any)
 	clock     domain.Clock
@@ -201,12 +212,24 @@ func New(opts Options) (*Scheduler, error) {
 	if clock == nil {
 		clock = domain.SystemClock
 	}
+	cfg := opts.Config.withDefaults()
+	// 部署 POD 日志采集（§7.2 M1）：controller 内嵌，没挂存储 / 没有集群客户端时关闭。
+	var collector *logcollect.Manager
+	if opts.PodLogs != nil && cfg.StorageRoot != "" {
+		collector = logcollect.New(logcollect.Options{
+			Source:             opts.PodLogs,
+			StorageRoot:        cfg.StorageRoot,
+			SegmentMaxBytes:    cfg.LogSegmentMaxBytes,
+			Logf:               logf,
+		})
+	}
 	return &Scheduler{
 		st:        opts.Store,
 		mach:      opts.Machines,
 		exec:      opts.Executor,
 		validator: opts.Validator,
-		cfg:       opts.Config.withDefaults(),
+		collector: collector,
+		cfg:       cfg,
 		logf:      logf,
 		clock:     clock,
 		watches:   make(map[string]context.CancelFunc),
@@ -247,6 +270,10 @@ func (s *Scheduler) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			s.stopWatches()
 			s.wg.Wait()
+			if s.collector != nil {
+				s.collector.StopAll("argusd shutting down")
+				s.collector.Wait()
+			}
 			return ctx.Err()
 		case <-dispatch.C:
 			if err := s.DispatchOnce(ctx); err != nil {
@@ -467,6 +494,9 @@ func (s *Scheduler) launchClaimed(ctx context.Context, k domain.RunnerKey, rr *s
 	// deploy runner 启动即补采早期状态（queued 窗口只有一次轮询周期，5s 采样可能错过）：
 	// 启动后 1.5s / 3.5s 各归档一次（文件未写出时为 no-op）。
 	if rr.Role == domain.RoleDeploy {
+		// 部署 POD 日志采集（§7.2）：deploy 行 Job 启动即起会话；
+		// 会话自等 deploy-state.json 的 namespace/label_selector 出现再发现 Pod。
+		s.ensureDeployCollector(k.TaskID, k.AttemptNo, k.Seq)
 		go func() {
 			for _, d := range []time.Duration{1500 * time.Millisecond, 3500 * time.Millisecond} {
 				select {
@@ -647,6 +677,15 @@ func (s *Scheduler) postFinish(ctx context.Context, k domain.RunnerKey, out *sto
 	if rr != nil && rr.Role == domain.RoleDeploy {
 		s.archiveOneDeployState(ctx, rr)
 	}
+	// 部署 POD 日志采集的停止时机（§7.2/§8.6）：clean 完成或 Task 终态。
+	if s.collector != nil {
+		switch {
+		case rr != nil && rr.Role == domain.RoleClean:
+			s.stopDeployCollector(k.TaskID, k.AttemptNo, "clean finished")
+		case out.TaskTerminal:
+			s.stopDeployCollector(k.TaskID, k.AttemptNo, "task finished")
+		}
+	}
 	if out.AbortTriggered {
 		if err := s.scheduleClean(ctx, k.TaskID, k.AttemptNo); err != nil {
 			s.logf("orchestrator: schedule clean after abort %s: %v", k.TaskID, err)
@@ -821,6 +860,7 @@ func (s *Scheduler) ReconcileOnce(ctx context.Context) error {
 	}
 	s.reconcileWatches(ctx)
 	s.archiveDeployStates(ctx)
+	s.reconcileCollectors(ctx)
 	s.releaseStaleLeases(ctx)
 	return nil
 }
@@ -983,6 +1023,8 @@ func (s *Scheduler) settleCancel(ctx context.Context, taskID string) error {
 		}
 		return err
 	}
+	// 取消落终态不经 FinishRunnerRun/postFinish：这里补停采集（§7.2 停止时机）。
+	s.stopDeployCollector(taskID, t.CurrentAttempt, "task canceled")
 	s.logf("orchestrator: task %s canceled (nothing left to clean)", taskID)
 	return nil
 }

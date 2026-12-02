@@ -246,6 +246,9 @@ type PodInfo struct {
 	Ready      bool
 	CreatedAt  time.Time
 	Containers []ContainerInfo
+	// Labels 是 Pod 模板标签快照：logcollect 客户端过滤用（E-7.2 的 label_selector
+	// 匹配在消费方做——ListPods 不带 selector，语义是"namespace 全量"）。
+	Labels map[string]string
 }
 
 // ContainerInfo 是容器级事实（restarts 与上次退出原因决定"要不要补 previous 段"）。

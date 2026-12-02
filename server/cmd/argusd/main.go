@@ -277,7 +277,7 @@ func run() error {
 	}
 
 	if cfg.Role.RunsCollector() {
-		logger.Warn("collector 角色在 MVP 未实现（日志采集由 executor/logcollect 负责）")
+		logger.Warn("collector 独立角色未实现：部署 POD 日志由 controller 内嵌 logcollect 采集（§7.2 M1），Lease 选主/多副本续采留 M2")
 	}
 	if runErr == nil {
 		runErr = make(chan error, 1)
@@ -352,6 +352,7 @@ func buildScheduler(ctx context.Context, cfg *config.Config, st *store.Store,
 		Machines:  machines,
 		Executor:  exec,
 		Validator: validator,
+		PodLogs:   exec, // executor 实现 ports.PodLogSource：部署 POD 日志采集的数据源（D-59/§7.2）
 		Config: orchestrator.Config{
 			Namespace:                    namespace,
 			StorageRoot:                  cfg.StorageRoot,
@@ -365,6 +366,7 @@ func buildScheduler(ctx context.Context, cfg *config.Config, st *store.Store,
 			AttemptMax:                   cfg.AttemptMax,
 			RunnerTimeoutMax:             cfg.RunnerTimeoutMax,
 			ReconcileInterval:            cfg.ReconcileInterval,
+			LogSegmentMaxBytes:           cfg.LogSegmentMaxBytes,
 			GCEnabled:                    cfg.JobGCEnabled,
 			GCTick: (&gcTicker{st: st, exec: exec,
 				stale: func(ctx context.Context, taskID string, attemptNo, seq int) error {

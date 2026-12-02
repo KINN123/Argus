@@ -174,8 +174,19 @@ func deployLogsEmpty(taskID string, attemptNo int, message string) map[string]an
 	}
 }
 
-// listDeployPods 列出该部署已有的 Pod 日志文件名（<pod>.log / <pod>.N.log 归并成 pod 名）。
+// deployPodsReserved 是平台/runner 自身占用的日志文件名（不是 Pod 日志）：
+// runner 的 logs/deploy.log 与平台采集的 logs/stdout.log 曾被误判成 Pod（issue #190）。
+var deployPodsReserved = map[string]bool{"deploy": true, "stdout": true, "stderr": true}
+
+// listDeployPods 列出该部署已有 Pod 日志的 Pod 名。
+//
+// 权威来源是 collector 写的 pods.json（logcollect，§7.2）；没有 pods.json 时退回文件名
+// 归并（历史目录 / collector 未启用），并排除平台保留名 deploy/stdout/stderr。
+// Pod 名是 DNS-1123（不含点），所以 `<pod>.<container>.log` 去掉容器段即可归并。
 func listDeployPods(logsDir string) []string {
+	if pods := listDeployPodsFromJSON(logsDir); len(pods) > 0 {
+		return pods
+	}
 	entries, err := os.ReadDir(logsDir)
 	if err != nil {
 		return nil
@@ -185,16 +196,47 @@ func listDeployPods(logsDir string) []string {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".log") {
 			continue
 		}
-		name := e.Name()
-		// 滚档段（<pod>.N.log）归并回 pod 名。
+		name := strings.TrimSuffix(e.Name(), ".log")
+		// 滚档段（<pod>.N.log / <pod>.<container>.N.log）归并回 pod 名。
 		if i := strings.LastIndexByte(name, '.'); i > 0 && isSegmentSuffix(name[i+1:]) {
 			name = name[:i]
 		}
-		seen[strings.TrimSuffix(name, ".log")] = true
+		// 多容器文件（<pod>.<container>.log）：Pod 名不含点，去掉容器段。
+		if i := strings.LastIndexByte(name, '.'); i > 0 {
+			name = name[:i]
+		}
+		if deployPodsReserved[name] {
+			continue
+		}
+		seen[name] = true
 	}
 	out := make([]string, 0, len(seen))
 	for k := range seen {
 		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// listDeployPodsFromJSON 读 collector 的 pods.json 拓扑快照（权威 Pod 清单）。
+func listDeployPodsFromJSON(logsDir string) []string {
+	raw, err := os.ReadFile(filepath.Join(logsDir, "pods.json"))
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	var doc struct {
+		Pods []struct {
+			Name string `json:"name"`
+		} `json:"pods"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	out := make([]string, 0, len(doc.Pods))
+	for _, p := range doc.Pods {
+		if p.Name != "" {
+			out = append(out, p.Name)
+		}
 	}
 	sort.Strings(out)
 	return out
@@ -240,7 +282,9 @@ func deployPodLogSegments(logsDir, pod string) []string {
 }
 
 // deployLogPods 投影 Pod 页签数据（openapi DeployLogPod）。
+// ready/restarts 取 collector 的 pods.json 快照（有则准，无则零值）。
 func deployLogPods(pods []string, logsDir string) []map[string]any {
+	facts := deployPodFacts(logsDir)
 	out := make([]map[string]any, 0, len(pods))
 	for _, p := range pods {
 		size := int64(0)
@@ -249,10 +293,45 @@ func deployLogPods(pods []string, logsDir string) []map[string]any {
 				size += st.Size()
 			}
 		}
+		fct := facts[p]
 		out = append(out, map[string]any{
-			"name": p, "ready": false, "restarts": 0,
+			"name": p, "ready": fct.ready, "restarts": fct.restarts,
 			"size_bytes": size,
 		})
+	}
+	return out
+}
+
+// deployPodFacts 从 pods.json 读 name → {ready, restarts}（读不到时零值）。
+func deployPodFacts(logsDir string) map[string]struct {
+	ready    bool
+	restarts int
+} {
+	out := map[string]struct {
+		ready    bool
+		restarts int
+	}{}
+	raw, err := os.ReadFile(filepath.Join(logsDir, "pods.json"))
+	if err != nil || len(raw) == 0 {
+		return out
+	}
+	var doc struct {
+		Pods []struct {
+			Name     string `json:"name"`
+			Ready    bool   `json:"ready"`
+			Restarts int    `json:"restarts"`
+		} `json:"pods"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return out
+	}
+	for _, p := range doc.Pods {
+		if p.Name != "" {
+			out[p.Name] = struct {
+				ready    bool
+				restarts int
+			}{ready: p.Ready, restarts: p.Restarts}
+		}
 	}
 	return out
 }
