@@ -19,8 +19,8 @@ func TestListDeployPodsReservedExcluded(t *testing.T) {
 		"stdout.1.log",          // 保留名的滚段也要排除
 		"arg-x-mock-llm-aa.log", // 单容器活动段
 		"arg-x-mock-llm-aa.1.log",
-		"arg-x-mock-llm-aa.2.log", // 滚段归并回同一 Pod
-		"arg-x-router-bb.log",     // 单容器
+		"arg-x-mock-llm-aa.2.log",   // 滚段归并回同一 Pod
+		"arg-x-router-bb.log",       // 单容器
 		"arg-x-engine-cc.proxy.log", // 多容器 <pod>.<container>.log
 		"pods.json",
 	} {

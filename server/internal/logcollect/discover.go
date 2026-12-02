@@ -143,20 +143,20 @@ func podRole(name string) string {
 // ---- pods.json（§7.2：Pod 名、角色、节点、重启、就绪、每段区间）-----------------
 
 type podsJSONDoc struct {
-	GeneratedAt string             `json:"generated_at"`
-	Namespace   string             `json:"namespace,omitempty"`
-	Selector    string             `json:"selector,omitempty"`
-	Pods        []podJSONEntry     `json:"pods"`
+	GeneratedAt string         `json:"generated_at"`
+	Namespace   string         `json:"namespace,omitempty"`
+	Selector    string         `json:"selector,omitempty"`
+	Pods        []podJSONEntry `json:"pods"`
 }
 
 type podJSONEntry struct {
-	Name       string             `json:"name"`
-	Role       string             `json:"role,omitempty"`
-	Node       string             `json:"node,omitempty"`
-	Ready      bool               `json:"ready"`
-	Restarts   int32              `json:"restarts"`
-	Containers []containerJSON    `json:"containers,omitempty"`
-	Segments   []segmentInfo      `json:"segments"`
+	Name       string          `json:"name"`
+	Role       string          `json:"role,omitempty"`
+	Node       string          `json:"node,omitempty"`
+	Ready      bool            `json:"ready"`
+	Restarts   int32           `json:"restarts"`
+	Containers []containerJSON `json:"containers,omitempty"`
+	Segments   []segmentInfo   `json:"segments"`
 }
 
 type containerJSON struct {

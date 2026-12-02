@@ -34,7 +34,7 @@ func (s *Scheduler) stopDeployCollector(taskID string, attemptNo int, reason str
 }
 
 // reconcileCollectors 是 argusd 重启后的采集恢复：运行中的部署 Task 重新 Ensure
-//（会话幂等，已在跑的 no-op）。deploy 行可能已终态（precheck/test 还在跑），
+// （会话幂等，已在跑的 no-op）。deploy 行可能已终态（precheck/test 还在跑），
 // 所以按"Task running + 该 attempt 有 deploy 行"判定，而不是看 deploy 行状态。
 func (s *Scheduler) reconcileCollectors(ctx context.Context) {
 	if s.collector == nil || !s.collector.Enabled() {

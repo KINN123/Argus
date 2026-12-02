@@ -9,7 +9,7 @@
 // 位置与分层：adapter（control-plane.md C-1），只写文件与物理事实，不写库、不改状态；
 // 生命周期由 orchestrator（controller 角色）驱动：launch deploy 行时 Ensure，
 // clean 终态 / Task 终态 / 取消落终态时 Stop，ReconcileOnce 里对运行中的部署 Task 兜底 Ensure
-//（进程重启恢复，恢复后按 §7.3 语义补 gap 标记，不伪造连续）。
+// （进程重启恢复，恢复后按 §7.3 语义补 gap 标记，不伪造连续）。
 //
 // 单写者（§7.3）：每个日志文件只有本包的 follower 一个写者（O_APPEND），API 与 bundle 只读。
 // Lease 选主与多副本续采是 §7.3 的 M2 内容，单 argusd 副本（本地/kind/当前部署形态）不需要。
@@ -25,10 +25,10 @@ import (
 
 // 采集节奏（§7.2：每 30s 重新发现；deploy-state 用短轮询等它出现）。
 const (
-	DefaultStatePollInterval   = 2 * time.Second
-	DefaultRediscoverInterval  = 30 * time.Second
-	DefaultStreamRetryWait     = 3 * time.Second
-	DefaultSegmentMaxBytes     = 200 << 20
+	DefaultStatePollInterval  = 2 * time.Second
+	DefaultRediscoverInterval = 30 * time.Second
+	DefaultStreamRetryWait    = 3 * time.Second
+	DefaultSegmentMaxBytes    = 200 << 20
 	// MaxSegments 是单 Pod 保留的滚档段上限（api 读取窗口 deployPodLogSegments 只认 1..99）。
 	MaxSegments = 99
 	// PodsJSONName 是 Pod 拓扑快照文件名（与日志同目录）。
@@ -81,7 +81,7 @@ type Manager struct {
 }
 
 // New 构造 Manager。Source 或 StorageRoot 为空时返回的 Manager 所有方法都是 no-op
-//（平台没挂存储 / 没有集群客户端时不影响主流程）。
+// （平台没挂存储 / 没有集群客户端时不影响主流程）。
 func New(opts Options) *Manager {
 	o := opts.withDefaults()
 	return &Manager{opts: o, sessions: make(map[string]*session)}
@@ -112,7 +112,7 @@ func (m *Manager) Ensure(taskID string, attemptNo, deploySeq int) {
 		taskID:    taskID,
 		attemptNo: attemptNo,
 		deploySeq: deploySeq,
-		logsDir: joinLogsDir(m.opts.StorageRoot, taskID, attemptNo, deploySeq),
+		logsDir:   joinLogsDir(m.opts.StorageRoot, taskID, attemptNo, deploySeq),
 		ctx:       ctx,
 		cancel:    cancel,
 		done:      make(chan struct{}),
@@ -169,14 +169,14 @@ type session struct {
 	cancel    context.CancelFunc
 	done      chan struct{}
 
-	mu        sync.Mutex
-	resolved  bool
-	ns        string
-	release   string
-	selector  string // label_selector 原文（deploy-state.json）
-	phase     string
-	stopReason string // Stop 的原因（finalize 写标记用）
-	followers map[string]*podFollower // key: pod + "\x00" + container
+	mu         sync.Mutex
+	resolved   bool
+	ns         string
+	release    string
+	selector   string // label_selector 原文（deploy-state.json）
+	phase      string
+	stopReason string                  // Stop 的原因（finalize 写标记用）
+	followers  map[string]*podFollower // key: pod + "\x00" + container
 }
 
 // run 是会话主循环：未解析时短轮询 deploy-state.json；解析后按 RediscoverInterval

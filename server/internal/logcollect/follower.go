@@ -43,8 +43,8 @@ type podFollower struct {
 	curEnd       string // 当前段末行时间戳
 	rolled       []segmentInfo
 	truncated    bool
-	restartPend  *restartPend      // 待写的重启标记（session 观测到 restartCount 增加时设置）
-	streamCtx    context.Context   // 当前日志流的 ctx（Restarted 借它打断 pump）
+	restartPend  *restartPend    // 待写的重启标记（session 观测到 restartCount 增加时设置）
+	streamCtx    context.Context // 当前日志流的 ctx（Restarted 借它打断 pump）
 	streamCancel context.CancelFunc
 }
 
@@ -326,7 +326,7 @@ func (f *podFollower) Restarted(count int32, lastExit string) {
 // 命名约定（issue #190 讨论）：**续写同一文件，不新建 <pod>.previous.log**——
 // api.listDeployPods 按文件名归并 Pod，多出来的后缀会被当成别的 Pod/容器。
 // 去重：SinceTime = 当前段末行时间戳，k8s 只回"我们流断开之后"新产生的行
-//（重启多发生在两次重发现之间，那一窗口的崩溃现场只存在于 previous 日志里）。
+// （重启多发生在两次重发现之间，那一窗口的崩溃现场只存在于 previous 日志里）。
 // 拿不到（previous 未保留 / 权限）按 gap 语义标注缺口，不伪造连续。
 func (f *podFollower) fetchPrevious() {
 	f.mu.Lock()

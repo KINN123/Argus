@@ -168,8 +168,8 @@ type Options struct {
 	// PodLogs 是部署 POD 日志采集的数据源（executor 实现 ports.PodLogSource，D-59/§7.2）。
 	// 可选：nil 或 StorageRoot 为空时采集关闭（不影响主流程）。
 	PodLogs ports.PodLogSource
-	Config    Config
-	Logf      func(format string, args ...any)
+	Config  Config
+	Logf    func(format string, args ...any)
 	// Clock 是业务时间来源（05 §6.5）。为空时用 domain.SystemClock。
 	Clock domain.Clock
 }
@@ -217,10 +217,10 @@ func New(opts Options) (*Scheduler, error) {
 	var collector *logcollect.Manager
 	if opts.PodLogs != nil && cfg.StorageRoot != "" {
 		collector = logcollect.New(logcollect.Options{
-			Source:             opts.PodLogs,
-			StorageRoot:        cfg.StorageRoot,
-			SegmentMaxBytes:    cfg.LogSegmentMaxBytes,
-			Logf:               logf,
+			Source:          opts.PodLogs,
+			StorageRoot:     cfg.StorageRoot,
+			SegmentMaxBytes: cfg.LogSegmentMaxBytes,
+			Logf:            logf,
 		})
 	}
 	return &Scheduler{

@@ -71,7 +71,7 @@ func (f *fakeSource) StreamLogs(ctx context.Context, namespace, pod, container s
 		// Previous 流 = 非 follow：写完即 EOF（对齐真实 k8s GetLogs 行为）。
 		if opts.Previous {
 			for i, l := range lines {
-				ts := time.Now().UTC().Add(time.Duration(f.seq+int64(i))*time.Millisecond).Format(time.RFC3339Nano)
+				ts := time.Now().UTC().Add(time.Duration(f.seq+int64(i)) * time.Millisecond).Format(time.RFC3339Nano)
 				if _, err := pw.Write([]byte(ts + " " + l + "\n")); err != nil {
 					break
 				}
@@ -80,7 +80,7 @@ func (f *fakeSource) StreamLogs(ctx context.Context, namespace, pod, container s
 			return
 		}
 		for i, l := range lines {
-			ts := time.Now().UTC().Add(time.Duration(f.seq+int64(i))*time.Millisecond).Format(time.RFC3339Nano)
+			ts := time.Now().UTC().Add(time.Duration(f.seq+int64(i)) * time.Millisecond).Format(time.RFC3339Nano)
 			if _, err := pw.Write([]byte(ts + " " + l + "\n")); err != nil {
 				pw.Close()
 				return
@@ -197,7 +197,7 @@ func TestFollowDiscoveryAndPodsJSON(t *testing.T) {
 	src.setLines("arg-x-mock-llm-aaa", "", []string{"line-1", "line-2"})
 	src.setPods([]ports.PodInfo{{
 		Name: "arg-x-mock-llm-aaa", Namespace: "argus-svc", Phase: "Running", Node: "node-1", Ready: true,
-		Labels: map[string]string{"helm-release-name": "arg-x"},
+		Labels:     map[string]string{"helm-release-name": "arg-x"},
 		Containers: []ports.ContainerInfo{{Name: "mock-llm", Restarts: 0}},
 	}})
 	m, root := newTestManager(t, src)
@@ -517,6 +517,3 @@ func listDeployPodsCompat(logsDir string) []string {
 	}
 	return out
 }
-
-
-
