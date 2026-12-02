@@ -1,5 +1,5 @@
 name: mock-deploy
-version: 1.2.1
+version: 1.2.2
 display_name: Mock 服务接入（内置）
 description: |
   内置 deploy Runner（D-80）：`exist-deploy` 的**预设条目**——同一镜像、同一实现，
@@ -20,7 +20,7 @@ entry: ["/runner/run.sh"]       # exec form 数组（与 exist-deploy 同一入�
 input_format: jsonl             # 空输入合法：全部走 env 缺省
 
 # 与 exist-deploy **同一镜像**（D-80）：不单独构建，避免两份脚本漂移。
-image: ghcr.io/ucm-system/argus-runner-exist-deploy:0.4.0
+image: ghcr.io/ucm-system/argus-runner-exist-deploy:1.0.1
 
 resources:
   cpu: "100m"

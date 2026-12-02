@@ -1,5 +1,5 @@
 name: exist-deploy
-version: 1.0.0
+version: 1.0.1
 display_name: 已有服务接入（内置）
 description: |
   内置 deploy Runner（D-79）：「已有服务」的接入动作由它承载——不做任何部署，
@@ -17,7 +17,7 @@ entry: ["/runner/run.sh"]       # exec form 数组；平台 exec 该数组、不
 input_format: jsonl             # 接入参数以单行 JSON 传入
 
 # 镜像由 CI 构建产出（build/Dockerfile）；mock-deploy 复用同一镜像（D-80）。
-image: ghcr.io/ucm-system/argus-runner-exist-deploy:0.4.0
+image: ghcr.io/ucm-system/argus-runner-exist-deploy:1.0.1
 
 resources:
   cpu: "100m"                   # 只做一次 HTTP 探测，不消耗加速卡
