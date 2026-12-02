@@ -67,7 +67,7 @@ env:
   AG_ENDPOINT_MODEL:
     required: false
     secret: false
-    default: "mock-llm"
+    default: "deepseek-r1"
     description: "mock 服务的模型名（tools/mock-llm 的 MOCK_LLM_MODEL 缺省值）。"
   AG_DEPLOY_READY_TIMEOUT:
     required: false
