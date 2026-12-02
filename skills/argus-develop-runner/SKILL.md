@@ -30,6 +30,9 @@ runners/<name>/
   官方示例复制进 UI 就要能过校验，否则就是 bug（踩过）。
 - `exports` / `consumes`：组合期闭合校验（§5.12），下游 consumes 必须被上游 exports 或
   service/deploy 导出闭合，否则提交 400。
+- `resources.shm`（可选）：/dev/shm 大小（K8s quantity，如 `"8Gi"`）——渲染成 memory-backed
+  emptyDir 挂 `/dev/shm`（docker `--shm-size` 语义）。**是卷不是算力**：不进 requests/limits；
+  不声明 = K8s 默认 64Mi。dataloader 多 worker / NCCL / vLLM 这类吃共享内存的负载建议显式给。
 - `env`：**声明不是绑定**。值来源优先级：Task 级 env > 上游 exports > 本声明 default；
   `required+secret` 的要在 Task 级 `secrets` 给引用名。
 

@@ -1,5 +1,5 @@
 name: aisbench-prefix
-version: 0.2.2
+version: 0.2.3
 display_name: AISBench 前缀缓存性能测量
 description: |
   用 AISBench（ais_bench）压被测推理服务，量**前缀缓存场景**下的延迟与吞吐，并按目标服务
@@ -66,11 +66,12 @@ input_format: jsonl
 # 直接 FROM 它过不了 release.yml 的双架构清单校验，所以这里按上游 docker/ubuntu/Dockerfile 的思路
 # 自己打：python:3.10-slim（多架构）+ `pip install ais-bench-benchmark==3.1.20260630`。
 # 本 Runner 只用 ais_bench 的 API 压测路径（HTTP 打被测服务），不需要镜像里的 NPU/CANN 栈。
-image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.2
+image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.3
 
 resources:
   cpu: "2"
   memory: "4Gi"
+  shm: "8Gi"               # /dev/shm 大小（memory-backed 卷，docker --shm-size 语义；附录 C）
   gpu: { resource: nvidia.com/gpu, count: 0 }
 
 # 必须独占该服务（§6.7）：本工具会按并发点持续打满目标服务；并且前缀缓存命中率

@@ -1459,6 +1459,7 @@ Argus 是对内工具，但**对内部网络与生产主机拥有执行能力**�
   "resources": {
     "cpu": "4",
     "memory": "16Gi",
+    "shm": "8Gi",
     "gpu": { "resource": "nvidia.com/gpu", "count": 1 }
   },
   "timeout_seconds": 7200,
@@ -1493,7 +1494,7 @@ Argus 是对内工具，但**对内部网络与生产主机拥有执行能力**�
 | `args` | 是 | **恒为空数组**（v2：业务输入走输入文件，§5.3）。保留字段以维持结构稳定 |
 | `env` | 否 | 非敏感环境变量；必须含 `AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` / `AG_PARAMS_FILE` / `AG_OUTPUT_DIR`；公共参数 `AG_SERVED_*` 由平台按来源注入（deploy 导出或静态 service） |
 | `secret_env` | 否 | 敏感变量，引用 Secret Store 键，**不传明文** |
-| `resources` | 是 | `gpu.count: 0` 表示不需要加速卡 |
+| `resources` | 是 | `gpu.count: 0` 表示不需要加速卡；`shm`（可选）渲染为 memory-backed `/dev/shm` 卷——是卷不是算力，不进 requests/limits（docker `--shm-size` 语义，缺省 K8s 默认 64Mi） |
 | `timeout_seconds` | 是 | Executor 必须据此强制终止 |
 | `mounts` | 是 | `input`（只读，该 runner 的输入子目录 `attempts/<n>/input/<seq>/`）+ `output`（读写，必须给 `storage_path`，subPath 挂载）+ `profile_mount`（只读）三种 |
 | `network.egress_allow` | 否 | 缺省时使用 Executor 默认策略（须含镜像仓库与服务网段；deploy/clean 另含 Genet API） |
@@ -1539,6 +1540,7 @@ image: registry.dev.huawei.com/argus/aisbench-perf:1.0.0
 resources:
   cpu: "4"
   memory: "16Gi"
+  shm: "8Gi"                    # 可选：/dev/shm 大小（memory-backed 卷，docker --shm-size 语义）
   gpu: { resource: nvidia.com/gpu, count: 0 }
 
 concurrency:
@@ -1595,7 +1597,7 @@ placeholder: |
 | `entry` | 是 | **exec form 数组**（如 `["/runner/run.sh"]`，允许含解释器），平台 exec 该数组、不经 shell、不追加 argv；文件名不限（§5.2） |
 | `input_format` | 是 | `jsonl`（默认）/ `yaml` / `text`；决定平台校验深度与输入文件名（§5.4） |
 | `image` | 是 | 镜像引用（tag 或 digest 均可）；平台不解析 |
-| `resources` | 是 | 默认资源需求，可被 Manifest 提高不可降低 |
+| `resources` | 是 | 默认资源需求，可被 Manifest 提高不可降低；`shm`（可选）= /dev/shm 大小，memory-backed 卷（docker `--shm-size` 语义，缺省 K8s 默认 64Mi） |
 | `timeout_seconds` | 禁止 | **不设此字段**。跑多久是编排策略；runner 超时由平台配置 + `runners[].timeout_seconds` 覆盖（§6.6） |
 | `concurrency.endpoint_exclusive` | 是 | 仅外接模式有效（§6.7） |
 | `mounts` | 否 | 额外挂载声明：`name` / `mount_path` / `read_only` / `source`（PVC 名）；`MOUNT_UNAVAILABLE` 是运行期观测（D-60） |

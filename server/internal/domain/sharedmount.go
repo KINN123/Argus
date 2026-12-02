@@ -56,6 +56,8 @@ const (
 	WorkspaceInputPath = "/workspace/input"
 	// TmpPath 配合只读根：/tmp 必须是可写 emptyDir。
 	TmpPath = "/tmp"
+	// ShmPath 是共享内存挂载点（resources.shm 渲染为 memory-backed emptyDir，附录 C）。
+	ShmPath = "/dev/shm"
 	// RunnerDirPath 是 Runner 镜像目录（entry 由 runner.yaml.entry 声明，如 /runner/run.sh）。
 	RunnerDirPath = "/runner"
 )
@@ -74,6 +76,7 @@ func ReservedMountPaths(shared []SharedMountSpec) map[string]string {
 		WorkspaceOutputPath: "platform output directory",
 		WorkspaceInputPath:  "platform input directory",
 		TmpPath:             "platform tmp directory",
+		ShmPath:             "platform shm directory (/dev/shm, resources.shm)",
 		RunnerDirPath:       "runner image directory",
 	}
 	for _, s := range shared {
@@ -132,6 +135,7 @@ func NormalizeSharedMounts(in []SharedMountSpec) ([]SharedMountSpec, error) {
 		WorkspaceOutputPath: "platform output directory",
 		WorkspaceInputPath:  "platform input directory",
 		TmpPath:             "platform tmp directory",
+		ShmPath:             "platform shm directory (/dev/shm, resources.shm)",
 		RunnerDirPath:       "runner image directory",
 	}
 	for i, s := range in {

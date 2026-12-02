@@ -561,3 +561,64 @@ func TestSubmitWarnsOnUnboundSecret(t *testing.T) {
 		t.Fatalf("logged = %#v, want a secret_env_unbound warning", logged)
 	}
 }
+
+// TestRenderShm：resources.shm 渲染为 memory-backed emptyDir 挂 /dev/shm（附录 C，
+// docker --shm-size 语义）；未声明时不渲染（K8s 默认 64Mi 行为不变）。
+// 它是**卷**不是算力：不得泄漏进容器 resources.requests/limits。
+func TestRenderShm(t *testing.T) {
+	spec := sampleSpec()
+	spec.Resources.Shm = "8Gi"
+	job, err := Render(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := job.Spec.Template.Spec
+	var shmVol *corev1.Volume
+	for i := range pod.Volumes {
+		if pod.Volumes[i].Name == "shm" {
+			shmVol = &pod.Volumes[i]
+		}
+	}
+	if shmVol == nil || shmVol.EmptyDir == nil {
+		t.Fatalf("shm volume missing: %+v", pod.Volumes)
+	}
+	if shmVol.EmptyDir.Medium != corev1.StorageMediumMemory {
+		t.Fatalf("shm medium = %q, want Memory", shmVol.EmptyDir.Medium)
+	}
+	if q := shmVol.EmptyDir.SizeLimit; q == nil || q.String() != "8Gi" {
+		t.Fatalf("shm sizeLimit = %v, want 8Gi", q)
+	}
+	found := false
+	for _, m := range pod.Containers[0].VolumeMounts {
+		if m.MountPath == ShmMountPath && m.Name == "shm" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("/dev/shm mount missing: %+v", pod.Containers[0].VolumeMounts)
+	}
+	for _, key := range []corev1.ResourceName{"shm", "dev.shm"} {
+		if _, ok := pod.Containers[0].Resources.Requests[key]; ok {
+			t.Fatalf("shm must not leak into container resources: %s", key)
+		}
+	}
+
+	// 未声明：不渲染（默认 K8s 64Mi 行为不变）。
+	spec2 := sampleSpec()
+	job2, err := Render(spec2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range job2.Spec.Template.Spec.Volumes {
+		if v.Name == "shm" {
+			t.Fatalf("shm volume must not render when resources.shm is empty: %+v", v)
+		}
+	}
+
+	// 非法 quantity → ErrSpecInvalid。
+	spec3 := sampleSpec()
+	spec3.Resources.Shm = "8GB"
+	if _, err := Render(spec3); !errors.Is(err, ErrSpecInvalid) {
+		t.Fatalf("shm bad quantity err = %v, want ErrSpecInvalid", err)
+	}
+}

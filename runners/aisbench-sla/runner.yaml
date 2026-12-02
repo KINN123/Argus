@@ -1,5 +1,5 @@
 name: aisbench-sla
-version: 0.6.1
+version: 0.6.2
 display_name: AISBench 前缀缓存 SLA 搜索
 description: |
   用前缀缓存 SLA 搜索找出「满足延迟约束的最大并发」与「最高输出吞吐」。
@@ -35,11 +35,12 @@ input_format: jsonl
 # 只有一种发布镜像：build/Dockerfile（FROM 官方 ais_bench 基础镜像，自带 ais_bench 3.1.20260330）。
 # stub 只用于离线冒烟（tests/Dockerfile.stub，不进发布矩阵），构建上下文都是 **Runner 目录**。
 # 0.4.0：密钥只走 env、sla_max_concurrency 需实测并发达标、指标名不再编码统计量/单位。
-image: ghcr.io/ucm-system/argus-runner-aisbench-sla:0.6.1
+image: ghcr.io/ucm-system/argus-runner-aisbench-sla:0.6.2
 
 resources:
   cpu: "2"
   memory: "2Gi"
+  shm: "8Gi"               # /dev/shm 大小（memory-backed 卷，docker --shm-size 语义；附录 C）
   gpu: { resource: nvidia.com/gpu, count: 0 }
 
 # 必须独占该服务（§6.7）：本工具会按并发阶梯持续打满目标服务，

@@ -556,3 +556,26 @@ func TestRepoRunnersDirLoads(t *testing.T) {
 	}
 	t.Logf("runners/ 扫描通过：%d 个 Runner（%v）", len(diff.Added), diff.Added)
 }
+
+// TestParseResourcesShm：resources.shm 原样进 spec（quantity 合法性在渲染期校验，
+// 与 cpu/memory 同策略；附录 C shm 键）。
+func TestParseResourcesShm(t *testing.T) {
+	raw := "name: shm-runner\n" +
+		"version: 1.0.0\n" +
+		"role: test\n" +
+		"on_failure: continue\n" +
+		"entry: [\"/runner/run.sh\"]\n" +
+		"input_format: jsonl\n" +
+		"image: registry.example/runner:1.0.0\n" +
+		"resources:\n" +
+		"  cpu: \"1\"\n" +
+		"  memory: 1Gi\n" +
+		"  shm: 8Gi\n"
+	spec, err := parseWithBuiltin([]byte(raw), true)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if spec.Resources.Shm != "8Gi" {
+		t.Fatalf("resources.shm = %q, want 8Gi", spec.Resources.Shm)
+	}
+}

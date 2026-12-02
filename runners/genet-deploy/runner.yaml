@@ -1,5 +1,5 @@
 name: genet-deploy
-version: 1.0.2
+version: 1.0.3
 display_name: Genet 服务部署（内置）
 description: |
   内置 deploy Runner：读取 Genet 部署描述（params.yaml，语义原样透传，平台不解析），
@@ -19,11 +19,12 @@ input_format: yaml              # 部署描述原文落盘 params.yaml；平台�
 
 # 镜像由 CI 构建产出（build/Dockerfile 与 README 构建节；§6.2）。平台不 build、不解析形态（§5.6）。
 # 本地联调 tag：argus-service-deploy:dev（见 run-local.sh）。
-image: ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.2
+image: ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.3
 
 resources:
   cpu: "1"                      # 只调 Genet OpenAPI 轮询，不消耗加速卡
   memory: "256Mi"
+  shm: "8Gi"               # /dev/shm 大小（memory-backed 卷，docker --shm-size 语义；附录 C）
   gpu: { resource: nvidia.com/gpu, count: 0 }
 
 # deploy 阶段被测服务尚不存在，无从独占（§6.7；endpoint_exclusive 仅外接模式有效）。

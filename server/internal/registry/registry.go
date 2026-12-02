@@ -597,6 +597,7 @@ type runnerYAML struct {
 type resourcesYAML struct {
 	CPU    string  `yaml:"cpu"`
 	Memory string  `yaml:"memory"`
+	Shm    string  `yaml:"shm"`
 	GPU    gpuYAML `yaml:"gpu"`
 }
 
@@ -674,6 +675,7 @@ func parseWithBuiltin(raw []byte, builtin bool) (domain.RunnerSpec, error) {
 		Resources: domain.ResourceRequest{
 			CPU:    strings.TrimSpace(doc.Resources.CPU),
 			Memory: strings.TrimSpace(doc.Resources.Memory),
+			Shm:    strings.TrimSpace(doc.Resources.Shm),
 			GPU: domain.GPURequest{
 				Resource: strings.TrimSpace(doc.Resources.GPU.Resource),
 				Count:    doc.Resources.GPU.Count,

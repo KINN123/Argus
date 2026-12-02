@@ -5542,6 +5542,13 @@ components:
           type: string
           description: K8s quantity 字符串
           example: 16Gi
+        shm:
+          type: string
+          description: |
+            /dev/shm 大小（K8s quantity）：渲染为 memory-backed emptyDir 挂 `/dev/shm`
+            （docker `--shm-size` 语义）。是**卷**不是算力——不进 resources.requests/limits。
+            缺省不渲染（K8s 默认 64Mi）。
+          example: 8Gi
         gpu:
           $ref: '#/components/schemas/GPURequest'
 

@@ -62,6 +62,7 @@ type RunnerRunKey struct{ TaskID string; AttemptNo, Seq int } // 执行记录定
 | `env` | `containers[0].env` | 按 key 字典序；`AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` / `AG_PARAMS_FILE` / `AG_OUTPUT_DIR` + 公共参数 `AG_SERVED_*`（来源见 C-8.5）+ `TZ`、`HOME=/tmp` 由执行层强制注入/覆写 |
 | `secret_env[]` | `valueFrom.secretKeyRef` | 按 control-plane 的 `secret_refs` 记录（C-2.3）映射到目标 namespace 的 Secret 名与 key；引用名不参与推导，未知引用在提交期就被拒绝。**Genet Open API Key 也走本通道**（注入 deploy/clean runner，D-72） |
 | `resources.cpu/memory/gpu` | `requests` + `limits` | cpu/memory 两者相等（Guaranteed QoS，`limits_scale` 默认 1.0）；`gpu.count: 0` 不渲染，扩展资源必须 requests==limits |
+| `resources.shm` | `emptyDir{medium: Memory, sizeLimit}` 挂 `/dev/shm` | **卷不是算力**：不进 requests/limits（docker `--shm-size` 语义，附录 C）。缺省不渲染（K8s 默认 64Mi）；quantity 非法 → 渲染期 `ErrSpecInvalid`（与 cpu/memory 同策略）。`/dev/shm` 属平台保留挂载点（D-63 ⑤ 同规则） |
 | `mounts[]` | `volumeMounts` + PVC | 三种（附录 B v2）：`input`（**只读**，`attempts/<n>/input/<seq>/` → `/workspace/input`，§3.1）、`output`（RW，`attempts/<n>/runners/<seq>/` → `/workspace/output`，必须 `subPath`）、`profile_mount`（RO 且渲染期校验供给，§3.4） |
 | `network.egress_allow` | 同名 NetworkPolicy | 每 Job 一条，label 与 Job 一致，随 Job 删除；deploy/clean 另含 Genet API 网段（附录 B） |
 | `node_selector` / `tolerations` | Pod spec 同名 | `runner.yaml.k8s` 白名单，与 Profile 合并；平台字段不可覆盖（§6.8） |
@@ -529,7 +530,7 @@ func (s *Store) ArchiveDeployState(ctx, taskID string, attemptNo int, b []byte) 
 | 6 | `on_failure ∈ {continue, abort_task}` |
 | 7 | 禁止字段 `requires` / `timeout_seconds` / `outputs` 出现即拒绝（附录 C v2） |
 | 8 | `k8s` 仅允许 `node_selector`/`tolerations`/`security_context{run_as_user, fs_group}`；出现 `privileged`/`hostPath`/`hostNetwork`/`image`/`command` 即拒绝 |
-| 9 | `resources.cpu`/`memory` 是合法 quantity，`gpu.count >= 0` |
+| 9 | `resources.cpu`/`memory` 是合法 quantity，`gpu.count >= 0`；`resources.shm` 可空，给了须是合法 quantity（渲染为 memory-backed `/dev/shm`，附录 C） |
 | 10 | `concurrency.endpoint_exclusive` 为布尔（**仅外接模式有效**，§6.7 / D-69；建议 pre_check 与性能类为 `true`，非强制） |
 | 11 | `mounts[].path` 绝对路径，不与平台保留路径（含 `/workspace/input`）冲突 |
 | 12–13 | `parameters` 显式存在（`input_format: yaml/text` 时必须 `[]`）且每项有中文 `description`；`env.*` 有 `required`/`secret`/`description`；`input_format ∈ {jsonl, yaml, text}`；`placeholder` 与 `input_format` 同格式（§5.4 / D-67） |

@@ -270,6 +270,10 @@ func (r RunnerSpec) EntryString() string { return strings.Join(r.Entry, " ") }
 type ResourceRequest struct {
 	CPU    string     `json:"cpu" yaml:"cpu"`       // K8s quantity 字符串，如 "1"
 	Memory string     `json:"memory" yaml:"memory"` // K8s quantity 字符串，如 "256Mi"
+	// Shm 是 /dev/shm 的大小（K8s quantity，如 "8Gi"）：渲染为 memory-backed emptyDir
+	// 挂 /dev/shm（docker --shm-size 语义）。空 = 不渲染（K8s 默认 64Mi）。
+	// 它是**卷**不是算力：不进 resources.requests/limits（附录 B/C）。
+	Shm    string     `json:"shm,omitempty" yaml:"shm"`
 	GPU    GPURequest `json:"gpu,omitempty" yaml:"gpu"`
 }
 

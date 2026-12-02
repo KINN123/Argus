@@ -122,13 +122,14 @@ func TestNormalizeSharedMounts_AliasPaths(t *testing.T) {
 func TestReservedMountPathsSingleSource(t *testing.T) {
 	shared := []SharedMountSpec{{Name: "models", MountPath: "/models", ClaimName: "c"}}
 	reserved := ReservedMountPaths(shared)
-	for _, p := range []string{WorkspaceOutputPath, WorkspaceInputPath, TmpPath, RunnerDirPath, "/models"} {
+	for _, p := range []string{WorkspaceOutputPath, WorkspaceInputPath, TmpPath, ShmPath, RunnerDirPath, "/models"} {
 		if _, ok := reserved[p]; !ok {
 			t.Errorf("%s 不在保留集合里（#74 的两套集合回归）", p)
 		}
 	}
-	if len(reserved) != 5 {
-		t.Errorf("reserved = %v, want 4 平台 + 1 统一挂载", reserved)
+	// 5 平台（output/input/tmp/shm/runner）+ 1 统一挂载。
+	if len(reserved) != 6 {
+		t.Errorf("reserved = %v, want 5 平台 + 1 统一挂载", reserved)
 	}
 }
 

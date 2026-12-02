@@ -1,5 +1,5 @@
 name: agentx
-version: 1.0.18
+version: 1.0.19
 display_name: AgentX 长上下文 agentic 压测
 description: |
   用 SemiAnalysis InferenceX 的真实 agentic coding trace 语料（393 条 Claude Code 会话，含
@@ -20,11 +20,12 @@ role: test
 on_failure: continue
 entry: ["/runner/run.sh"]
 input_format: jsonl
-image: ghcr.io/ucm-system/argus-runner-agentx:1.0.18
+image: ghcr.io/ucm-system/argus-runner-agentx:1.0.19
 
 resources:
   cpu: "4"
-  memory: "8Gi"
+  memory: "32Gi"
+  shm: "16Gi"               # /dev/shm 大小（memory-backed 卷，docker --shm-size 语义；附录 C）
   gpu: { resource: nvidia.com/gpu, count: 0 }
 
 concurrency:

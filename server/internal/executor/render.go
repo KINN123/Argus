@@ -70,6 +70,8 @@ const (
 	InputMountPath = domain.WorkspaceInputPath
 	// TmpMountPath 配合只读根：/tmp 必须是可写 emptyDir（§2.1、§3.3）。
 	TmpMountPath = domain.TmpPath
+	// ShmMountPath 是共享内存挂载点（resources.shm 渲染，附录 C）。
+	ShmMountPath = domain.ShmPath
 	// ArgusUID / ArgusGID 是默认运行身份（§2.2、§3.5；E-Q5）。
 	ArgusUID int64 = 10001
 	ArgusGID int64 = 10001
@@ -601,6 +603,25 @@ func buildMounts(spec ports.JobSpec, inputSub, outputSub string) ([]corev1.Volum
 		},
 	}
 
+	// shm（resources.shm，附录 C）：memory-backed emptyDir 挂 /dev/shm——
+	// docker --shm-size 语义。声明了才渲染；它是卷不是算力，不进 requests/limits。
+	if spec.Resources.Shm != "" {
+		q, err := resource.ParseQuantity(spec.Resources.Shm)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: shm %q: %v", ErrSpecInvalid, spec.Resources.Shm, err)
+		}
+		volumes = append(volumes, corev1.Volume{
+			Name: "shm",
+			VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{
+					Medium:    corev1.StorageMediumMemory,
+					SizeLimit: &q,
+				},
+			},
+		})
+		mounts = append(mounts, corev1.VolumeMount{Name: "shm", MountPath: ShmMountPath})
+	}
+
 	if inputSub != "" {
 		// 同一 claim **复用 output 的 volume 声明**（一条卷目、多个挂载，§6.8）：
 		// 两条同 claim 卷目会让 kubelet 对同一 hostPath 目录做第二次 bind，
@@ -613,7 +634,7 @@ func buildMounts(spec ports.JobSpec, inputSub, outputSub string) ([]corev1.Volum
 
 	// volume 名去重：`sanitizeLabel` 之后不同 name 可能撞名（K8s 会以
 	// "Duplicate value" 拒绝整份 Pod）。这里统一分配唯一名。
-	volNames := map[string]int{"output": 0, "tmp": 0, "input": 0}
+	volNames := map[string]int{"output": 0, "tmp": 0, "input": 0, "shm": 0}
 	uniqueVolumeName := func(base string) string {
 		name := sanitizeLabel(base)
 		if name == "" {

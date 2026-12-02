@@ -494,10 +494,11 @@ export interface EnvVarDecl {
   description?: string
 }
 
-/** `ResourceRequest` schema（附录 C）。 */
+/** `ResourceRequest` schema（附录 C）。`shm` = /dev/shm 大小（memory-backed 卷，缺省不渲染）。 */
 export interface ResourceRequest {
   cpu: string
   memory: string
+  shm?: string
   gpu?: { resource?: string; count?: number }
 }
 
