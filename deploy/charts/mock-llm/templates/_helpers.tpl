@@ -25,6 +25,9 @@ helm.sh/chart: {{ include "mock-llm.chart" . }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/part-of: argus-mock
+# 平台 deploy runner 把 label_selector=helm-release-name=<release> 写进 deploy-state.json，
+# 作为部署 Pod 日志发现依据（E-7.2）；只进 labels，不进 selector（换 release 升级不炸 selector）。
+helm-release-name: {{ .Release.Name }}
 {{- end -}}
 
 {{- define "mock-llm.selectorLabels" -}}

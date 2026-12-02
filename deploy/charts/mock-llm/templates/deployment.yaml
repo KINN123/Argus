@@ -23,6 +23,9 @@ spec:
     metadata:
       labels:
         {{- include "mock-llm.selectorLabels" . | nindent 8 }}
+        # 平台 deploy runner 以 label_selector=helm-release-name=<release> 发现部署 Pod 并抓日志
+        #（E-7.2 / execution §7.2）；放模板 labels（非 selector），随 mock-llm.labels 一起全量打。
+        helm-release-name: {{ .Release.Name }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
