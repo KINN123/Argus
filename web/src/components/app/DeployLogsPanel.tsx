@@ -157,10 +157,11 @@ export function DeployLogsPanel({
    */
   const [switching, setSwitching] = useState(false)
   const dataRef = useRef<DeployLogView | null>(null)
-  const dataPodRef = useRef<string | null>(null)
+  /** data 归属的完整流键（task/attempt/pod）——跨 Task 导航时不误用旧 Task 的内容 */
+  const dataStreamRef = useRef<string | null>(null)
   const putData = (next: DeployLogView | null, pod: string | null) => {
     dataRef.current = next
-    dataPodRef.current = pod
+    dataStreamRef.current = pod == null ? null : `${taskId}/${attempt ?? 1}/${pod}`
     setData(next)
   }
 
@@ -220,9 +221,10 @@ export function DeployLogsPanel({
     setError(null)
     setMoreError(null)
     setAppended(0)
-    // stale-while-revalidate：手里已有**别的 Pod**的内容 → 先保留展示（降透明度），
-    // 新 Pod 首页到达后整体替换；没有任何内容（首屏/清空后）才走骨架屏。
-    const stale = dataRef.current != null && dataPodRef.current !== selectedPod
+    // stale-while-revalidate：手里已有**别的流**（task/attempt/pod 任一不同）的内容 →
+    // 先保留展示（降透明度），新 Pod 首页到达后整体替换；没有内容（首屏/清空后）才走骨架屏。
+    const wantStream = `${taskId}/${attempt ?? 1}/${selectedPod}`
+    const stale = dataRef.current != null && dataStreamRef.current !== wantStream
     setSwitching(stale)
     if (stale) {
       setLoading(false)
