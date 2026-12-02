@@ -223,6 +223,15 @@ function DeploySection({
   // D-46：**没有位次**（queue.position 恒 null）—— 只展示 phase + 水位计数 + 已等待时长。
   const queue = deploy.queue
   const waited = deploy.waited_seconds ?? null
+  // 部署描述原文 = deploy runner（注入恒为 seq=1）的输入原文，落档在
+  // attempts/<n>/input/1/params.yaml；点击走整页文件查看器（与 runner 的「输入原文」一致）。
+  const attemptNo = Math.max(1, task.current_attempt)
+  const deployInputPath = `attempts/${attemptNo}/input/1/params.yaml`
+  const deployInputHref = fileViewerUrl(
+    task.id,
+    { path: deployInputPath, attempt: attemptNo, seq: 1 },
+    window.location.search,
+  )
 
   return (
     <Card id="deploy-section">
@@ -270,19 +279,17 @@ function DeploySection({
           <KV label="Endpoint">
             {task.endpoint?.url ? <span className="break-all font-mono text-xs text-fg-2">{task.endpoint.url}</span> : '—'}
           </KV>
+          {deploy.input ? (
+            <KV label="部署描述原文">
+              <RefLink
+                href={deployInputHref}
+                fallback="—"
+                label={`${deployInputPath.split('/').pop()} · attempt #${attemptNo}`}
+                testId="deploy-spec-link"
+              />
+            </KV>
+          ) : null}
         </dl>
-
-        {deploy.input ? (
-          <details className="group -mb-1">
-            <summary className="flex h-8 cursor-pointer list-none items-center gap-1 text-xs font-medium text-primary-text hover:underline [&::-webkit-details-marker]:hidden">
-              <ChevronRight className="size-3.5 transition-transform group-open:rotate-90" aria-hidden />
-              部署描述原文
-            </summary>
-            <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-surface-2 px-3 py-2 font-mono text-xs leading-5 text-fg-2">
-              {deploy.input}
-            </pre>
-          </details>
-        ) : null}
 
         {snapshot.error ? <ErrorState error={snapshot.error} onRetry={snapshot.reload} compact /> : null}
 
