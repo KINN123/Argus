@@ -84,12 +84,9 @@ data:
   #   kubectl -n argus create secret generic argus-genet --from-literal=api-key=<key>
 
   # v1 的 Deploy mock 键（AG_MOCK_ENDPOINT_URL / MODEL_NAME / DEPLOY_MOCK_MODEL_NAME /
-  # DEPLOY_MOCK_DURATION_SECONDS）已删：v1 mocks 路径随 v2 runner 化下线（D-70/D-80），
+  # DEPLOY_MOCK_DURATION_SECONDS / DEPLOY_MOCK_FAIL / DEPLOY_MOCK_BLOCKED）已删：
+  # v1 mocks 路径随 v2 runner 化下线（D-70/D-80），代码不读这些键（2026-12-02 grep 复核）。
   # 部署 mock 走内置 mock-deploy runner + mock-llm Service（chart mockLlm 块）。
-
-  # 另外两个 mock 开关（默认不设 = 正常成功路径），需要验证失败/阻塞时再用：
-  #   DEPLOY_MOCK_FAIL: "true"      # 部署失败 → Run FAILED
-  #   DEPLOY_MOCK_BLOCKED: "true"   # 卡在 blocked → 验证 UI 的 waiting 展示
 
   # ------------------------------------------------------------------------
   # 设计里有、**当前代码还不读**的键（写在这里只作登记，加了等于没加，

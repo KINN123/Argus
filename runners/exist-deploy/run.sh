@@ -10,11 +10,15 @@
 # 只「接入」一个已存在的 OpenAI 兼容服务：
 #   1. 读参数（JSONL 单行，三通道：--params-file > $AG_PARAMS_FILE > /workspace/input/params.jsonl）：
 #        url                    必填（mock-deploy 预设由 AG_ENDPOINT_URL 兜底）
-#        model_name             可选；给了就校验在 /models 列表里，没给取列表首项
+#        model_name             可选；**给了直接用，不校验 /models**（1.0.2 用户裁决：
+#                               不是所有服务都实现 /models；可用性归 pre_check）；
+#                               没给则取列表首项
 #        model_path             可选；容器内权重路径（不透明字符串）
 #        ready_timeout_seconds  可选；就绪窗口，缺省 120
 #   2. 探 GET {url}/models：2xx 可达；**401/403 立即失败**（鉴权错不重试，§5.11 第 3 条同口径）；
-#      连接拒绝 / 5xx 在窗口内退避重试
+#      连接拒绝 / 5xx 在窗口内退避重试。404 的语义按分支：
+#      已填 model_name = 可达但未实现 /models，**视为就绪**（WARN）；未填 = 无法自动取
+#      模型名，快速失败（DEPLOY_FAILED，提示填 model_name，不白等一个窗口）。
 #   3. 写 $AG_OUTPUT_DIR/deploy-state.json（phase=ready、pods 空）与 exports.env 四件套，退出 0
 #
 # 不声明 clean_runner（无自有资源）→ 平台不注入 clean。
@@ -27,7 +31,7 @@
 # =============================================================================
 set -euo pipefail
 
-VERSION="1.0.0"
+VERSION="1.0.2"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 mkdir -p "${OUT}/logs" 2>/dev/null || { echo "无法创建输出目录 ${OUT}" >&2; exit 2; }
 
@@ -161,7 +165,7 @@ RESP="$(mktemp)"
 trap 'rm -f "$RESP"' EXIT
 
 # --- 就绪探测（瞬态都继续等；超窗 DEPLOY_BLOCKED，D-47）------------------------
-log "exist-deploy v${VERSION}：探测 ${PROBE_URL}（窗口 ${READY_TIMEOUT}s，间隔 ${POLL_INTERVAL}s）"
+log "exist-deploy v${VERSION}：探测 ${PROBE_URL}（窗口 ${READY_TIMEOUT}s，间隔 ${POLL_INTERVAL}s；model_name=${MODEL_NAME:-<未填，自动取首项>}）"
 deadline=$(( START + READY_TIMEOUT ))
 MODELS=""
 while :; do
@@ -170,9 +174,24 @@ while :; do
   now="$(date +%s)"
   case "$code" in
     2??)
-      MODELS="$(extract_models "$RESP")"
-      log "服务可达（HTTP ${code}，等待 $(( now - START ))s）；/models 返回 $(printf '%s\n' "$MODELS" | sed '/^$/d' | wc -l) 个模型"
+      if [ -n "$MODEL_NAME" ]; then
+        log "服务可达（HTTP ${code}，等待 $(( now - START ))s）；已填 model_name=${MODEL_NAME}，不校验 /models"
+      else
+        MODELS="$(extract_models "$RESP")"
+        log "服务可达（HTTP ${code}，等待 $(( now - START ))s）；/models 返回 $(printf '%s\n' "$MODELS" | sed '/^$/d' | wc -l) 个模型"
+      fi
       break ;;
+    404)
+      # 404 = 服务在应答但没实现 /models。已填 model_name 时它不影响接入
+      # （模型名由用户负责，可用性归 pre_check）；未填时拿不到列表，快速失败。
+      if [ -n "$MODEL_NAME" ]; then
+        log "HTTP 404：服务未实现 /models；已填 model_name=${MODEL_NAME}，视为可达（可用性归 pre_check）"
+        break
+      fi
+      log "HTTP 404：服务未实现 /models，无法自动取模型名 → DEPLOY_FAILED（请填 model_name）"
+      write_state "blocked" "models_endpoint_missing" "DEPLOY_FAILED" "models_endpoint_missing" \
+        "${PROBE_URL} 返回 404：未实现 /models，自动取模型名需要它——请显式填 model_name"
+      exit 2 ;;
     401|403)
       log "鉴权失败（HTTP ${code}）→ DEPLOY_FAILED（不重试）"
       write_state "blocked" "auth_failed" "DEPLOY_FAILED" "auth_failed" \
@@ -188,16 +207,8 @@ while :; do
   sleep "$POLL_INTERVAL"
 done
 
-# --- 模型名校验 / 补全 ---------------------------------------------------------
-if [ -n "$MODEL_NAME" ]; then
-  if [ -n "$(printf '%s\n' "$MODELS" | sed '/^$/d')" ] && ! printf '%s\n' "$MODELS" | grep -qxF -- "$MODEL_NAME"; then
-    avail="$(printf '%s\n' "$MODELS" | sed '/^$/d' | paste -sd ',' - 2>/dev/null || printf '%s' "$MODELS")"
-    log "model_name=${MODEL_NAME} 不在服务端 /models 列表里（可用：${avail}）→ DEPLOY_FAILED"
-    write_state "blocked" "model_not_found" "DEPLOY_FAILED" "model_not_found" \
-      "model_name=${MODEL_NAME} 不在 /models 列表里（可用：${avail}）"
-    exit 2
-  fi
-else
+# --- 模型名补全（仅未填时；已填的直接用，1.0.2 起不再校验列表）------------------
+if [ -z "$MODEL_NAME" ]; then
   MODEL_NAME="$(printf '%s\n' "$MODELS" | sed '/^$/d' | head -n 1)"
   if [ -n "$MODEL_NAME" ]; then
     log "未给 model_name，取服务端 /models 首项：${MODEL_NAME}"

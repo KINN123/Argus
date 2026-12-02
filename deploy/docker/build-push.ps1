@@ -110,9 +110,16 @@ switch -Regex ($ComponentSpec) {
         $DefaultImage = "argus-runner-$runnerName"
     }
     '^mockllm$' {
-        # tools/mock-llm（OpenAI 兼容假服务，D-75）：不是 runner，但走同一套 kind-local 流
-        $Dockerfile = Join-Path $RepoRoot 'tools/mock-llm/Dockerfile'
-        $BuildContext = Join-Path $RepoRoot 'tools/mock-llm'
+        # 常驻 mock 镜像（D-85）：**直链上游仓** Potterluo/GPT-Zero 构建，ref 钉在
+        # deploy/docker/mock-llm-upstream.ref（单行 tag，升级 = 改那一个文件）——
+        # 不 fork 不 vendor，上游 Dockerfile（非 root UID 10001 / :8090 / /health）原样用。
+        # 上下文是远程 git URL，Dockerfile 相对远程根；本地 kind 流：
+        #   pwsh deploy/docker/build-push.ps1 -Component mockllm -Tag kind-local -KindCluster argus
+        $mockRefFile = Join-Path $RepoRoot 'deploy/docker/mock-llm-upstream.ref'
+        $UpstreamRef = (Get-Content $mockRefFile -TotalCount 1).Trim()
+        if (-not $UpstreamRef) { throw "mock-llm 上游 ref 为空：$mockRefFile（D-85）" }
+        $Dockerfile = 'Dockerfile'   # 相对远程上下文根（上游仓库自己的 Dockerfile）
+        $BuildContext = "https://github.com/Potterluo/GPT-Zero.git#$UpstreamRef"
         $DefaultImage = 'argus-mock-llm'
     }
     default {
@@ -120,8 +127,11 @@ switch -Regex ($ComponentSpec) {
     }
 }
 if (-not $Image) { $Image = $DefaultImage }
-if (-not (Test-Path $Dockerfile)) {
-    throw "找不到 Dockerfile：$Dockerfile"
+# 远程 git 上下文（mockllm 直链上游仓）：Dockerfile 在远程仓里，本地 Test-Path 不适用
+if ($BuildContext -notlike 'https://*') {
+    if (-not (Test-Path $Dockerfile)) {
+        throw "找不到 Dockerfile：$Dockerfile"
+    }
 }
 
 function Write-Step([string]$msg) { Write-Host "==> $msg" -ForegroundColor Cyan }

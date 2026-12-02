@@ -1,8 +1,14 @@
 {{- /*
-内置 mock LLM 服务（tools/mock-llm）：OpenAI 兼容假服务，给 mock-deploy runner、
-endpoint-probe 与本地 e2e 喂数据。生产关闭（被测服务永远是真的，D-75：mock 只属于
-联调环境）。Service 名固定 mock-llm —— mock-deploy 的 runner.yaml env default 与
-e2e 脚本都按 <release namespace> 内的 mock-llm DNS 探测。
+内置 mock LLM 服务（D-85 起实现换代为 GPT-Zero，ghcr.io/potterluo/gpt-zero）：OpenAI
+兼容假服务，给 mock-deploy runner、endpoint-probe 与本地联调喂数据。平台常驻组件
+（D-80 起默认开启）。换实现必须守住一条平台契约：**Service 名固定 mock-llm、端口固定
+18080**——mock-deploy 的 runner.yaml env default、NetworkPolicy 放行说明与 e2e 脚本都按
+<release namespace> 内的 mock-llm:18080 DNS 探测；容器端口与探活路径属于实现细节
+（gpt-zero：8090 + /health；旧 tools/mock-llm Go 实现：18080 + /healthz），走 values。
+
+tools/mock-llm（Go）不删：职责收窄为**故障注入 fixture**（-fail/-ready-after/-error-in-200/
+-slow-ms，scripts/e2e/kind/mock-llm-*.yaml 与被测服务 chart deploy/charts/mock-llm 专用）；
+gpt-zero 没有故障注入，不承接该职责。
 */}}
 {{- if .Values.mockLlm.enabled }}
 apiVersion: apps/v1
@@ -45,25 +51,31 @@ spec:
           {{- end }}
           imagePullPolicy: {{ .Values.mockLlm.image.pullPolicy }}
           {{- with .Values.mockLlm.extraArgs }}
+          # 注意：k8s args 会整体顶掉镜像 CMD（gpt-zero 的 CMD 是 ["mock"]），
+          # extraArgs 第一段必须把子命令补回来；调参优先用 extraEnv（GPTZERO_*）。
           args:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.mockLlm.extraEnv }}
+          env:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           ports:
             - name: http
-              containerPort: 18080
-          # /healthz 永远 200（不受 ready_after 故障注入影响）——活/就绪探针都用它，
-          # 「还没就绪」的业务语义由 mock-llm 自己在 /v1/models 上 503 表达。
+              containerPort: {{ .Values.mockLlm.port }}
+          # 探活路径按实现走 mockLlm.healthPath（gpt-zero 的 /health 只报进程存活，
+          # 「还没就绪」的业务语义由它自己在 /v1/models 上表达）。
           livenessProbe:
             httpGet:
-              path: /healthz
+              path: {{ .Values.mockLlm.healthPath }}
               port: http
-            initialDelaySeconds: 2
+            initialDelaySeconds: 5
             periodSeconds: 10
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: {{ .Values.mockLlm.healthPath }}
               port: http
-            initialDelaySeconds: 1
+            initialDelaySeconds: 2
             periodSeconds: 5
           resources:
             {{- toYaml .Values.mockLlm.resources | nindent 12 }}
@@ -74,6 +86,18 @@ spec:
             allowPrivilegeEscalation: false
             capabilities:
               drop: [ALL]
+          # 只读根文件系统下的可写位：/tmp（gpt-zero 的 XDG/HF 缓存与 matplotlib）
+          # 与 /data（--log-file 的落盘目录）；两个实现都能安全忽略多余目录。
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: data
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service
@@ -87,14 +111,15 @@ spec:
   type: ClusterIP
   ports:
     - name: http
-      port: 18080
+      port: 18080          # 平台契约（D-85）：固定不变，实现端口差异吃在 targetPort
       targetPort: http
   selector:
     {{- include "argus.selectorLabels" . | nindent 4 }}
     app.kubernetes.io/component: mock-llm
 ---
 # control-plane namespace 的 default-deny 会拒绝所有 ingress：显式放行 runner Job
-# （argus.io/managed=true）与控制面对 mock-llm 的 18080 访问（D-75）。
+# （argus.io/managed=true）与控制面对 mock-llm 的访问（D-75）。注意 NetworkPolicy
+# 匹配的是 **Pod 端口**（= mockLlm.port）而非 Service 端口，换实现时跟着 port 走。
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -119,6 +144,6 @@ spec:
             matchLabels:
               app.kubernetes.io/name: argusd
       ports:
-        - port: 18080
+        - port: {{ .Values.mockLlm.port }}
           protocol: TCP
 {{- end }}

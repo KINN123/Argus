@@ -17,8 +17,12 @@
 #     server/web 本来就是 `$BUILDPLATFORM` 交叉编译（go/node），不需要模拟。
 #
 # 镜像落点（GHCR，公开仓库用 GITHUB_TOKEN 即可，无需额外 Secret）：
-#   ghcr.io/<owner>/argus-server:<tag>  +  :sha-<12>
-#   ghcr.io/<owner>/argus-web:<tag>     +  :sha-<12>
+#   ghcr.io/<owner>/argus-server:<tag>   +  :sha-<12>
+#   ghcr.io/<owner>/argus-web:<tag>      +  :sha-<12>
+#   ghcr.io/<owner>/argus-mock-llm:<tag> +  :sha-<12>
+#     ↑ mock-llm 的构建上下文是**上游仓直链**（Potterluo/GPT-Zero，Apache-2.0，D-85）：
+#       ref 钉在 deploy/docker/mock-llm-upstream.ref（单行 tag），升级 = 改那一个文件；
+#       不 fork 不 vendor，上游 Dockerfile（非 root UID 10001 / :8090 / /health）原样用。
 #
 # **Runner 镜像不在平台 release 里**：runner 镜像 tag 取各自 `runner.yaml.version`
 # （05-development-view §8），由 `.github/workflows/runner.yml` 在 runners/** 变化时
@@ -56,8 +60,8 @@ env:
   OWNER: ${{ github.repository_owner }}
 
 jobs:
-  # 枚举要发布的镜像并生成「镜像 × 平台」矩阵（只有 server / web 两件——Runner 镜像见
-  # .github/workflows/runner.yml，tag 取各自 runner.yaml.version，不跟平台版本走）
+  # 枚举要发布的镜像并生成「镜像 × 平台」矩阵（server / web / mock-llm 三件——Runner
+  # 镜像见 .github/workflows/runner.yml，tag 取各自 runner.yaml.version，不跟平台版本走）
   discover:
     name: 发现镜像并生成矩阵
     runs-on: ubuntu-latest
@@ -69,7 +73,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: list
-        name: 生成发布矩阵（server + web × 双架构）
+        name: 生成发布矩阵（server + web + mock-llm × 双架构）
         run: |
           # 平台过滤放在**矩阵生成期**：job 级 `if` 不允许引用 `matrix` 上下文
           #（GitHub 在 strategy 展开前求值，写进去会让整个 workflow 启动失败——
@@ -83,11 +87,20 @@ jobs:
             printf '{"image":"%s","dockerfile":"%s","context":"%s","platform":"%s","arch":"%s","runner":"%s"},' \
               "$1" "$2" "$3" "$4" "$5" "$6"
           }
+          upstream_ref="$(tr -d '\r\n ' < deploy/docker/mock-llm-upstream.ref)"
+          if [ -z "$upstream_ref" ]; then
+            echo "::error::deploy/docker/mock-llm-upstream.ref 为空——mock-llm 的上游钉版 ref 不能缺（D-85）"
+            exit 1
+          fi
+          mock_ctx="https://github.com/Potterluo/GPT-Zero.git#${upstream_ref}"
           {
             entry server deploy/docker/server.Dockerfile . linux/amd64 amd64 ubuntu-latest
             entry server deploy/docker/server.Dockerfile . linux/arm64 arm64 ubuntu-24.04-arm
             entry web deploy/docker/web.Dockerfile . linux/amd64 amd64 ubuntu-latest
             entry web deploy/docker/web.Dockerfile . linux/arm64 arm64 ubuntu-24.04-arm
+            # mock-llm：context = 上游仓直链（ref 钉版），Dockerfile 相对远程上下文根
+            entry mock-llm Dockerfile "$mock_ctx" linux/amd64 amd64 ubuntu-latest
+            entry mock-llm Dockerfile "$mock_ctx" linux/arm64 arm64 ubuntu-24.04-arm
             echo ""
           } > /tmp/build-items.txt
           # merge 维：同一镜像只留一行（注意 build items 是单行文件，
@@ -133,6 +146,17 @@ jobs:
           push: false
           cache-from: type=gha,scope=web
           cache-to: type=gha,mode=max,scope=web
+      # mock-llm（上游 GPT-Zero 直链构建，ref 见 deploy/docker/mock-llm-upstream.ref）——
+      # 防 Dockerfile 腐烂的 PR 检查同样覆盖它（上游 ref 升级时先在 PR 里验一遍能构建）
+      - name: mock-llm
+        run: |
+          upstream_ref="$(tr -d '\r\n ' < deploy/docker/mock-llm-upstream.ref)"
+          docker buildx build \
+            --platform linux/amd64 \
+            --provenance=false --sbom=false \
+            --cache-from type=gha,scope=mock-llm-pr \
+            --cache-to type=gha,mode=max,scope=mock-llm-pr \
+            "https://github.com/Potterluo/GPT-Zero.git#${upstream_ref}"
 
   # 每条腿：原生 runner 构建单个平台并按 digest 推送（不产生可变 tag，tag 由 merge 统一打）。
   # 平台过滤在 discover 的矩阵生成期做（job 级 if 不允许 matrix 上下文）。

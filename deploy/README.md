@@ -605,10 +605,7 @@ deploy/
 
 ## 11 待办 / 未做
 
-- Helm chart（`deploy/helm/argus/`）：P0 用原生清单 + kustomize 就够，chart 等要发版时再拆（W-9）。
-- 真 RWX：多节点必须换 NFS CSI（06 §5.5）；单节点 hostPath 只是等价物，`accessModes: ReadWriteMany` 在单节点下事实成立、跨节点无保证。
-- 控制面镜像的实际构建：等 `server/cmd/argusd` 落地（第 5.2 步）。
-- `deploy/versions.lock`（镜像 digest 记录，W-8）：等有了真镜像再记。
-- 已知偏差（不在实现阶段解决，等文档回写统一）：PVC 名三处不一致 —— 实现值是 `argus-storage`，
-  06 §2 写 `argus-storage-root`，execution §2.2 示例写 `argus-artifacts`。已记入
-  [`docs/runbook/local-kind.md`](../docs/runbook/local-kind.md) 的已知偏差表。
+（2026-12-02 清理：本节原有四条待办已全部完成或取消——Helm chart 已落地为对外唯一部署形态
+`deploy/charts/argus`（W-9 完成）；argusd 镜像由 `.github/workflows/release.yml` 发版构建、
+digest 钉在 chart values（W-8 完成）；PVC 名偏差由 D-41 收口（`argus-storage` 为准）。
+新的待办走 GitHub Issues，不在文档里养清单。）

@@ -85,7 +85,7 @@ Chart 会在**渲染期**直接失败并给出中文原因，不会让你部署�
 | `replicaCount` / `role` | `1` / `all` | **controller 必须单活**（无 leader election）：`role=all\|controller` 且副本 >1 渲染期直接失败；要水平扩只能拆 `role=api`（多副本）+ 独立 `controller`（1 副本） |
 | `config.env` / `config.authMode` | `prod` / `oidc` | 生产别用 dev；无 discovery 的企业 IdP 用 `oauth2` |
 | `config.deployProvider` | `genet` | `mock` 只用于本地（进程内假 Genet，genet-deploy 的联调接入点；与 mock-deploy 无关） |
-| `mockLlm.enabled` | `true` | 内置 mock LLM 服务（tools/mock-llm，OpenAI 兼容假服务）：mock-deploy 的缺省接入点。D-80 起是**平台常驻组件**（默认开启）；关掉后 mock-deploy 需自填 `url` 或 Task env `AG_ENDPOINT_URL`。Service 名固定 `mock-llm`（release namespace 内，:18080） |
+| `mockLlm.enabled` | `true` | 内置 mock LLM 服务（D-85 起为 GPT-Zero：镜像 `argus-mock-llm` 发版期自上游钉 ref 构建，`mockLlm.port=8090` / `healthPath=/health`，调参走 `GPTZERO_*` env）：mock-deploy 的缺省接入点。D-80 起是**平台常驻组件**（默认开启）；关掉后 mock-deploy 需自填 `url` 或 Task env `AG_ENDPOINT_URL`。Service 名固定 `mock-llm`（release namespace 内，:18080） |
 | `config.deployTimeout` | `72h` | 部署总窗口，取值 `1h..7d`（`K-6`） |
 | `config.maxGlobalConcurrency` | `20` | 全局并发 Task 上限（超出排队，不拒绝） |
 | `persistence.existingClaim` | `""` | 生产建议给（NFS/CSI 的 RWX claim） |

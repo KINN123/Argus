@@ -13,7 +13,9 @@ description: Argus 发版流程——chart 版本三件套、tag 触发多架构
    - `docs/runbook/release-X.Y.Z.md`：发布说明（镜像表 digest 留占位）；
    - 验证：`.tools/helm.exe lint deploy/charts/argus` + `helm template argus -f values-kind.yaml`（应渲染 `:kind-local`）。
 2. **合并后打 tag**：`git tag vX.Y.Z origin/main && git push origin vX.Y.Z` →
-   `.github/workflows/release.yml` 自动发 **2 镜像 × amd64/arm64**（server、web）。
+   `.github/workflows/release.yml` 自动发 **3 镜像 × amd64/arm64**（server、web、mock-llm）。
+   mock-llm 的构建上下文是**上游 GPT-Zero 直链**（D-85）：ref 钉在
+   `deploy/docker/mock-llm-upstream.ref`（单行 tag），要升 GPT-Zero 版本就在发版 PR 里改这一个文件。
    **Runner 镜像不在平台 release 里**：`runners/**` 变化由 `.github/workflows/runner.yml`
    独立发布，tag 取该目录 `runner.yaml.version`（加 runner 不用改任何 workflow）。
    构建策略（2026-11-27 起）：**双 job 原生 runner，不走 QEMU**——amd64 腿 `ubuntu-latest`、
@@ -22,8 +24,8 @@ description: Argus 发版流程——chart 版本三件套、tag 触发多架构
 3. **提取 digest**：merge job 的 job summary 直接给出 index digest（或
    `gh run view <id> --log | grep index_digest`），用
    `docker buildx imagetools inspect ghcr.io/ucm-system/argus-<name>:<tag>` 复核 index digest 一致。
-4. **digest 回填 PR**（沿 #89/#107 模式）：`values.yaml` 钉 argus-server 的 index digest +
-   发布说明镜像表补全 server / web 两个 digest。
+4. **digest 回填 PR**（沿 #89/#107 模式）：`values.yaml` 钉 argus-server 与 **mockLlm** 两个 index digest +
+   发布说明镜像表补全 server / web / mock-llm 三个 digest。
 5. **GitHub Release**：`gh release create vX.Y.Z --notes-file …`，标题风格
    `vX.Y.Z · 主题一 / 主题二`。
 

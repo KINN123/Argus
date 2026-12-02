@@ -15,8 +15,8 @@ description: 本地 kind 环境操作与排障——集群/端口/kubeconfig 现
   `postgres://argus:argus@127.0.0.1:5432/argus?sslmode=disable`；psql 走
   `docker exec argus-pg psql -U argus -d argus`
 
-> ⚠️ `docs/runbook/local-kind.md` 的**重灌动线模式仍对，但名词是 v1**（kind-testplane /
-> testplaned / testplane-storage）。v2 一律用下面的 argus 名词；跑之前先核对。
+> `docs/runbook/local-kind.md` 已按 v2 口径整体重写（2026-12-02）：坑的**原理与判据**以它为准，
+> 本文只记日常速查与沙箱特有坑，两边不重复维护。
 
 ## server 代码改后重灌动线（顺序不能换）
 
@@ -59,11 +59,19 @@ kubectl --kubeconfig .data/kubeconfig-argus.yaml rollout restart deploy/argusd -
   **本地构建后多打一个 tag = runner.yaml 里的引用名，再 load-image**：
   `build-push.ps1 -Component runner:<name> -Tag kind-<name>` → `docker tag ghcr.io/ucm-system/argus-runner-<name>:kind-<name> <runner.yaml 里的 image>` → `load-image.ps1 -Image <同上>`。
   管道骨架 4 个必须有：genet-deploy / genet-clean / exist-deploy（mock-deploy 共用）/ endpoint-probe。
-- **mock-llm**：kind 里跑的应是 chart 内置的 `tools/mock-llm`（`/v1/models` 返回 `id=mock-llm`，
-  mock-deploy 预设直接对上，零输入可跑）。若换成别的假 LLM 实现（如旧 `argus/gptzero:dev`），
-  模型名对不上会 `DEPLOY_FAILED: model_name=mock-llm 不在 /models 列表里`——要么换回内置镜像
-  （`build-push.ps1 -Component mockllm -Tag kind-local` + load），要么提交时在 deploy.input 里
-  给 `model_name`。**别用 Task env** 给模型名，会撞 #171（exports 凭据保护误拦公开参数）。
+- **mock-llm**：kind 里跑的是 chart 内置的 **GPT-Zero**（自建镜像 `ghcr.io/ucm-system/argus-mock-llm`，
+  发版期从上游 `Potterluo/GPT-Zero` 钉 ref 构建——ref 在 `deploy/docker/mock-llm-upstream.ref`，D-85）。
+  首次灌镜像（需外网拉上游仓）：
+  `pwsh deploy/docker/build-push.ps1 -Component mockllm -Tag kind-local -KindCluster argus`。
+  `/v1/models` 返回 gpt-3.5-turbo / qwen3-32b / deepseek-v3 / claude-3-opus / deepseek-r1。mock-deploy
+  **1.2.3 起不预填模型名**（留空 = 自动取 /models 首项），零输入可跑，对任何 mock 实现都成立
+  ——**别再给预设钉默认模型名**：模型列表属于 mock 实现，钉 `mock-llm`（≤1.2.2）或
+  `deepseek-r1`（#187）都在换实现时 `DEPLOY_FAILED: model_name=… 不在 /models 列表里`。
+  要指定模型：提交时在 deploy.input 里给 `model_name`。**别用 Task env** 给模型名，
+  会撞 #171（exports 凭据保护误拦公开参数）。
+- **runner.yaml 改内容必须同步升 version**：Task 钉的是 `name@version`，retry 不重解析
+  runner——#187 只改默认值没升版本，结果"服务修好了 retry 依旧失败"，部署侧只能自行
+  patched 1.2.3；同版本不同内容还会撞注册闸。改完连 description 一起升（发版 skill 同款口径）。
 
 ## 测试与联调
 

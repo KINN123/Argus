@@ -1,3 +1,8 @@
+# e2e fixture：老 e2e 流程（run-local.ps1 / probe-check.ps1）用的裸 mock-llm
+# （镜像 tools/mock-llm 本地构建 argus/mock-llm:dev，18080 + /healthz，故障注入见
+# mock-llm-faults.yaml）。与 helm 形态的常驻 mock（chart mockLlm 块，D-85 起
+# GPT-Zero）**同名不同源**：Service 都叫 mock-llm，helm release 别装进 argus
+# namespace（values-kind 默认 argus-helm，不冲突）；两边别同时 apply 到同一 ns。
 apiVersion: apps/v1
 kind: Deployment
 metadata:

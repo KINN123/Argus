@@ -1,5 +1,14 @@
 # mock-llm：OpenAI 兼容的假 LLM 服务
 
+> **职责边界（D-85，2026-12-02）**：本工具只剩**故障注入 fixture** 一职——给 endpoint-probe
+> 五种判定分支、e2e（`scripts/e2e/kind/mock-llm-*.yaml`）与被测服务 chart
+> （`deploy/charts/mock-llm`）伪造"就绪慢 / 500 / 401 / 200 包错误 / 慢响应"。
+> 平台**常驻** mock（chart `mockLlm` 块，mock-deploy 的缺省接入点）已换代为
+> **GPT-Zero**：自建镜像 `ghcr.io/ucm-system/argus-mock-llm`（发版期从上游
+> `Potterluo/GPT-Zero` 按 `deploy/docker/mock-llm-upstream.ref` 钉 ref 直链构建，
+> 不 fork 不 vendor；8090 + `/health`，三协议 + 真实 TTFT/TPOT/并发排队/metrics，
+> 调参走 `GPTZERO_*` env）——它没有故障注入，两个 mock 各干各的，别混用。
+
 给 Argus 的 **Pre-Check（`runners/endpoint-probe`）** 和 **e2e** 喂一个可控的"被测 LLM 服务"：
 不需要真模型、不需要 GPU，就能复现"就绪 / 就绪慢 / 500 / 401 / HTTP 200 包错误"这几种现场。
 

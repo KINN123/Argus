@@ -156,7 +156,7 @@ Helm release 存量和它自己的 OpenAPI 控制态冲突（启动 FATAL），�
 
 | namespace | 归属 | 里面放什么 | 谁创建 |
 |---|---|---|---|
-| `argus` | Argus 平台 | 控制面 Deployment、Runner Job、产物 PVC、**内置 mock 服务**（`mockLlm.enabled`，默认开启，Service 名固定 `mock-llm`，D-80） | 平台清单/kustomize |
+| `argus` | Argus 平台 | 控制面 Deployment、Runner Job、产物 PVC、**内置 mock 服务**（`mockLlm.enabled`，默认开启，D-85 起实现为 GPT-Zero：镜像 `argus-mock-llm` 发版期自上游直链构建，容器 8090 + `/health`，Service 名/端口固定 `mock-llm:18080`，D-80） | 平台清单/kustomize |
 | `argus-mock` | 本地联调 | 假 Genet 装的 mock 服务、跨 ns 网络策略 | 平台清单（仅 dev/kind） |
 | `argus-svc` | 真 Genet 部署 | **被 Genet 拉起的服务**（Helm release 的实际落地 ns） | **Genet**（API Key 绑定，必须事先不存在） |
 | `genet` | Genet 自身 | `genet-backend` 等 Genet 控制面组件 | Genet 的 Helm chart |
