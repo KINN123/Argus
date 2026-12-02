@@ -73,8 +73,9 @@ data:
   AG_SSE_HEARTBEAT: "15s"
   AG_SSE_REPLAY_HOURS: "24"
 
-  # ---- Deploy provider ----
-  # mock：进程内假 Genet（默认，不联网）；genet：调 Genet 的 Open API（真 Genet 或 tools/fake-genet）
+  # ---- Deploy ----
+  # genet：调 Genet 的 Open API（真 Genet 或 tools/fake-genet）。v2 的部署由内置
+  # deploy runner 执行（mock-deploy / genet-deploy，D-70/D-80），平台不再感知 provider。
   AG_DEPLOY_PROVIDER: "genet"
   # 本地联调：集群里的 Genet backend（namespace genet）+ ChartMuseum 兼容仓库 genet-chartrepo
   # （见 deploy/genet-local/）；换成 fake-genet 时改成 http://host.docker.internal:<port>
@@ -82,17 +83,9 @@ data:
   # API Key 不放 ConfigMap，走 Secret（见 components/control-plane/deployment.yaml 的 secretKeyRef）：
   #   kubectl -n argus create secret generic argus-genet --from-literal=api-key=<key>
 
-  # ---- Deploy mock（MVP 用 internal/genet/mocks，不联网；D-14）----
-  # 没有这三行，deploy 形态的 Run 走完 DeployReady 后注入的 Endpoint 会指向
-  # 一个不存在的地址（默认是 http://mock-llm.argus.svc:8080/v1），
-  # 于是 pre-check 直接 ENDPOINT_UNREACHABLE——集群内测 deploy 形态必须设。
-  # 键名以 internal/genet/mocks/genet.go 的 Env* 常量为准（不是 AG_ 前缀的都认）。
-  AG_MOCK_ENDPOINT_URL: "http://mock-llm.default.svc:18080/v1"
-  # mocks 读 DEPLOY_MOCK_MODEL_NAME 优先，其次 MODEL_NAME；两个都写，免得换实现时漏
-  MODEL_NAME: "mock-llm"
-  DEPLOY_MOCK_MODEL_NAME: "mock-llm"
-  # 受理到 ready 的模拟耗时；3s 足够看状态流转，又不拖 E2E
-  DEPLOY_MOCK_DURATION_SECONDS: "3"
+  # v1 的 Deploy mock 键（AG_MOCK_ENDPOINT_URL / MODEL_NAME / DEPLOY_MOCK_MODEL_NAME /
+  # DEPLOY_MOCK_DURATION_SECONDS）已删：v1 mocks 路径随 v2 runner 化下线（D-70/D-80），
+  # 部署 mock 走内置 mock-deploy runner + mock-llm Service（chart mockLlm 块）。
 
   # 另外两个 mock 开关（默认不设 = 正常成功路径），需要验证失败/阻塞时再用：
   #   DEPLOY_MOCK_FAIL: "true"      # 部署失败 → Run FAILED

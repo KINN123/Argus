@@ -59,9 +59,11 @@ kubectl --kubeconfig .data/kubeconfig-argus.yaml rollout restart deploy/argusd -
   **本地构建后多打一个 tag = runner.yaml 里的引用名，再 load-image**：
   `build-push.ps1 -Component runner:<name> -Tag kind-<name>` → `docker tag ghcr.io/ucm-system/argus-runner-<name>:kind-<name> <runner.yaml 里的 image>` → `load-image.ps1 -Image <同上>`。
   管道骨架 4 个必须有：genet-deploy / genet-clean / exist-deploy（mock-deploy 共用）/ endpoint-probe。
-- **mock-llm 模型名对不上**：本地 `argus/gptzero:dev` 的模型是 `gpt-3.5-turbo` / `qwen3-32b`…，而 mock-deploy 预设
-  `AG_ENDPOINT_MODEL=mock-llm`（chart 内置 mock-llm 的缺省）。接本地 mock-llm 要用 `deploy.input` 的
-  `model_name`（如 `{"model_name":"qwen3-32b"}`）——**别用 Task env**，会撞 #171（exports 凭据保护误拦公开参数）。
+- **mock-llm**：kind 里跑的应是 chart 内置的 `tools/mock-llm`（`/v1/models` 返回 `id=mock-llm`，
+  mock-deploy 预设直接对上，零输入可跑）。若换成别的假 LLM 实现（如旧 `argus/gptzero:dev`），
+  模型名对不上会 `DEPLOY_FAILED: model_name=mock-llm 不在 /models 列表里`——要么换回内置镜像
+  （`build-push.ps1 -Component mockllm -Tag kind-local` + load），要么提交时在 deploy.input 里
+  给 `model_name`。**别用 Task env** 给模型名，会撞 #171（exports 凭据保护误拦公开参数）。
 
 ## 测试与联调
 
