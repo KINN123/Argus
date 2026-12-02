@@ -150,6 +150,19 @@ export function DeployLogsPanel({
   const [downloadError, setDownloadError] = useState<ApiErrorBody | null>(null)
   /** 展开为大窗（issue #190 讨论补充）：滚动区脱离 24rem 内嵌上限 */
   const [expanded, setExpanded] = useState(false)
+  /**
+   * 切 Pod 不闪（issue #190 讨论反馈）：data 归属的 Pod + stale-while-revalidate——
+   * 切页签时**保留旧 Pod 的内容降透明度展示**，新 Pod 首页到达后再整体替换；
+   * 只在完全没有内容（首屏）时才走骨架屏。ref 镜像供 effect 内读取（不进依赖）。
+   */
+  const [switching, setSwitching] = useState(false)
+  const dataRef = useRef<DeployLogView | null>(null)
+  const dataPodRef = useRef<string | null>(null)
+  const putData = (next: DeployLogView | null, pod: string | null) => {
+    dataRef.current = next
+    dataPodRef.current = pod
+    setData(next)
+  }
 
   const cursorRef = useRef(0)
 
@@ -194,20 +207,29 @@ export function DeployLogsPanel({
   /* ------------------------------------------------------ 首屏：全量（或 tail） */
   useEffect(() => {
     if (!selectedPod) {
-      setData(null)
+      putData(null, null)
       setLoading(false)
       setError(null)
       setAppended(0)
       setLastUpdatedAt(null)
+      setSwitching(false)
       return
     }
     let alive = true
     cursorRef.current = 0
-    setData(null)
     setError(null)
     setMoreError(null)
     setAppended(0)
-    setLoading(true)
+    // stale-while-revalidate：手里已有**别的 Pod**的内容 → 先保留展示（降透明度），
+    // 新 Pod 首页到达后整体替换；没有任何内容（首屏/清空后）才走骨架屏。
+    const stale = dataRef.current != null && dataPodRef.current !== selectedPod
+    setSwitching(stale)
+    if (stale) {
+      setLoading(false)
+    } else {
+      putData(null, null)
+      setLoading(true)
+    }
     api
       .getTaskDeployLogs(taskId, {
         attempt,
@@ -219,13 +241,15 @@ export function DeployLogsPanel({
         (next) => {
           if (!alive) return
           cursorRef.current = cursorOf(next.entries)
-          setData(toView(next))
+          putData(toView(next), selectedPod)
+          setSwitching(false)
           setLoading(false)
           setLastUpdatedAt(Date.now())
         },
         (e: unknown) => {
           if (!alive) return
           setError(toApiError(e))
+          setSwitching(false)
           setLoading(false)
         },
       )
@@ -245,17 +269,17 @@ export function DeployLogsPanel({
         const next = await api.getTaskDeployLogs(taskId, { attempt, pod: selectedPod, offset: cursorRef.current })
         if (!alive) return
         cursorRef.current = Math.max(cursorRef.current, cursorOf(next.entries))
-        setData((previous) =>
-          previous
-            ? {
-                ...previous,
-                entries: appendEntries(previous.entries, next.entries),
-                gaps: next.gaps,
-                truncated: next.truncated,
-                next_offset: next.next_offset,
-              }
-            : toView(next),
-        )
+        const previous = dataRef.current
+        const merged = previous
+          ? {
+              ...previous,
+              entries: appendEntries(previous.entries, next.entries),
+              gaps: next.gaps,
+              truncated: next.truncated,
+              next_offset: next.next_offset,
+            }
+          : toView(next)
+        putData(merged, selectedPod)
         setAppended((count) => count + next.entries.reduce((sum, entry) => sum + entry.line_count, 0))
         setLastUpdatedAt(Date.now())
         setError(null)
@@ -493,7 +517,11 @@ export function DeployLogsPanel({
           ref={follow.ref}
           onScroll={follow.onScroll}
           data-testid="deploy-log-scroller"
-          className={cn('overflow-auto px-3 py-2 pb-3', expanded ? 'min-h-[70vh]' : 'max-h-[24rem]')}
+          className={cn(
+            'overflow-auto px-3 py-2 pb-3 transition-opacity',
+            expanded ? 'min-h-[70vh]' : 'max-h-[24rem]',
+            switching && 'opacity-60',
+          )}
         >
           {data.entries.length === 0 ? (
             <p className="py-6 text-center font-mono text-xs text-log-muted">（这段区间没有日志行）</p>
