@@ -321,7 +321,9 @@ export function ArtifactPreviewBody({
         <div
           data-testid="artifact-json-tree"
           className={cn(
-            'overflow-auto rounded-md border border-line-soft bg-surface-2 px-3 py-2',
+            // 与 LogViewer/文本类产物同一块终端底（issue 反馈：result.json 的浅灰底和
+            // 输入/jsonl 的黑底割裂）；树的可折叠交互保留，键值着色沿用暗底语义色。
+            'overflow-auto rounded-md bg-terminal px-3 py-2',
             stretch ? 'h-full' : 'max-h-[26rem]',
           )}
         >
