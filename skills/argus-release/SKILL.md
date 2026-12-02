@@ -1,6 +1,6 @@
 ---
 name: argus-release
-description: Argus 发版流程——chart 版本三件套、tag 触发多架构镜像工作流、digest 回填与钉优先语义、GHCR 包可见性 internal 坑、GitHub Release 收尾。
+description: Argus 发版流程——chart 版本三件套、tag 触发多架构镜像工作流、digest 回填与钉优先语义、GHCR 包可见性 internal 坑、draft Release 自动生成与 Release Note 规范。
 ---
 
 # 发版流程（vX.Y.Z）
@@ -21,13 +21,38 @@ description: Argus 发版流程——chart 版本三件套、tag 触发多架构
    构建策略（2026-11-27 起）：**双 job 原生 runner，不走 QEMU**——amd64 腿 `ubuntu-latest`、
    arm64 腿 `ubuntu-24.04-arm`（public 仓库免费）各自 `push-by-digest`，`merge` job 用
    `imagetools create` 合 manifest list 并打 tag。`platforms` 输入单平台时 verify 只校验请求的平台。
-3. **提取 digest**：merge job 的 job summary 直接给出 index digest（或
-   `gh run view <id> --log | grep index_digest`），用
-   `docker buildx imagetools inspect ghcr.io/ucm-system/argus-<name>:<tag>` 复核 index digest 一致。
+3. **提取 digest**：merge job 的 job summary 直接给出 index digest，`release-notes`
+   job 会把它自动汇进 draft Release 的镜像清单与 artifact（`release-notes-vX.Y.Z`）；
+   人工复核仍用 `docker buildx imagetools inspect ghcr.io/ucm-system/argus-<name>:<tag>`
+   对 index digest 一致。
 4. **digest 回填 PR**（沿 #89/#107 模式）：`values.yaml` 钉 argus-server 与 **mockLlm** 两个 index digest +
    发布说明镜像表补全 server / web / mock-llm 三个 digest。
-5. **GitHub Release**：`gh release create vX.Y.Z --notes-file …`，标题风格
-   `vX.Y.Z · 主题一 / 主题二`。
+5. **GitHub Release**：tag push 后 release.yml 的 `release-notes` job 自动建
+   **draft Release**（骨架 + 机器生成的完整镜像清单，规范见下节）。发版人补全三个
+   TODO 段（主题 / 主要变更 / 升级注意）、标题改成 `vX.Y.Z · 主题一 / 主题二`，
+   **删光所有 TODO 提示**后 publish：`gh release edit vX.Y.Z --draft=false`。
+
+## Release Note 规范（合入即生效；v0.6.0 是反面教材）
+
+**骨架与镜像清单由 release.yml 自动生成，不许手写**：四段式 `主题 / 主要变更 /
+镜像清单 / 升级注意`。镜像清单是机器事实——平台镜像带 merge job 实测的 index
+digest；Runner 镜像逐行完整 ref，解析自 tag 处 `runners/*/runner.yaml`（口径同
+runner.yml：目录名 = name，有 `build/Dockerfile` 才算发布镜像）。发页 run 的
+job summary 与 artifact `release-notes-vX.Y.Z` 有同款清单，发布前逐行核对。
+
+红线（每条都翻过车）：
+
+1. **清单必须完整、必须是完整 ref**：平台镜像 + 全部 Runner 一个不落，Runner 一行一个
+   `ghcr.io/ucm-system/argus-runner-<name>:<version>`。禁止 `agentx@1.0.19` 这种散文
+   简写、禁止只列平台镜像不列 Runner（v0.6.0 翻车点）。
+2. **Runner 版本一律取 `runner.yaml.version`**，不许跟平台 tag 套号（v0.2.0 教训：
+   `argus-runner-*:0.2.0` 装的是 endpoint-probe 1.0.3）。
+3. **平台镜像必须带 index digest**（发布即钉，digest 回填 PR 用同一份值）。
+4. **正文自包含**：四段是主体，不能一句「完整说明见 docs/runbook/…」把正文挂到
+   runbook 了事（v0.6.0 翻车点）；runbook 只放展开细节，发布说明要能独立读。
+5. **补发/重跑不重建 draft**（release 已存在即跳过）——清单以 run 页 job summary 与
+   artifact 为准，别凭记忆改。
+6. 带着任何 TODO 提示不许 publish。
 
 ## Runner 发版（与平台发版各自独立）
 

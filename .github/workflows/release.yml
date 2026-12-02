@@ -1,7 +1,11 @@
 # 发版：控制面多架构镜像（server / web）→ GHCR
 #
 # 触发：
-#   - push tag `v*`（例如 v0.2.0）→ 构建并推送 **linux/amd64 + linux/arm64** 两个平台
+#   - push tag `v*`（例如 v0.2.0）→ 构建并推送 **linux/amd64 + linux/arm64** 两个平台；
+#     收尾的 release-notes job 自动建 **draft Release**：骨架（主题/主要变更/镜像清单/
+#     升级注意）+ 机器生成的完整镜像清单（平台镜像带 index digest，Runner 镜像解析自
+#     tag 处 runners/*/runner.yaml）。镜像清单不许手写——规范见
+#     skills/argus-release/SKILL.md「Release Note 规范」（v0.6.0 手写清单翻车的修订）
 #   - 手工 workflow_dispatch（可填 tag 与平台，用于补发/回滚验证）
 #   - PR → 只构建 **amd64**、不推送（防止 Dockerfile 腐烂）
 #
@@ -299,6 +303,26 @@ jobs:
           [ $rc -eq 0 ] && echo "✅ 平台齐了：$expected"
           exit $rc
 
+      # 逐镜像导出发布数据，供 release-notes job 聚合成发布说明的镜像清单。
+      # 矩阵 leg 的 output 没法跨 leg 汇总（每个 leg 会覆盖同名 output），只能落 artifact。
+      - name: 导出发布数据（release-notes 汇总用）
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-data"
+          {
+            echo "image=${{ matrix.image }}"
+            echo "ref=${{ steps.meta.outputs.ref }}"
+            echo "version=${{ steps.meta.outputs.version }}"
+            echo "short=${{ steps.meta.outputs.short }}"
+            echo "digest=${{ steps.merge.outputs.index_digest }}"
+          } > "$RUNNER_TEMP/release-data/${{ matrix.image }}.env"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-data-${{ matrix.image }}
+          path: ${{ runner.temp }}/release-data/*
+          if-no-files-found: error
+          retention-days: 7
+
       - name: 写 job summary
         run: |
           {
@@ -318,3 +342,125 @@ jobs:
             echo "  digest: ${{ steps.merge.outputs.index_digest }}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # tag push 收尾：聚合 merge job 各镜像的实测 digest，再解析 tag 处 runners/*/runner.yaml
+  # 的顶层 version（口径与 runner.yml 完全一致：目录名 = name，有 build/Dockerfile 才算
+  # 发布镜像），机器生成「完整镜像清单」，并自动建 **draft Release**（主题 / 主要变更 /
+  # 镜像清单 / 升级注意 四段骨架）。发版人补全三个 TODO 段后 publish。
+  # 动机（v0.6.0 教训）：手写清单会烂——runner 版本写成 `agentx@1.0.19` 散文简写、
+  # 正文一句话挂到 runbook 了事。镜像清单是机器事实，人工只许核对、不许增删条目。
+  release-notes:
+    name: 生成发布说明草稿与完整镜像清单
+    needs: [merge]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write          # 建 draft Release 用；其余 job 仍走顶层 read + packages:write
+    steps:
+      # tag push 默认检出 tag 指向的提交 → Runner 版本随 tag，不发漂移
+      - uses: actions/checkout@v4
+
+      - name: 下载各镜像发布数据（merge job 逐镜像导出）
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-data-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release-data
+
+      - name: 生成完整镜像清单与发布说明骨架
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+
+          # ---- 平台镜像表：本次 release.yml 产出，digest 是 merge job 实测值 ----
+          platform_table="$RUNNER_TEMP/platform-table.md"
+          {
+            echo '| 镜像 | index digest |'
+            echo '|---|---|'
+            for f in "$RUNNER_TEMP"/release-data/*.env; do
+              [ -f "$f" ] || continue
+              ref="$(grep -E '^ref=' "$f" | head -n1 | cut -d= -f2-)"
+              ver="$(grep -E '^version=' "$f" | head -n1 | cut -d= -f2-)"
+              digest="$(grep -E '^digest=' "$f" | head -n1 | cut -d= -f2-)"
+              echo "| \`${ref}:${ver}\` | \`${digest}\` |"
+            done
+          } > "$platform_table"
+
+          # ---- Runner 镜像：完整 ref 逐行清单（禁止散文简写）----
+          runner_list="$RUNNER_TEMP/runner-list.md"
+          : > "$runner_list"
+          for d in runners/*/; do
+            d="${d%/}"
+            name="${d#runners/}"
+            [ -f "$d/runner.yaml" ] || continue
+            [ -f "$d/build/Dockerfile" ] || continue
+            rv="$(grep -E '^version:' "$d/runner.yaml" | head -n1 | awk '{print $2}' | tr -d '"')"
+            [ -n "$rv" ] || { echo "::error::$d/runner.yaml 缺顶层 version（附录 C）"; exit 1; }
+            echo "ghcr.io/${OWNER}/argus-runner-${name}:${rv}" >> "$runner_list"
+          done
+          [ -s "$runner_list" ] || { echo "::error::未解析到任何 Runner 镜像（runners/*/runner.yaml 全缺？）"; exit 1; }
+
+          images="$RUNNER_TEMP/images-section.md"
+          {
+            echo '## 镜像清单（linux/amd64 + linux/arm64）'
+            echo ''
+            echo "### 平台镜像（tag 跟随 \`${tag}\`，release.yml 产出）"
+            echo ''
+            cat "$platform_table"
+            echo ''
+            echo '### Runner 镜像（tag 跟随各自 `runner.yaml.version`，与平台版本两套号，runner.yml 发布）'
+            echo ''
+            echo '```text'
+            cat "$runner_list"
+            echo '```'
+          } > "$images"
+
+          notes="$RUNNER_TEMP/release-notes.md"
+          {
+            echo '> 本骨架由 release.yml 自动生成。镜像清单是机器事实，**不许增删条目**；'
+            echo '> 三个 TODO 段由发版人补齐，publish 前必须删光所有 TODO 提示。'
+            echo ''
+            echo '## 主题'
+            echo ''
+            echo "> TODO(发版人)：一句话主题；并把标题改成 \`${tag} · 主题一 / 主题二\`。"
+            echo ''
+            echo '## 主要变更'
+            echo ''
+            echo '> TODO(发版人)：按主题分小节，每条要点带 issue/PR 链接；展开细节写 docs/runbook/release-X.Y.Z.md，但本节要能独立读。'
+            echo ''
+            cat "$images"
+            echo ''
+            echo '## 升级注意'
+            echo ''
+            echo '> TODO(发版人)：需人工介入的升级动作（RBAC 重 apply / values digest 回填 / 镜像改名迁移等）；没有就写「无特殊升级动作」。'
+          } > "$notes"
+
+          cat "$images" >> "$GITHUB_STEP_SUMMARY"
+          cp "$notes" release-notes.md
+          cp "$images" release-images.md
+          echo '------ release-notes.md 预览 ------'
+          cat release-notes.md
+
+      - name: 上传发布说明与镜像清单（artifact）
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes-${{ github.ref_name }}
+          path: |
+            release-notes.md
+            release-images.md
+          if-no-files-found: error
+          retention-days: 30
+
+      # draft 不对外可见；发版人补全 TODO 后 publish：gh release edit vX.Y.Z --draft=false
+      - name: 建 draft Release（已存在则跳过）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if gh release view "$tag" --json tagName >/dev/null 2>&1; then
+            echo "Release ${tag} 已存在，不重建草稿；镜像清单以本 run 的 job summary 与 artifact 为准。"
+          else
+            gh release create "$tag" --draft --verify-tag --title "$tag" --notes-file release-notes.md
+            echo "✅ draft Release ${tag} 已建——发版人补全 TODO 后 publish：gh release edit ${tag} --draft=false"
+          fi
