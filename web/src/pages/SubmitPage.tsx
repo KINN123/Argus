@@ -261,12 +261,11 @@ export function SubmitPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [retryId, runners.loading])
 
-  /** 有可选模型且当前值能对上列表（或为空）才渲染下拉；手输模式/取不到列表时回退 Input。 */
+  /** 有可选模型且当前值能对上列表（或为空）才渲染下拉；手输模式/取不到列表时回退 Input。
+   *  GET /models 直接返回完整路径（mount_path + / + 目录名，D-85）：前端不再拼前缀。 */
   const modelOptions = modelListing?.available ? (modelListing.models ?? []) : []
-  const modelMountPath = modelListing?.mount_path ?? ''
-  const modelOptionValues = modelOptions.map((m) => `${modelMountPath}/${m}`)
   const showModelSelect =
-    !manualPathMode && modelOptions.length > 0 && (modelPath === '' || modelOptionValues.includes(modelPath))
+    !manualPathMode && modelOptions.length > 0 && (modelPath === '' || modelOptions.includes(modelPath))
 
   /**
    * 右栏说明针对**当前 runner**：点 runner 卡片 / 选 Runner / 添加 runner 都会把它设为当前。
@@ -1066,8 +1065,7 @@ export function SubmitPage() {
                         parameters={deployRunnerObj?.parameters ?? []}
                         value={deployInput}
                         onChange={setDeployInput}
-                        modelOptions={modelOptionValues}
-                        modelMountPath={modelMountPath}
+                        modelOptions={modelOptions}
                         testIdPrefix="deploy"
                         fields={deployRunnerObj ? DEPLOY_FIELD_COPY[deployRunnerObj.name] : undefined}
                         invalid={Boolean(issueFor('task.deploy.input'))}
@@ -1120,7 +1118,7 @@ export function SubmitPage() {
                       <Select
                         aria-label="选择 /models 下的模型"
                         data-testid="model-path-select"
-                        value={modelOptionValues.includes(modelPath) ? modelPath : ''}
+                        value={modelOptions.includes(modelPath) ? modelPath : ''}
                         onChange={(e) => {
                           const value = e.target.value
                           if (value === '__manual__') {
@@ -1132,7 +1130,7 @@ export function SubmitPage() {
                       >
                         <option value="">选择已有模型…</option>
                         {modelOptions.map((m) => (
-                          <option key={m} value={`${modelMountPath}/${m}`}>
+                          <option key={m} value={m}>
                             {m}
                           </option>
                         ))}

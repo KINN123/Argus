@@ -400,7 +400,7 @@ X-Log-Coverage: 2026-11-10T01:00:00Z/2026-11-10T01:32:10Z
 | `GET` | `/secrets` | Secret 名称与说明（operator） |
 | `GET` | `/queue-status` | 平台槽位 + Volcano 等待原因 |
 | `GET` | `/shared-mounts` | 平台级统一共享挂载的只读视图（viewer+；只回启用中的，回答"这次 Task 会挂什么"，D-65） |
-| `GET` | `/models?profile=` | `/models` 共享挂载下的模型目录名（viewer+；**平台目录服务**：argusd 本地目录优先、探针兜底，缓存 5m；`available:false` 不是错误，见下，D-81） |
+| `GET` | `/models?profile=` | `/models` 共享挂载下的模型**完整路径**（`mount_path + "/" + 目录名`，D-85；viewer+；**平台目录服务**：argusd 本地目录优先、探针兜底，缓存 5m；`available:false` 不是错误，见下，D-81） |
 | `GET` | `/meta` | `{version, api_version, features}` |
 
 **`/queue-status` 的语义（D-49）**：`slots` 是平台自身的槽位（endpoint 独占 / 全局并发）；`waiting` 是平台侧排队（按 `waiting_reason` 分组）；`volcano` 是**集群调度器视角**的队列快照，直接读 CRD，**不经 Genet**。三者必须分开展示，不能相加成"一个排队数"。`volcano.available=false` 时 `detail` 取四态之一（`crd_missing`/`rbac_forbidden`/`scheduler_unavailable`/`disabled`），且 **不可达不等于 0 排队**；多集群时 `queues[].name` 用 `"<cluster>/<queue>"`。`volcano.queues[].pending_jobs` 是该队列下 `phase=Pending` 的 PodGroup 计数（不是 `queue.status.pending`），`longest_wait_seconds` 取 `now - min(podgroup.creationTimestamp)`（phase ∈ Pending/Inqueue）。
@@ -451,7 +451,9 @@ volumeMount**，不是多条 volume（与 §6.8 output/input 复用同一卷声�
    （D-79，不再是外网 `alpine`），`AG_MODEL_PROBE_IMAGE` 仅在需要覆盖时使用。
 
 结果按 `(namespace, claim)` 做 TTL 缓存 5m + 单飞（仅探针路径；本地目录直读不缓存）。应答带
-`source ∈ {local, probe}` 说明本次数据源，排障用、前端不依赖。平台**不登记模型**、不解释模型格式（§10.4：路径是不透明
+`source ∈ {local, probe}` 说明本次数据源，排障用、前端不依赖。`models[]` 是**完整路径**
+（`mount_path + "/" + 目录名`，2026-12-02 D-85：前端直接用作 `model_path`，不再自行拼挂载点
+前缀——目录名 = 去掉该前缀）。平台**不登记模型**、不解释模型格式（§10.4：路径是不透明
 字符串）。`available:false`（`model_dir_not_mounted` / `probe_unavailable` / `probe_failed`）都返回 200：
 下拉框是**增强**，前端拿不到列表就回退手输框，绝不挡提交。
 

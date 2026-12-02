@@ -620,8 +620,9 @@ export interface ModelListing {
   profile?: string
   namespace?: string
   claim_name?: string
-  /** 命中的挂载点在 runner 容器内的路径（构造 `model_path` 用）。 */
+  /** 命中的挂载点在 runner 容器内的路径（`models[]` 的前缀来源，展示/排障用）。 */
   mount_path?: string
+  /** **完整路径**（`mount_path + '/' + 目录名`，D-85）：直接用作 `model_path`，前端不拼前缀。 */
   models?: string[]
   probed_at?: Timestamp | null
 }

@@ -30,7 +30,6 @@ export function RunnerParamForm({
   value,
   onChange,
   modelOptions = [],
-  modelMountPath = '',
   testIdPrefix = 'param',
   invalid = false,
   anchorRef,
@@ -39,9 +38,8 @@ export function RunnerParamForm({
   parameters: RunnerParameter[]
   value: string
   onChange: (raw: string) => void
-  /** model_catalog 的可选值（完整路径，如 /models/Qwen3-32B） */
+  /** model_catalog 的可选值（完整路径，如 /models/Qwen3-32B）——GET /models 直接返回，前端不拼前缀 */
   modelOptions?: string[]
-  modelMountPath?: string
   testIdPrefix?: string
   /** 表单整体有校验错误时，必填且为空的字段标 aria-invalid（错误摘要的「定位」也能找到它） */
   invalid?: boolean
@@ -168,7 +166,7 @@ export function RunnerParamForm({
                         <option value="">选择已有模型…</option>
                         {modelOptions.map((m) => (
                           <option key={m} value={m}>
-                            {m.startsWith(modelMountPath + '/') ? m.slice(modelMountPath.length + 1) : m}
+                            {m}
                           </option>
                         ))}
                       </Select>

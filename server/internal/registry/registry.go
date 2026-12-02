@@ -77,8 +77,8 @@ const (
 	RunnerFileName = "runner.yaml"
 	// BuiltinDeployName 是内置 deploy runner（Genet/fake-genet 接入点）。
 	BuiltinDeployName = "genet-deploy"
-	// BuiltinMockDeployName 是 mock 预设条目（与 exist-deploy 同镜像同实现，
-	// 只是 runner.yaml 的 env 预填平台常驻 mock 服务地址，选中零输入，D-80）。
+	// BuiltinMockDeployName 是 mock 预设条目（逻辑同源 exist-deploy、独立镜像独立版本，
+	// 1.2.5 起解除 D-80「同镜像」约束，D-85）。
 	BuiltinMockDeployName = "mock-deploy"
 	// BuiltinExistDeployName 是内置「已有服务接入」deploy runner（D-79）：
 	// 探 {url}/models、导出四件套，不创建集群对象，不声明 clean_runner。

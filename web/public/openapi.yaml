@@ -6778,7 +6778,9 @@ components:
           type: array
           items:
             type: string
-          description: PVC 根目录下的子目录名（一个目录一个模型，约定）
+          description: |
+            完整路径（`mount_path + "/" + 子目录名`，一个目录一个模型，约定）——前端直接
+            用作 `model_path`，不再自行拼挂载点前缀（D-85）。目录名 = 去掉 `mount_path + "/"` 前缀。
         probed_at:
           type: string
           format: date-time

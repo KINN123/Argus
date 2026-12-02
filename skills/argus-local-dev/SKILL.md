@@ -58,7 +58,8 @@ kubectl --kubeconfig .data/kubeconfig-argus.yaml rollout restart deploy/argusd -
 - **本地 kind 的 runner 镜像**：`registry.dev.huawei.com` 内网 registry 本机解析不到。按 `deploy/README.md` 的约定
   **本地构建后多打一个 tag = runner.yaml 里的引用名，再 load-image**：
   `build-push.ps1 -Component runner:<name> -Tag kind-<name>` → `docker tag ghcr.io/ucm-system/argus-runner-<name>:kind-<name> <runner.yaml 里的 image>` → `load-image.ps1 -Image <同上>`。
-  管道骨架 4 个必须有：genet-deploy / genet-clean / exist-deploy（mock-deploy 共用）/ endpoint-probe。
+  管道骨架 5 个必须有：genet-deploy / genet-clean / exist-deploy / mock-deploy（1.2.5 起
+  独立镜像）/ endpoint-probe。
 - **mock-llm**：kind 里跑的是 chart 内置的 **GPT-Zero**（自建镜像 `ghcr.io/ucm-system/argus-mock-llm`，
   发版期从上游 `Potterluo/GPT-Zero` 钉 ref 构建——ref 在 `deploy/docker/mock-llm-upstream.ref`，D-85）。
   首次灌镜像（需外网拉上游仓）：

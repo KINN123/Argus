@@ -16,7 +16,9 @@
 
 `url` 必填（`mock-deploy` 预设由 `AG_ENDPOINT_URL` 兜底）；`model_name` **给了直接用，
 不校验 /models**（1.0.2：不是所有服务都实现 /models，可用性归 pre_check）——没填才取
-`/models` 首项；`model_path` 是不透明字符串，平台不改写。
+`/models` 首项；`model_path` 是不透明字符串，平台不改写，可由 Task env `AG_MODEL_PATH`
+兜底（参数优先；`mock-deploy` 预设给缺省 `/models/Qwen3-32B`——下游 tokenizer runner
+靠导出的 `AG_MODEL_PATH` 找 tokenizer）。
 
 探测分支（404 的语义随 model_name 是否已填而不同）：
 
@@ -51,7 +53,7 @@
 
 ```bash
 cd runners/exist-deploy
-docker build -f build/Dockerfile -t ghcr.io/ucm-system/argus-runner-exist-deploy:1.0.2 .
+docker build -f build/Dockerfile -t ghcr.io/ucm-system/argus-runner-exist-deploy:1.0.3 .
 ```
 
-`mock-deploy` 复用本镜像（预设条目，见 `runners/mock-deploy/`）。
+`mock-deploy` 是本 Runner 的预设条目（逻辑同源；1.2.5 起恢复**独立镜像**，见 `runners/mock-deploy/`）。

@@ -1,5 +1,5 @@
 name: exist-deploy
-version: 1.0.2
+version: 1.0.3
 display_name: 已有服务接入（内置）
 description: |
   内置 deploy Runner（D-79）：「已有服务」的接入动作由它承载——不做任何部署，
@@ -8,13 +8,18 @@ description: |
   可用性仍由 pre_check runner 判定（§9.1）。
 
   提交页的「模型路径」下拉是**平台目录服务**（D-81），与本 Runner 无关：提交前就能用，
-  不依赖 Task 是否已提交。mock-deploy 是本 Runner 的预设条目（同镜像、预填地址、零输入，D-80）。
+  不依赖 Task 是否已提交。mock-deploy 是本 Runner 的预设条目（逻辑同源、独立镜像独立
+  版本线，1.2.5 起解除同镜像约束，D-80/D-85）。
 
   1.0.2（用户裁决 2026-12-02）：**已填的 model_name 不再校验 /models 列表**——不是所有
   服务都实现 /models，校验只会把「服务正常、只是没这个端点」误判成 DEPLOY_FAILED
   （内网 t-20261202-7D41 的 model_not_found 即此）。探测 404 的语义按分支：已填 =
   视为可达（WARN，可用性归 pre_check）；未填 = 快速失败并提示填 model_name（不白等窗口）。
   同步修正：脚本内 VERSION 常量从 1.0.0 追平到本版本。
+  1.0.3：model_path 支持由 Task env `AG_MODEL_PATH` 兜底（参数优先）——mock-deploy
+  预设靠它给下游 tokenizer runner 缺省值（内网 t-20261202-13QR：AG_MODEL_PATH 为空时
+  aiperf 去连 HuggingFace 数 token，直接 TokenizerError）。本 Runner 不带缺省值
+  （model_path 属于接入方语境，不属于平台）。
 
 role: deploy                    # 仅内置：用户目录声明 role: deploy 一律拒绝注册（§5.1）
 on_failure: abort_task          # 内置 deploy 必须声明（§7.3 / 注册校验强制）
@@ -22,8 +27,8 @@ on_failure: abort_task          # 内置 deploy 必须声明（§7.3 / 注册校
 entry: ["/runner/run.sh"]       # exec form 数组；平台 exec 该数组、不经 shell、不追加 argv（§5.2）
 input_format: jsonl             # 接入参数以单行 JSON 传入
 
-# 镜像由 CI 构建产出（build/Dockerfile）；mock-deploy 复用同一镜像（D-80）。
-image: ghcr.io/ucm-system/argus-runner-exist-deploy:1.0.2
+# 镜像由 CI 构建产出（build/Dockerfile）；逻辑同源的 mock-deploy 已恢复独立镜像（D-85）。
+image: ghcr.io/ucm-system/argus-runner-exist-deploy:1.0.3
 
 resources:
   cpu: "100m"                   # 只做一次 HTTP 探测，不消耗加速卡
@@ -76,6 +81,10 @@ env:
     required: false
     secret: false
     description: "`model_name` 参数的缺省值（mock-deploy 预设用）；参数优先"
+  AG_MODEL_PATH:
+    required: false
+    secret: false
+    description: "`model_path` 参数的缺省值（Task 级 env 等价写法）；参数优先。无声明缺省——权重路径属于接入方语境"
   AG_DEPLOY_READY_TIMEOUT:
     required: false
     secret: false

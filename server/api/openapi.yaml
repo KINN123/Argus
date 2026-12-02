@@ -2498,6 +2498,9 @@ paths:
         `available:false` **不是错误**：没有挂载点（`model_dir_not_mounted`）、探针未接线
         （`probe_unavailable`）或探针失败（`probe_failed`）都返回 200——下拉框是增强，
         前端拿不到列表就回退手输框，绝不挡提交。
+
+        应答的 `models[]` 是**完整路径**（`mount_path + "/" + 子目录名`，D-85）：
+        前端直接用作 `model_path`，不做前缀拼接。
       tags: [profiles]
       parameters:
         - name: profile
@@ -6990,7 +6993,9 @@ components:
           type: array
           items:
             type: string
-          description: PVC 根目录下的子目录名（一个目录一个模型，约定）
+          description: |
+            完整路径（`mount_path + "/" + 子目录名`，一个目录一个模型，约定）——前端直接
+            用作 `model_path`，不再自行拼挂载点前缀（D-85）。目录名 = 去掉 `mount_path + "/"` 前缀。
         probed_at:
           type: string
           format: date-time

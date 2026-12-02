@@ -13,7 +13,9 @@
 #        model_name             可选；**给了直接用，不校验 /models**（1.0.2 用户裁决：
 #                               不是所有服务都实现 /models；可用性归 pre_check）；
 #                               没给则取列表首项
-#        model_path             可选；容器内权重路径（不透明字符串）
+#        model_path             可选；容器内权重路径（不透明字符串）；可由 Task env
+#                               AG_MODEL_PATH 兜底（mock-deploy 预设给缺省）——
+#                               原样进同名导出，下游 tokenizer runner 消费
 #        ready_timeout_seconds  可选；就绪窗口，缺省 120
 #   2. 探 GET {url}/models：2xx 可达；**401/403 立即失败**（鉴权错不重试，§5.11 第 3 条同口径）；
 #      连接拒绝 / 5xx 在窗口内退避重试。404 的语义按分支：
@@ -31,7 +33,7 @@
 # =============================================================================
 set -euo pipefail
 
-VERSION="1.0.2"
+VERSION="1.0.3"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 mkdir -p "${OUT}/logs" 2>/dev/null || { echo "无法创建输出目录 ${OUT}" >&2; exit 2; }
 
@@ -116,7 +118,7 @@ jget() {
 # url：参数 url > 参数 base_url（兼容旧 mock-deploy 输入）> env 缺省
 URL="$(jget url "$(jget base_url "${AG_ENDPOINT_URL:-}")")"
 MODEL_NAME="$(jget model_name "${AG_ENDPOINT_MODEL:-}")"
-MODEL_PATH="$(jget model_path "")"
+MODEL_PATH="$(jget model_path "${AG_MODEL_PATH:-}")"   # 参数 > Task env AG_MODEL_PATH（mock-deploy 预设给了缺省值）
 READY_TIMEOUT="$(jget ready_timeout_seconds "${AG_DEPLOY_READY_TIMEOUT:-120}")"
 POLL_INTERVAL="${AG_DEPLOY_POLL_INTERVAL:-2}"
 API_KEY="${ENDPOINT_API_KEY:-}"

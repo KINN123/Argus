@@ -10,8 +10,9 @@ package api
 //   - 没有 /models 挂载、探针未接线、探针失败 → 一律 200 `available:false`：
 //     下拉框是**增强**不是依赖，前端拿不到列表就回退手输框，绝不挡提交。
 //
-// 边界（§10.4：路径对平台是不透明字符串）：这里只列举目录名，不校验模型内容、
-// 不解释模型格式；`model_path` 的语义归 Runner。
+// 边界（§10.4：路径对平台是不透明字符串）：这里只列举 /models 挂载下的一级子目录并
+// 补全为**完整路径**（挂载点 + / + 目录名），不校验模型内容、不解释模型格式；
+// `model_path` 的语义归 Runner。
 
 import (
 	"context"
@@ -117,10 +118,16 @@ func (s *Server) modelsFromLocalDir(spec *domain.SharedMountSpec) (modelprobe.Li
 }
 
 // writeModelsOK 组 available:true 的应答；source ∈ {local, probe}（排障用，前端不依赖）。
+// models 返回**完整路径**（mountPath + "/" + 目录名，D-85：前端直接用作 model_path，
+// 不再自行拼挂载点前缀；目录名 = strings.TrimPrefix 去掉 mountPath+"/" 即可还原）。
 func writeModelsOK(w http.ResponseWriter, profile, namespace, claim, mountPath string,
 	listing modelprobe.Listing, source string) {
 	if listing.Models == nil {
 		listing.Models = []string{}
+	}
+	models := make([]string, 0, len(listing.Models))
+	for _, name := range listing.Models {
+		models = append(models, mountPath+"/"+name)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"available":  true,
@@ -129,7 +136,7 @@ func writeModelsOK(w http.ResponseWriter, profile, namespace, claim, mountPath s
 		"namespace":  namespace,
 		"claim_name": claim,
 		"mount_path": mountPath,
-		"models":     listing.Models,
+		"models":     models,
 		"probed_at":  listing.ProbedAt.UTC(),
 	})
 }

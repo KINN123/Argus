@@ -270,11 +270,17 @@ func TestExistDeployAndMockPreset(t *testing.T) {
 	if mock.Role != domain.RoleDeploy || mock.CleanRunner != "" {
 		t.Errorf("mock-deploy role/clean_runner = %s/%q，期望 deploy/空", mock.Role, mock.CleanRunner)
 	}
-	if mock.Image != exist.Image {
-		t.Errorf("mock-deploy 必须复用 exist-deploy 镜像（D-80）：%s != %s", mock.Image, exist.Image)
+	if mock.Image == exist.Image {
+		t.Errorf("mock-deploy 应有独立镜像（1.2.5 起解除 D-80 同镜像约束，D-85），实际复用了 %s", mock.Image)
+	}
+	if !strings.HasPrefix(mock.Image, "ghcr.io/ucm-system/argus-runner-mock-deploy:") {
+		t.Errorf("mock-deploy image = %s，期望独立 argus-runner-mock-deploy 镜像", mock.Image)
 	}
 	if _, ok := mock.Env["AG_ENDPOINT_URL"]; !ok {
 		t.Error("mock-deploy 必须预填 AG_ENDPOINT_URL（选中零输入，D-80）")
+	}
+	if v, ok := mock.Env["AG_MODEL_PATH"]; !ok || v.Default != "/models/Qwen3-32B" {
+		t.Errorf("mock-deploy 必须预填 AG_MODEL_PATH=/models/Qwen3-32B（下游 tokenizer runner 消费；缺了 aiperf 会去连 HuggingFace → TokenizerError），got %+v", v)
 	}
 }
 

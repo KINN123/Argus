@@ -3215,8 +3215,8 @@ export const mockApi: Api = {
   },
 
   /**
-   * `GET /models?profile=`：mock 模式没有真集群，永远 available:false——
-   * 提交页据此渲染手输框（下拉框只在真环境探针可用时出现）。
+   * `GET /models?profile=`：mock 模式返回一份固定列表（完整路径，D-85——与真实 API
+   * 同口径），让提交页能渲染下拉框（真环境由探针/本地目录提供）。
    */
   async listModels(profile: string): Promise<ModelListing> {
     await delay(120)
@@ -3227,7 +3227,7 @@ export const mockApi: Api = {
       namespace: 'argus',
       claim_name: 'argus-models',
       mount_path: '/models',
-      models: ['Qwen3-32B', 'Qwen3-0.6B', 'Qwen2.5-7B-Instruct'],
+      models: ['/models/Qwen3-32B', '/models/Qwen3-0.6B', '/models/Qwen2.5-7B-Instruct'],
       probed_at: new Date().toISOString(),
     }
   },

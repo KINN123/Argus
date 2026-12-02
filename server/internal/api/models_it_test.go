@@ -90,8 +90,8 @@ func TestListModels_WithProbe(t *testing.T) {
 		t.Fatalf("应回显命中的挂载: %v", got)
 	}
 	models, _ := got["models"].([]any)
-	if len(models) != 2 || models[0] != "Qwen3-32B" {
-		t.Fatalf("models = %v", models)
+	if len(models) != 2 || models[0] != "/models/Qwen3-32B" {
+		t.Fatalf("models 应为完整路径（mount_path + / + 目录名，D-85）: %v", models)
 	}
 	if probe.calls != 1 {
 		t.Fatalf("探针应被调用一次，实际 %d", probe.calls)
@@ -132,8 +132,8 @@ func TestListModels_LocalDirFirst(t *testing.T) {
 		t.Fatalf("本地目录命中应 available:true + source=local: %v", got)
 	}
 	models, _ := got["models"].([]any)
-	if len(models) != 2 || models[0] != "Qwen3-0.6B" || models[1] != "Qwen3-32B" {
-		t.Fatalf("只列子目录且按名字排序: %v", models)
+	if len(models) != 2 || models[0] != "/models/Qwen3-0.6B" || models[1] != "/models/Qwen3-32B" {
+		t.Fatalf("只列子目录、按名字排序、返回完整路径（D-85）: %v", models)
 	}
 	if probe.calls != 0 {
 		t.Fatalf("本地目录命中时不应调用探针，实际 %d 次", probe.calls)
