@@ -13,8 +13,8 @@ runner Pod 快照端点（未就绪时日志区说清「在等什么」）、已
 
 | 镜像 | index digest |
 |---|---|
-| `ghcr.io/ucm-system/argus-server:0.5.0` | `sha256:PLACEHOLDER_SERVER` |
-| `ghcr.io/ucm-system/argus-web:0.5.0` | `sha256:PLACEHOLDER_WEB` |
+| `ghcr.io/ucm-system/argus-server:0.5.0` | `sha256:36c7adfa85cba256b33863d8cb5eb874ca38bff3130f1d17d8332ac0fc2272bf` |
+| `ghcr.io/ucm-system/argus-web:0.5.0` | `sha256:f4e884564e09eac5097933bce3d54d8ed4e4bbedd132e55ad94d45a26054926a` |
 
 ### Runner 镜像（与平台版本**两套号**，#158）
 
@@ -32,7 +32,7 @@ Runner 镜像不再跟平台版本号走——tag = 各目录 `runner.yaml.versi
 | `genet-deploy` | 1.0.2 | `argus-runner-genet-deploy:1.0.2` |
 | `mock-deploy` | 1.2.2 | 与 exist-deploy 共用镜像（D-80），不单独发布 |
 
-> **镜像表 digest 留占位**：tag 推送后由发版第 3 步提取、第 4 步回填（见下）。
+> **digest 已回填**：`imagetools inspect` 复核过，双架构齐（发版第 3/4 步完成）。
 
 ## 1. 手动跳过单个 runner（D-84）
 
