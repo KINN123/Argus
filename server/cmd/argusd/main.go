@@ -341,7 +341,12 @@ func buildScheduler(ctx context.Context, cfg *config.Config, st *store.Store,
 		return nil, err
 	}
 	// 执行层装配（S2 已落地：*executor.Executor 满足 ports.Executor）。
-	exec := executor.NewWithNamespace(client, namespace, executor.Options{})
+	// 执行层装配（S2 已落地：*executor.Executor 满足 ports.Executor）。
+	// TmpSizeLimit：Runner /tmp emptyDir 上限（AG_RUNNER_TMP_SIZE_LIMIT，D-86；
+	// 256Mi 编译期常量在真实语料下写满 → kubelet Evicted，2026-12-02 SHW5）。
+	exec := executor.NewWithNamespace(client, namespace, executor.Options{
+		TmpSizeLimit: cfg.RunnerTmpSizeLimit,
+	})
 
 	// GC 接回（execution §6.3）：维护 tick 周期调 executor.CollectGarbage。
 	// stale 回调引用 sched 变量（New 之后赋值；GC tick 首轮在 GCInterval 之后，

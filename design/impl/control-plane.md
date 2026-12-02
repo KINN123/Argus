@@ -1013,6 +1013,7 @@ runner Job 的 env 由**同一套注入通道**合成（附录 B v2：env 全 `A
 | `AG_DEPLOY_TIMEOUT` | `72h` | 部署总窗口（= service-deploy runner 的执行时限；排队计入，K-6） |
 | `AG_RESULT_MAX_BYTES` | `100MiB` | `result.json` 技术上限（仅防 OOM；K-10 不设业务限制；html/csv 不受此限） |
 | `AG_ARTIFACT_MAX_BYTES` | `10GiB` | 单 attempt 产物配额 |
+| `AG_RUNNER_TMP_SIZE_LIMIT` | `20Gi` | Runner `/tmp` emptyDir 上限（D-86；K8s quantity，非法值渲染期拒绝；chart 顶层的 `tmpSizeLimit` 只作用于控制面 Pod 的 `/tmp`，与此无关） |
 | `AG_LOG_SEGMENT_MAX_BYTES` | `200MiB` | 日志分段阈值 |
 | `AG_LOG_TAIL_LINES` | `2000` | 默认日志尾部行数 |
 | `AG_RECONCILE_INTERVAL` | `30s` | 对账周期（E-4.2） |

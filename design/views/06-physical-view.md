@@ -220,7 +220,7 @@ Helm release 存量和它自己的 OpenAPI 控制态冲突（启动 FATAL），�
 | Runner（Job） | `/workspace/input` | 同一 PVC | **ro** | `<task_id>/attempts/<n>/input`，必须相对路径，禁 `..`、绝对路径（附录 B：mounts 含 input） |
 | Runner（Job） | `/workspace/output` | 同一 PVC | rw | `<task_id>/attempts/<n>/runners/<seq>`，就是最终落盘位置（§6.8、D-68） |
 | Runner（Job） | `/data`、`/models` … | Profile 提供的 PVC | ro | Profile 侧 `sub_path` 前缀，不得指向其它 Task |
-| Runner（Job） | `/tmp` | emptyDir `256Mi` | rw | 无（配合只读根文件系统） |
+| Runner（Job） | `/tmp` | emptyDir `20Gi`（`AG_RUNNER_TMP_SIZE_LIMIT` 可调，D-86） | rw | 无（配合只读根文件系统） |
 | Runner（Job） | `/workspace` 其余部分 | **不挂** | ro | 除 input / output / Profile 挂载点外均为只读 |
 
 **不得**把 `<storage-root>` 整体挂进 Runner 容器——否则可读写其他 Task 的产物（§6.8②）。

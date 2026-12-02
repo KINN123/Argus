@@ -44,6 +44,10 @@ type Options struct {
 	CancelWait time.Duration
 	// ForceWait 是强删 Pod 后再次等待的上限（execution §5.2 第 4 步）。
 	ForceWait time.Duration
+	// TmpSizeLimit 是 Runner /tmp emptyDir 的上限覆盖（D-86，源自
+	// AG_RUNNER_TMP_SIZE_LIMIT，config → main → 这里）。空 = 渲染时读进程
+	// 环境变量、再退默认 20Gi；非法值在渲染期报错（§3.4），不会静默回退。
+	TmpSizeLimit string
 	// Logf 是可选日志钩子：渲染告警（如 secret_env_unbound）通过它落日志，
 	// 不影响执行结果（execution §4.3.1 的 warning 口径）。
 	Logf func(format string, args ...any)
@@ -76,6 +80,9 @@ type Executor struct {
 	client    kubernetes.Interface
 	namespace string
 	opts      Options
+	// tmpSizeLimit 是 /tmp emptyDir 上限的部署覆盖值（Options.TmpSizeLimit 原样
+	// 保存；解析与回退在渲染时做，见 render.go tmpSizeLimit，D-86）。
+	tmpSizeLimit string
 	// clock 是业务时间来源（Options.Clock，默认 SystemClock）。
 	clock domain.Clock
 	// now 是 clock.Now 的快捷方式（历史调用点保留）。
@@ -94,12 +101,13 @@ func New(client kubernetes.Interface, opts Options) *Executor {
 	}
 	o := opts.withDefaults()
 	return &Executor{
-		client:    client,
-		namespace: DefaultNamespace,
-		opts:      o,
-		clock:     o.Clock,
-		now:       o.Clock.Now,
-		logf:      logf,
+		client:       client,
+		namespace:    DefaultNamespace,
+		opts:         o,
+		tmpSizeLimit: o.TmpSizeLimit,
+		clock:        o.Clock,
+		now:          o.Clock.Now,
+		logf:         logf,
 	}
 }
 
@@ -115,7 +123,7 @@ func NewWithNamespace(client kubernetes.Interface, namespace string, opts Option
 // Submit 创建 Job（幂等：同名同 spec-hash 视为成功，见 execution §2.3）。
 // 幂等键 = (task_id, attempt_no, seq) 的派生（附录 B / D-68）。
 func (e *Executor) Submit(ctx context.Context, spec ports.JobSpec) (ports.JobHandle, error) {
-	job, warnings, err := RenderWithWarnings(spec)
+	job, warnings, err := renderWithWarnings(spec, e.tmpSizeLimit)
 	if err != nil {
 		return ports.JobHandle{}, err
 	}

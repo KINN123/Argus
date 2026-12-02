@@ -29,6 +29,9 @@ data:
   AG_RESULT_MAX_BYTES: {{ .Values.config.resultMaxBytes | quote }}
   AG_STORAGE_ROOT: {{ .Values.config.storageRoot | quote }}
   AG_STORAGE_PVC: {{ default (include "argus.storageClaim" .) .Values.config.storagePVC | quote }}
+  # D-86：Runner Job 的 /tmp emptyDir 上限（渲染进 Runner Pod；顶层 tmpSizeLimit
+  # 只管控制面自己的 /tmp，两者别混）。
+  AG_RUNNER_TMP_SIZE_LIMIT: {{ .Values.config.runnerTmpSizeLimit | quote }}
   # D-63 统一共享挂载：平台级配置（JSON 数组），全局注入所有 Runner Job。
   # 平台只认 claimName（PVC 名），不理解 NFS 协议（ARCHITECTURE §10.4）。
   AG_SHARED_MOUNTS: {{ toJson .Values.sharedMounts | quote }}

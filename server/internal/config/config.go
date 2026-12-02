@@ -57,6 +57,12 @@ type Config struct {
 	// SharedMounts 是平台级统一共享挂载（D-63/D-65，AG_SHARED_MOUNTS JSON 数组）。
 	// 默认空 = 不注入；AG_SHARED_MOUNTS 只在 shared_mounts 表为空时作首次种子（D-65）。
 	SharedMounts []domain.SharedMountSpec
+	// RunnerTmpSizeLimit 是 Runner /tmp emptyDir 的上限（AG_RUNNER_TMP_SIZE_LIMIT，
+	// 默认 20Gi，D-86）。原为执行器编译期常量 256Mi：真实评测语料（agentx 解
+	// 2.1GB）9 分钟写满，kubelet 以 Evicted 驱逐 Pod（2026-12-02 SHW5）。
+	// K8s quantity（如 20Gi）；非法值在渲染期拒绝（executor §3.4），不在启动期。
+	// 注意与 chart values 顶层的 tmpSizeLimit（只作用于控制面 Pod 的 /tmp）无关。
+	RunnerTmpSizeLimit string
 	// ClusterName 是本实例对接的默认集群名（AG_DEFAULT_CLUSTER，默认 cluster-01），
 	// 写进 task_runners.executor_ref.cluster，与 clusters 表的种子对齐。
 	ClusterName string
@@ -230,6 +236,7 @@ func Load() (*Config, error) {
 		DatabaseURL:              env("AG_DB_DSN", ""),
 		StorageRoot:              env("AG_STORAGE_ROOT", "/storage-root"),
 		StoragePVC:               env("AG_STORAGE_PVC", "argus-storage"),
+		RunnerTmpSizeLimit:       env("AG_RUNNER_TMP_SIZE_LIMIT", "20Gi"), // D-86
 		ClusterName:              env("AG_DEFAULT_CLUSTER", "cluster-01"),
 		Role:                     Role(strings.ToLower(env("AG_ROLE", string(RoleAll)))),
 		LogLevel:                 strings.ToLower(env("AG_LOG_LEVEL", "info")),

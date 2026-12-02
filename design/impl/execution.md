@@ -69,7 +69,7 @@ type RunnerRunKey struct{ TaskID string; AttemptNo, Seq int } // 执行记录定
 | `security_context` | Pod + container 两级 | 默认非 root / 只读根 / drop ALL；`run_as_user`、`fs_group` 可被 Runner 覆盖 |
 | `labels` / `annotations` | 元数据 | §2.3（`argus.io/*`），另加 `argus.io/managed=true` |
 
-固定渲染项（附录 B 未列，但必须存在）：`backoffLimit: 0`、`completions/parallelism: 1`、`restartPolicy: Never`、**不设** `ttlSecondsAfterFinished`、`automountServiceAccountToken: false`（Runner 不得调 K8s API，§5.10）、`enableServiceLinks: false`、`terminationGracePeriodSeconds: 30`、`capabilities.drop: ["ALL"]`、`seccompProfile: RuntimeDefault`、`/tmp` 挂 `emptyDir{256Mi}`（配合只读根）。
+固定渲染项（附录 B 未列，但必须存在）：`backoffLimit: 0`、`completions/parallelism: 1`、`restartPolicy: Never`、**不设** `ttlSecondsAfterFinished`、`automountServiceAccountToken: false`（Runner 不得调 K8s API，§5.10）、`enableServiceLinks: false`、`terminationGracePeriodSeconds: 30`、`capabilities.drop: ["ALL"]`、`seccompProfile: RuntimeDefault`、`/tmp` 挂 `emptyDir{20Gi}`（配合只读根；上限可用 `AG_RUNNER_TMP_SIZE_LIMIT` 按部署覆盖，默认 20Gi，D-86——原 256Mi 编译期常量在真实评测语料下 9 分钟写满，Pod 被 kubelet Evicted，2026-12-02 SHW5）。
 
 ### 2.2 渲染结果（输入：`runners/endpoint-probe/runner.yaml`）
 Task `t-20261110-0001`、attempt 1、pre_check runner `seq=2`、`timeout_seconds: 900`。
@@ -131,7 +131,7 @@ spec:
       volumes:
         - { name: input, persistentVolumeClaim: { claimName: argus-storage } }     # RWX，只读 subPath
         - { name: output, persistentVolumeClaim: { claimName: argus-storage } }    # RWX
-        - { name: tmp, emptyDir: { sizeLimit: 256Mi } }
+        - { name: tmp, emptyDir: { sizeLimit: 20Gi } }   # AG_RUNNER_TMP_SIZE_LIMIT 可调（D-86）
 ```
 
 ### 2.3 命名、label、annotation、幂等

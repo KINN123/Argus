@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/client-go/kubernetes/fake"
@@ -229,6 +230,10 @@ func TestRenderMatchesDesignSection22(t *testing.T) {
 	}
 	if n := len(pod.Volumes); n != 2 { // output(PVC) + tmp(emptyDir)
 		t.Errorf("volumes 数量 = %d，期望 2（同 claim 去重后）", n)
+	}
+	// /tmp 上限默认 20Gi（D-86；原 256Mi 编译期常量在真实语料下写满 → Evicted）。
+	if q := tmpVolumeSizeLimit(t, job); q.String() != "20Gi" {
+		t.Errorf("tmp sizeLimit = %s, want 20Gi（D-86 默认）", q.String())
 	}
 	// StorageRO=true 时 claim 级置只读（Profile 的只读存储开关；input 的只读由 mount 级强制）。
 	specRO := sampleSpec()
@@ -559,6 +564,59 @@ func TestSubmitWarnsOnUnboundSecret(t *testing.T) {
 	}
 	if len(logged) != 1 || !strings.Contains(logged[0], "secret_env_unbound") {
 		t.Fatalf("logged = %#v, want a secret_env_unbound warning", logged)
+	}
+}
+
+// tmpVolumeSizeLimit 取渲染结果里 tmp 卷的 emptyDir sizeLimit。
+func tmpVolumeSizeLimit(t *testing.T, job *batchv1.Job) *resource.Quantity {
+	t.Helper()
+	for _, v := range job.Spec.Template.Spec.Volumes {
+		if v.Name == "tmp" {
+			if v.EmptyDir == nil || v.EmptyDir.SizeLimit == nil {
+				t.Fatalf("tmp volume = %+v, want emptyDir with sizeLimit", v)
+			}
+			return v.EmptyDir.SizeLimit
+		}
+	}
+	t.Fatal("tmp volume missing")
+	return nil
+}
+
+// TestTmpSizeLimitOverride 确认部署可用 AG_RUNNER_TMP_SIZE_LIMIT 覆盖 /tmp 上限
+// （D-86：原 256Mi 编译期常量在真实评测语料下写满，Pod 被 kubelet Evicted）。
+// 覆盖优先级：显式 override（executor.Options）> 环境变量 > 默认 20Gi。
+func TestTmpSizeLimitOverride(t *testing.T) {
+	t.Setenv("AG_RUNNER_TMP_SIZE_LIMIT", "1Gi")
+	job, err := Render(sampleSpec())
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if q := tmpVolumeSizeLimit(t, job); q.String() != "1Gi" {
+		t.Errorf("env 覆盖后 tmp sizeLimit = %s, want 1Gi", q.String())
+	}
+
+	// 显式 override（Options → Submit 的渲染路径）优先于环境变量。
+	ex := NewWithNamespace(fake.NewSimpleClientset(), "argus", Options{TmpSizeLimit: "512Mi"})
+	job2, _, err := renderWithWarnings(sampleSpec(), ex.tmpSizeLimit)
+	if err != nil {
+		t.Fatalf("renderWithWarnings: %v", err)
+	}
+	if q := tmpVolumeSizeLimit(t, job2); q.String() != "512Mi" {
+		t.Errorf("Options 覆盖后 tmp sizeLimit = %s, want 512Mi", q.String())
+	}
+}
+
+// TestTmpSizeLimitInvalid 确认非法配置渲染期拒绝（不静默回退默认，§3.4）。
+// 空串 / 纯空白不算非法：按"未设置"处理，回退环境变量或默认值。
+func TestTmpSizeLimitInvalid(t *testing.T) {
+	for _, bad := range []string{"abc", "0", "-1Gi"} {
+		t.Run(bad, func(t *testing.T) {
+			t.Setenv("AG_RUNNER_TMP_SIZE_LIMIT", bad)
+			_, err := Render(sampleSpec())
+			if err == nil || !strings.Contains(err.Error(), "AG_RUNNER_TMP_SIZE_LIMIT") {
+				t.Fatalf("AG_RUNNER_TMP_SIZE_LIMIT=%q: err = %v, want 渲染期拒绝并点名环境变量", bad, err)
+			}
+		})
 	}
 }
 

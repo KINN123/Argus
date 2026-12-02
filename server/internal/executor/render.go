@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path"
 	"regexp"
 	"sort"
@@ -75,8 +76,17 @@ const (
 	// ArgusUID / ArgusGID 是默认运行身份（§2.2、§3.5；E-Q5）。
 	ArgusUID int64 = 10001
 	ArgusGID int64 = 10001
-	// tmpSizeLimit 是 /tmp emptyDir 的上限。
-	tmpSizeLimit = "256Mi"
+	// defaultTmpSizeLimit 是 /tmp emptyDir 上限的默认值（§2.1，D-86）。
+	// 原为 256Mi 编译期常量：真实评测语料（agentx 解 2.1GB）9 分钟即写满，
+	// kubelet 以 Evicted 驱逐 Pod、Task 直接失败（2026-12-02 SHW5）。emptyDir
+	// 上限是写满才占用的护栏、不是预留，默认放宽到 20Gi；部署可用环境变量
+	// AG_RUNNER_TMP_SIZE_LIMIT 覆盖（envTmpSizeLimit）。
+	// 注意：chart values 顶层的 tmpSizeLimit 只作用于控制面 Pod 自己的 /tmp，
+	// 与 Runner 无关——改那里救不了 Runner。
+	defaultTmpSizeLimit = "20Gi"
+	// envTmpSizeLimit 是 /tmp 上限的部署级覆盖入口：argusd 进程读（config.go
+	// 是 env 唯一入口 → executor.Options → 渲染），不注入 Runner 容器。
+	envTmpSizeLimit = "AG_RUNNER_TMP_SIZE_LIMIT"
 	// deadlineGraceSeconds 是 activeDeadlineSeconds 相对平台超时的缓冲（§5.1）。
 	deadlineGraceSeconds = 60
 	// maxJobNameLen 是 DNS-1123 label 上限。
@@ -142,6 +152,13 @@ func Render(spec ports.JobSpec) (*batchv1.Job, error) {
 //     执行层**跳过**该变量并告警，不 fail——"required 且完全没绑定"属于提交期校验
 //     （C-5.1）的责任，执行器不承担。
 func RenderWithWarnings(spec ports.JobSpec) (*batchv1.Job, []string, error) {
+	return renderWithWarnings(spec, "")
+}
+
+// renderWithWarnings 是 RenderWithWarnings 的实现体；tmpOverride 是部署级 /tmp
+// 上限覆盖（executor.Options.TmpSizeLimit，源自 AG_RUNNER_TMP_SIZE_LIMIT），
+// 空 = 退到进程环境变量、再退默认 20Gi（D-86）。
+func renderWithWarnings(spec ports.JobSpec, tmpOverride string) (*batchv1.Job, []string, error) {
 	if err := validateSpec(spec); err != nil {
 		return nil, nil, err
 	}
@@ -189,7 +206,7 @@ func RenderWithWarnings(spec ports.JobSpec) (*batchv1.Job, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	mounts, volumes, err := buildMounts(spec, inputSub, outputSub)
+	mounts, volumes, err := buildMounts(spec, inputSub, outputSub, tmpOverride)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -569,14 +586,43 @@ func buildResources(req domain.ResourceRequest) (corev1.ResourceRequirements, er
 	return corev1.ResourceRequirements{Requests: requests, Limits: limits}, nil
 }
 
+// tmpSizeLimit 解析本次渲染使用的 /tmp emptyDir 上限（§2.1，D-86）：
+// 显式 override（executor.Options）优先，其次进程环境变量 AG_RUNNER_TMP_SIZE_LIMIT，
+// 都没有用默认 20Gi。值必须是 >0 的 K8s quantity；非法值渲染期拒绝
+// （与 cpu/memory、resources.shm quantity 同口径，§3.4），不静默回退默认——
+// 写错的配置要让人看见。
+func tmpSizeLimit(override string) (*resource.Quantity, error) {
+	raw := strings.TrimSpace(override)
+	if raw == "" {
+		raw = strings.TrimSpace(os.Getenv(envTmpSizeLimit))
+	}
+	if raw == "" {
+		raw = defaultTmpSizeLimit
+	}
+	q, err := resource.ParseQuantity(raw)
+	if err != nil {
+		return nil, fmt.Errorf("executor: /tmp 上限 %q 非法（%s，须为正的 K8s quantity，如 20Gi）: %v", raw, envTmpSizeLimit, err)
+	}
+	if q.Sign() <= 0 {
+		return nil, fmt.Errorf("executor: /tmp 上限 %q 必须 >0（%s）", raw, envTmpSizeLimit)
+	}
+	return &q, nil
+}
+
 // buildMounts 渲染三种挂载（附录 B v2 / §3.1）：
 //   - output：读写，subPath = attempts/<n>/runners/<seq>（就是最终落盘位置，D-16）；
 //   - input：只读，subPath = attempts/<n>/input/<seq>（InputDir 为空则不渲染）；
+//   - tmp：可写 emptyDir（配合只读根），上限默认 20Gi、AG_RUNNER_TMP_SIZE_LIMIT 可调（D-86）；
+//   - shm：resources.shm 声明才渲染，memory-backed emptyDir（附录 C）；
 //   - profile_mount：Runner 声明的额外挂载（domain.MountSpec），PVC source；
 //   - shared mounts（D-63）：平台级统一共享挂载，Profile 关闭时不注入。
 //
 // 全部用 PVC + subPath，绝不把 <storage-root> 整体挂进容器（§6.8 第 2 条）。
-func buildMounts(spec ports.JobSpec, inputSub, outputSub string) ([]corev1.VolumeMount, []corev1.Volume, error) {
+func buildMounts(spec ports.JobSpec, inputSub, outputSub, tmpOverride string) ([]corev1.VolumeMount, []corev1.Volume, error) {
+	tmpLimit, err := tmpSizeLimit(tmpOverride)
+	if err != nil {
+		return nil, nil, err
+	}
 	pvc := spec.StoragePVC
 	if pvc == "" {
 		pvc = DefaultStoragePVC
@@ -598,7 +644,7 @@ func buildMounts(spec ports.JobSpec, inputSub, outputSub string) ([]corev1.Volum
 		{
 			Name: "tmp",
 			VolumeSource: corev1.VolumeSource{
-				EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: resourcePtr(tmpSizeLimit)},
+				EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: tmpLimit},
 			},
 		},
 	}
@@ -718,11 +764,6 @@ func buildMounts(spec ports.JobSpec, inputSub, outputSub string) ([]corev1.Volum
 		})
 	}
 	return mounts, volumes, nil
-}
-
-func resourcePtr(q string) *resource.Quantity {
-	v := resource.MustParse(q)
-	return &v
 }
 
 // JobName 生成 DNS-1123 合法的 Job 名（§2.3）：`argus-<task_id>-<attempt>-<seq>`，

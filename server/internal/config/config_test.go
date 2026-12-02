@@ -60,6 +60,9 @@ func TestLoad_Defaults(t *testing.T) {
 	if c.StoragePVC != "argus-storage" {
 		t.Errorf("StoragePVC = %q, 期望 argus-storage（D-41）", c.StoragePVC)
 	}
+	if c.RunnerTmpSizeLimit != "20Gi" {
+		t.Errorf("RunnerTmpSizeLimit = %q, 期望 20Gi（D-86：256Mi 写爆过真实语料）", c.RunnerTmpSizeLimit)
+	}
 	if c.Namespace != "argus" {
 		t.Errorf("Namespace = %q, 期望 argus（D-66）", c.Namespace)
 	}
@@ -86,6 +89,7 @@ func TestLoad_Overrides(t *testing.T) {
 	t.Setenv("AG_ATTEMPT_MAX", "5")
 	t.Setenv("AG_DEPLOY_TIMEOUT", "48h")
 	t.Setenv("AG_RUNNER_TIMEOUT", "8h")
+	t.Setenv("AG_RUNNER_TMP_SIZE_LIMIT", "64Gi")
 	t.Setenv("AG_KUBECONFIG", `D:\kube.yaml`)
 
 	c, err := Load()
@@ -109,6 +113,9 @@ func TestLoad_Overrides(t *testing.T) {
 	}
 	if c.RunnerTimeoutDefault != 8*time.Hour {
 		t.Errorf("RunnerTimeoutDefault = %s", c.RunnerTimeoutDefault)
+	}
+	if c.RunnerTmpSizeLimit != "64Gi" {
+		t.Errorf("RunnerTmpSizeLimit = %q, 期望 64Gi（AG_RUNNER_TMP_SIZE_LIMIT，D-86）", c.RunnerTmpSizeLimit)
 	}
 	if c.Kubeconfig != `D:\kube.yaml` {
 		t.Errorf("Kubeconfig = %q", c.Kubeconfig)

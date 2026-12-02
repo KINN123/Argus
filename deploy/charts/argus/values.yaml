@@ -75,6 +75,10 @@ config:
   storageRoot: /storage-root
   # 空 = 用本 chart 的 PVC 名（persistence.existingClaim 或 <fullname>-storage）
   storagePVC: ""
+  # Runner Job 的 /tmp emptyDir 上限（D-86；原为 argusd 编译期常量 256Mi，真实
+  # 评测语料下会写满 → kubelet Evicted 驱逐 Pod）。注意：本文件底部的顶层
+  # tmpSizeLimit 只作用于控制面 Pod 自己的 /tmp，与本项无关。
+  runnerTmpSizeLimit: 20Gi
   # mock | genet。生产必须 genet。
   deployProvider: genet
   # SSE：心跳与回放窗口（07 §7）
@@ -236,6 +240,9 @@ securityContext:
   capabilities:
     drop: ["ALL"]
 
+# 控制面 Pod 自己的 /tmp 上限（只读根的配套 emptyDir）。
+# **不影响 Runner Job**：Runner 的 /tmp 上限在 config.runnerTmpSizeLimit
+# （AG_RUNNER_TMP_SIZE_LIMIT，默认 20Gi，D-86）。
 tmpSizeLimit: 256Mi
 
 # ---- 调度与可用性 ----
