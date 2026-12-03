@@ -53,7 +53,7 @@ export function LogToolbar({
   onResume?: () => void
   onCopy?: () => void
   copying?: boolean
-  /** 展开为大窗：滚动区脱离 24/28/36rem 内嵌上限（真看日志时不至于每屏只看十几行） */
+  /** 展开为大窗：在弹窗里查看（固定视口、内部滚动），不再把内嵌面板拉高 */
   expanded?: boolean
   onToggleExpand?: () => void
   /** 面板特有的额外动作（下载 .log / 先看最新 …） */
@@ -136,7 +136,7 @@ export function LogToolbar({
             variant="secondary"
             data-testid={`${testIdPrefix}-expand`}
             aria-pressed={expanded ? 'true' : 'false'}
-            title={expanded ? '收起，恢复内嵌高度' : '展开为大窗'}
+            title={expanded ? '关闭大窗，回到内嵌视图' : '在弹窗中查看（固定视口，日志内部滚动）'}
             icon={
               expanded ? (
                 <Minimize2 className="size-3.5" aria-hidden />

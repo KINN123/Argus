@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Banner, ErrorState } from '@/components/ui/states'
+import { Dialog } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useToast } from '@/components/ui/toast'
 import { LogToolbar } from '@/components/app/LogToolbar'
@@ -44,6 +45,10 @@ const LINE_CLASS: Record<LineKind, string> = {
  * 运行中的面板由调用方的 `useLogTail` 按游标**追加**文本（不是整块替换）；
  * 这里只负责：工具条（见 `LogToolbar`）、跟随最新 / 上滚暂停、以及终端本体。
  * 不在这里做虚拟滚动（P0 单次 ≤64KiB）；10k 行以上再上 Virtualizer。
+ *
+ * 「展开」不再把内嵌面板拉高（那样只是把整页撑长，宽度还是原来那一列），
+ * 而是换成产物文件同款 `Dialog size="xl"`：固定视口大窗 + 窗内独立滚动（#203）。
+ * `stretch` 留给本来就位于弹窗里的调用方（产物文本预览），不渲染展开钮。
  */
 export function LogViewer({
   text,
@@ -65,6 +70,8 @@ export function LogViewer({
    * 后端返回 `log_not_ready` 时渲染成黄色等待态（不是红色错误），把这些信息一并给出。
    */
   pending = null,
+  expandTitle,
+  expandDescription,
 }: {
   text: string
   loading?: boolean
@@ -85,22 +92,58 @@ export function LogViewer({
   testIdPrefix?: string
   /** 等待 Pod 就绪的说明（标题 + 可选的 Pod 定位信息行 + 最近事件） */
   pending?: { title: string; lines?: string[]; events?: string[] } | null
+  /** 展开弹窗的标题；缺省用日志文件名（多 Runner 时调用方补上 Runner 名） */
+  expandTitle?: ReactNode
+  /** 展开弹窗的说明（覆盖区间 / 实时状态）；缺省按 coverage + live/ended 拼一句 */
+  expandDescription?: ReactNode
 }) {
   const toast = useToast()
   const lines = useMemo(() => splitLogLines(text), [text])
   const follow = useFollowScroll(text, lines.length > 0)
   const notReady = isLogNotReady(error)
-  // 展开为大窗（issue #190 讨论补充）：内嵌形态下滚动区脱离 28/36rem 上限。
-  // 整页查看器（stretch）本来就吃满高度，不显示展开钮。
+  /**
+   * 「展开」打开的是弹窗（#203）：内嵌面板不再取消高度上限把整页撑长。
+   * 注意展开态下只渲染弹窗里那一份终端——不保留内嵌副本，避免长日志渲染两遍。
+   */
   const [expanded, setExpanded] = useState(false)
+  const dialogOpen = expanded && !stretch
+
+  /**
+   * 弹窗内容在 Radix Portal 的第二次 commit 才挂上（Portal 先 `mounted=false`，layout effect 再置 true），
+   * 父组件的 effect 拿到 ref 时还是 null；用回调 ref 在容器**挂载那一刻**贴底，
+   * 避免大窗从第 1 行开始、要等下一轮日志才跳到底。
+   */
+  const attachScroller = useCallback((node: HTMLDivElement | null) => {
+    follow.ref.current = node
+    if (node) node.scrollTop = node.scrollHeight
+  }, [follow.ref])
+
+  /**
+   * 关闭弹窗时展开按钮是重新挂载的（内嵌面板在展开态被卸载），Dialog 的「焦点还给触发元素」
+   * 因此找不到目标；这里等内嵌面板挂回去后自己把焦点还给展开按钮，键盘用户不会掉到 body。
+   */
+  const panelRef = useRef<HTMLDivElement>(null)
+  const closeDialog = () => {
+    setExpanded(false)
+    requestAnimationFrame(() => {
+      panelRef.current
+        ?.querySelector<HTMLButtonElement>(`[data-testid="${testIdPrefix}-expand"]`)
+        ?.focus({ preventScroll: true })
+    })
+  }
 
   const copyAll = async () => {
     const ok = await copyText(lines.join('\n'))
     toast({ title: ok ? '已复制日志' : '复制失败，请手动选择文本', tone: ok ? 'ok' : 'err' })
   }
 
-  return (
-    <div className={cn('flex min-w-0 flex-col gap-2', stretch && 'min-h-0 flex-1', className)}>
+  const dialogDescription = expandDescription ?? ([
+    coverage ? `覆盖 ${coverage}` : null,
+    live ? '实时追加中' : ended ? 'Task 已结束，日志不再更新' : null,
+  ].filter(Boolean).join(' · ') || undefined)
+
+  const panel = (
+    <div ref={panelRef} className={cn('flex min-w-0 flex-col gap-2', (stretch || dialogOpen) && 'min-h-0 flex-1', className)}>
       <LogToolbar
         testIdPrefix={testIdPrefix}
         source={source}
@@ -114,14 +157,14 @@ export function LogViewer({
         onResume={follow.resume}
         onCopy={text ? () => void copyAll() : undefined}
         expanded={expanded}
-        onToggleExpand={stretch ? undefined : () => setExpanded((v) => !v)}
+        onToggleExpand={stretch ? undefined : dialogOpen ? closeDialog : () => setExpanded(true)}
       />
 
       {error && lines.length === 0 ? (
         notReady ? (
           // #D：Pod 还没起来 / 还没写日志。是「等」不是「错」——黄色、带轮询提示与 Pod 定位信息，
           // 不给「重试」按钮（useLogTail 自己会按拍重拉；点了也只是提前一拍）
-          <div data-testid={`${testIdPrefix}-pending`} role="status">
+          <div data-testid={`${testIdPrefix}-pending`} role="status" className={cn(dialogOpen && 'min-h-0 flex-1 overflow-auto')}>
             <Banner tone="warn" title={pending?.title ?? '等待 Pod 就绪，暂无日志'}>
               <span className="block">
                 runner 的 Pod 尚未就绪或尚未写入日志，面板会自动刷新。
@@ -164,7 +207,7 @@ export function LogViewer({
           <div
             className={cn(
               'relative min-w-0 overflow-hidden rounded-md bg-terminal',
-              stretch && 'flex min-h-0 flex-1 flex-col',
+              (stretch || dialogOpen) && 'flex min-h-0 flex-1 flex-col',
             )}
           >
             {loading && lines.length === 0 ? (
@@ -177,18 +220,16 @@ export function LogViewer({
               <p className="px-4 py-6 text-center text-xs text-log-muted">还没有日志</p>
             ) : (
               <div
-                ref={follow.ref}
+                ref={attachScroller}
                 onScroll={follow.onScroll}
                 data-testid={`${testIdPrefix}-scroller`}
                 className={cn(
                   'overflow-auto px-4 py-3 font-mono text-xs leading-[22px]',
-                  stretch
+                  stretch || dialogOpen
                     ? 'min-h-0 flex-1'
-                    : expanded
-                      ? 'min-h-[70vh]'
-                      : live
-                        ? 'max-h-[28rem]'
-                        : 'max-h-[36rem]',
+                    : live
+                      ? 'max-h-[28rem]'
+                      : 'max-h-[36rem]',
                 )}
                 role="log"
                 aria-live="off"
@@ -250,5 +291,19 @@ export function LogViewer({
         </>
       )}
     </div>
+  )
+
+  if (!dialogOpen) return panel
+
+  return (
+    <Dialog
+      open
+      onClose={closeDialog}
+      size="xl"
+      title={expandTitle ?? (source?.label ? <span className="break-all font-mono text-sm">{source.label}</span> : '日志')}
+      description={dialogDescription}
+    >
+      {panel}
+    </Dialog>
   )
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, Download, Loader2 } from 'lucide-react'
 import { api, isApiClientError } from '@/api'
 import { toApiError } from '@/api/client'
@@ -6,6 +6,7 @@ import type { ApiErrorBody, DeployLogEntry, DeployLogs, DeployPod } from '@/api/
 import { LogToolbar } from '@/components/app/LogToolbar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Dialog } from '@/components/ui/dialog'
 import { Banner, EmptyState, ErrorState } from '@/components/ui/states'
 import { useFollowScroll } from '@/hooks/useFollowScroll'
 import { LOG_POLL_INTERVAL_MS } from '@/hooks/useLogTail'
@@ -150,7 +151,7 @@ export function DeployLogsPanel({
   const [downloading, setDownloading] = useState(false)
   const [downloadNotice, setDownloadNotice] = useState<string | null>(null)
   const [downloadError, setDownloadError] = useState<ApiErrorBody | null>(null)
-  /** 展开为大窗（issue #190 讨论补充）：滚动区脱离 24rem 内嵌上限 */
+  /** 展开为大窗（#203）：在固定视口弹窗里看，日志在窗内独立滚动，不把整页撑长 */
   const [expanded, setExpanded] = useState(false)
   /**
    * 切 Pod 不闪（issue #190 讨论反馈）：data 归属的 Pod + stale-while-revalidate——
@@ -206,6 +207,31 @@ export function DeployLogsPanel({
   }, [selectedPod])
 
   const follow = useFollowScroll(data?.entries.length ?? 0, Boolean(data?.entries.length))
+
+  /**
+   * 弹窗内容在 Radix Portal 的第二次 commit 才挂上，父组件 effect 拿 ref 时为 null；
+   * 用回调 ref 在滚动容器挂载那一刻贴底（展开大窗 / 关闭回内嵌都从最新一行开始）。
+   */
+  const attachScroller = useCallback((node: HTMLDivElement | null) => {
+    follow.ref.current = node
+    if (node) node.scrollTop = node.scrollHeight
+  }, [follow.ref])
+
+  /** 关闭弹窗后把焦点还给重新挂载的展开按钮（同 LogViewer：#203）。 */
+  const panelRef = useRef<HTMLDivElement>(null)
+  const closeDialog = () => {
+    setExpanded(false)
+    requestAnimationFrame(() => {
+      panelRef.current
+        ?.querySelector<HTMLButtonElement>('[data-testid="deploy-log-expand"]')
+        ?.focus({ preventScroll: true })
+    })
+  }
+
+  // Pod 全部回收（或切到没有 Pod 的 Task）时数据源已经没了：收起大窗，别留下一个悬空的弹窗。
+  useEffect(() => {
+    if (pods.length === 0) setExpanded(false)
+  }, [pods.length])
 
   /* ------------------------------------------------------ 首屏：全量（或 tail） */
   useEffect(() => {
@@ -405,8 +431,8 @@ export function DeployLogsPanel({
   const gaps = data.gaps.filter((gap) => gap.pod === selectedPod)
   const lineCount = data.entries.reduce((sum, entry) => sum + entry.line_count, 0)
 
-  return (
-    <div className="flex flex-col gap-2 px-5 py-4">
+  const panel = (
+    <div ref={panelRef} className={cn('flex flex-col gap-2', expanded ? 'min-h-0 flex-1' : 'px-5 py-4')}>
       {error ? (
         <p role="alert" className="text-xs text-danger-text">
           {error.code}：{stripErrorCodePrefix(error.code, error.message)}（日志已保留，下一轮自动重试）
@@ -498,7 +524,7 @@ export function DeployLogsPanel({
         onPause={() => follow.setFollowing(false)}
         onResume={follow.resume}
         expanded={expanded}
-        onToggleExpand={() => setExpanded((v) => !v)}
+        onToggleExpand={expanded ? closeDialog : () => setExpanded(true)}
       >
         <span className="mr-1 text-xs tabular-nums text-fg-3">
           {lineCount} 行{data.truncated ? ' · 还有更多' : ''}
@@ -516,14 +542,14 @@ export function DeployLogsPanel({
         </Button>
       </LogToolbar>
 
-      <div className="overflow-hidden rounded-md bg-terminal">
+      <div className={cn('overflow-hidden rounded-md bg-terminal', expanded && 'flex min-h-0 flex-1 flex-col')}>
         <div
-          ref={follow.ref}
+          ref={attachScroller}
           onScroll={follow.onScroll}
           data-testid="deploy-log-scroller"
           className={cn(
             'overflow-auto px-3 py-2 pb-3 transition-opacity',
-            expanded ? 'min-h-[70vh]' : 'max-h-[24rem]',
+            expanded ? 'min-h-0 flex-1' : 'max-h-[24rem]',
             switching && 'opacity-60',
           )}
         >
@@ -573,5 +599,23 @@ export function DeployLogsPanel({
         ) : null}
       </div>
     </div>
+  )
+
+  if (!expanded) return panel
+
+  return (
+    <Dialog
+      open
+      onClose={closeDialog}
+      size="xl"
+      title="服务 Pod 日志"
+      description={selectedPod ? (
+        <span className="break-all font-mono text-xs">
+          {selectedPod}{selectedContainer ? ` / ${selectedContainer}` : ''}
+        </span>
+      ) : undefined}
+    >
+      {panel}
+    </Dialog>
   )
 }
