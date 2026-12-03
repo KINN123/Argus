@@ -115,3 +115,72 @@ test('⑤ 终态 Task：停止轮询并在面板标注「Run 已结束，日志�
   await page.waitForTimeout(3_400)
   await expect(page.getByTestId('runner-log-appended')).toHaveCount(0)
 })
+
+/**
+ * #206：日志端点单次 ≤64 KiB，终态必须续读到 EOF。以前首屏只读第一块，
+ * 长日志会静默少掉大半。这里用 mock 重写 getRunnerLogs，按 64 KiB 分页返回。
+ */
+async function mockPagedLog(page: import('@playwright/test').Page, text: string): Promise<void> {
+  await page.evaluate(async (payload) => {
+    const mod = (await import('/src/api/mock.ts')) as unknown as {
+      mockApi: {
+        getRunnerLogs: (taskId: string, seq: number, opts?: { offset?: number }) => Promise<{
+          text: string
+          offset: number
+          coverage: null
+        }>
+      }
+    }
+    mod.mockApi.getRunnerLogs = async (_taskId, _seq, opts = {}) => {
+      const offset = Math.max(0, opts.offset ?? 0)
+      const chunk = payload.slice(offset, offset + 65_536)
+      return { text: chunk, offset: offset + chunk.length, coverage: null }
+    }
+  }, text)
+}
+
+test('⑥ 终态长日志自动续读到 EOF：不再停在 64 KiB', async ({ page }) => {
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  await page.goto('/tasks/t-20261105-0006')
+  await expect(page.getByTestId('task-result-panel')).toBeVisible({ timeout: 20_000 })
+
+  // 3000 行 × ~45 字符 ≈ 135 KB，需要 3 个 64 KiB 分页
+  const lines = Array.from(
+    { length: 3000 },
+    (_, index) => `[00:00:${String(index % 60).padStart(2, '0')}] line ${index + 1} input_len=${index * 7} tokens/s=1200`,
+  )
+  await mockPagedLog(page, lines.join('\n'))
+
+  await page.getByRole('tab', { name: '日志', exact: true }).click()
+  await expect(page.getByTestId('runner-log-line')).toHaveCount(3000, { timeout: 20_000 })
+  await expect(page.getByTestId('runner-log-truncated')).toHaveCount(0)
+})
+
+test('⑦ 超过 2 MB：只加载前 2 MB 并明确提示完整文件入口', async ({ page }) => {
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  await page.goto('/tasks/t-20261105-0006')
+  await expect(page.getByTestId('task-result-panel')).toBeVisible({ timeout: 20_000 })
+
+  // 每块一行（64 KiB），2 MB 需要 32 块；只渲染几十行，避免测试本身被 DOM 拖慢
+  await mockPagedLog(page, `${'x'.repeat(65_535)}\n`.repeat(34))
+
+  await page.getByRole('tab', { name: '日志', exact: true }).click()
+  await expect(page.getByTestId('runner-log-truncated')).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByTestId('runner-log-truncated')).toContainText('前 2 MB')
+  await expect(page.getByTestId('runner-log-truncated').getByRole('link', { name: '打开完整日志' })).toBeVisible()
+})
+
+test('⑧ 回车进度刷新按终端语义折叠，并明确提示折叠次数', async ({ page }) => {
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  await page.goto('/tasks/t-20261105-0006')
+  await expect(page.getByTestId('task-result-panel')).toBeVisible({ timeout: 20_000 })
+
+  await mockPagedLog(page, 'progress 10%\rprogress 50%\rprogress 100%\nnext line')
+  await page.getByRole('tab', { name: '日志', exact: true }).click()
+
+  await expect(page.getByTestId('runner-log-line')).toHaveCount(2)
+  await expect(page.getByTestId('runner-log-folded')).toContainText('折叠 2 次')
+  await expect(page.getByTestId('runner-log-folded')).toContainText('下载仍是原始文件')
+})
+
+

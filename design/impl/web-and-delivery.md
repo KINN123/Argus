@@ -239,10 +239,10 @@ const onFrame = (e: Envelope) => {
 | 项 | 做法 |
 |---|---|
 | 定位 | 以 `task_id + attempt_no + runner_seq` 为唯一定位（Cache key `logs(taskId, n, seq, offset)`），切换节点/attempt 时 `AbortController.abort()` 上一路请求；不走"客户端拼文件 path"的形态 |
-| 跟随 / 分页 | 首屏 `?tail=2000&follow=1`（`AG_LOG_TAIL_LINES`）；向上翻页与终态读取用 `?offset=&limit=`（单次 ≤ 64KiB 行数，C-12）；`follow` 走 `text/plain` + `ReadableStream` 逐块追加，`task.finished` 或 Tab 隐藏时停跟 |
-| 虚拟滚动 | 10k 行以上启用 `useVirtualizer`（固定行高 20px）；20k 行以上只保留"尾部跟随"，向上滚动触发向前分段加载 |
+| 跟随 / 分页 | 首屏 `?tail=2000&follow=1`（`AG_LOG_TAIL_LINES`）；向上翻页与终态读取用 `?offset=&limit=`（单次 ≤ 64KiB，C-12）；**前端按 `X-Log-Offset` 续读到 EOF**：终态一次读全（≤2 MB，超过时面板明确提示并给完整文件入口，不静默停在第一块，见 #206）；运行中追历史积压在同一轮里连续读满块，不按 3s/块慢慢爬；`follow` 走 `text/plain` + `ReadableStream` 逐块追加，`task.finished` 或 Tab 隐藏时停跟 |
+| 虚拟滚动 | 10k 行以上启用 `useVirtualizer`（固定行高 20px）；20k 行以上只保留"尾部跟随"，向上滚动触发向前分段加载。当前终态 ≤2 MB 一次读入（与产物文本预览同口径），虚拟滚动仍是待补项 |
 | 高亮与宽行 | 行首模式匹配 restart/gap/ERROR 等；正文 `white-space: pre`，长行在终端内**横向滚动**，不强制 `break-all` 把宽日志折成难以扫读的多行；「展开」打开与产物文件同款的 `Dialog size="xl"` 大窗（高 `100vh-3rem`、宽至 1400px），日志在窗内独立滚动，**不再取消内嵌高度上限把整页撑长**（#203）；Esc / 遮罩 / × 关闭回到内嵌面板，跟随最新在窗内继续生效 |
-| TQDM / 终端控制字符 | 展示前经 `lib/log-text.ts` 归一化：CRLF 仍视为换行；单独 `\r` 视为同一逻辑行的进度刷新，**只保留最后一次刷新**；剥离 ANSI 颜色/光标序列与退格控制符。TQDM 行打 `data-log-progress=tqdm`。轮询增量按 offset 原文直接拼接，绝不在 `\r` 前臆造 `\n`。复制使用归一化文本，下载始终是原始文件 |
+| TQDM / 终端控制字符 | 展示前经 `lib/log-text.ts` 归一化：CRLF 仍视为换行；单独 `\r` 视为同一逻辑行的进度刷新，**只保留最后一次刷新**，面板标注折叠次数（否则会被误读成"比原文件少行"）；剥离 ANSI 颜色/光标序列与退格控制符。TQDM 行打 `data-log-progress=tqdm`。轮询增量按 offset 原文直接拼接，绝不在 `\r` 前臆造 `\n`。复制使用归一化文本，下载始终是原始文件 |
 | 部署 Pod 日志 | deploy Runner 的日志视图分「Runner 日志 / 服务 Pod 日志」。Pod 页签来自 deploy runner 产物目录的 `pods.json`（name / role / node / restarts / 日志区间，§7.2），一个 Pod 一个页签，**不合并**；多容器再分容器页签；角标显示重启次数，restart/gap/collection stopped 显式标记 |
 | 宣告 | 运行中页头 `.live-dot` + "追加中"；每份日志显示覆盖区间（`08:12:03 – 09:40:11`），与"测试期间仍在追加"文案（§8.1） |
 

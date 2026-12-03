@@ -28,3 +28,18 @@ export function splitLogLines(text: string): string[] {
   // CRLF 是换行，不是进度刷新；先归一化再处理单独的 CR。
   return text.replace(/\r\n/g, '\n').split('\n').map(normalizeLogLine)
 }
+
+/**
+ * 预览里被折叠掉的 `\r` 刷新次数（只用于向用户解释"为什么比原文件行少"）。
+ * 与 `normalizeLogLine` 同一口径：一行里 N 个非空 revision 只展示最后一个，折叠 N-1 次。
+ */
+export function countFoldedRevisions(text: string): number {
+  if (!text.includes('\r')) return 0
+  let folded = 0
+  for (const line of text.replace(/\r\n/g, '\n').split('\n')) {
+    const revisions = line.split('\r').filter((part) => part.length > 0).length
+    if (revisions > 1) folded += revisions - 1
+  }
+  return folded
+}
+

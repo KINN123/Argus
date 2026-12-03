@@ -51,6 +51,7 @@ export function RunnerLogPanel({ task, runner, live }: { task: TaskDetail; runne
           ended={!runnerLive}
           lastUpdatedAt={logs.lastUpdatedAt}
           appended={logs.appended}
+          truncated={logs.truncated}
           onRetry={logs.reload}
           source={{ label: 'stdout.log', href: logPath ? fileViewerUrl(task.id, { path: logPath, seq: runner.seq }, window.location.search) : undefined, testId: 'runner-log-link' }}
           expandTitle={`${runner.name} · 日志`}
