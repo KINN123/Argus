@@ -28,8 +28,10 @@
 #     **不写明文 key**，退出时再删掉该临时配置 —— 所以 key 不落日志、不留临时配置。
 #
 # 产物写到 /workspace/output（可用 AG_OUTPUT_DIR 覆盖）：
-#   result.json（本 Runner 产物；产物契约三选一 D-74：result.json/html/csv 至少其一，本 Runner 选 result.json）、logs/sla.log、raw/、sla_out/（工具原生产物：sla_summary.json、
-#   sla_points.csv、run.log、aisbench_all.log、points/**）
+#   result.json（平台长表）、result.html（可读阶梯报告）、result.csv（与阶梯表同列同序）、
+#   logs/sla.log、raw/、sla_out/（工具原生产物：sla_summary.json、sla_points.csv、run.log、
+#   aisbench_all.log、points/**）
+#   产物契约三选一（D-74）本 Runner 三个都出：机器消费看 json，人先看 html，横比/二次处理用 csv。
 #
 # 指标口径（附录 A / openapi `ResultMetric`：名字只放指标，统计量与单位走字段）：
 #   sla_max_concurrency（count/count, labels.scope=search）
@@ -53,7 +55,7 @@
 # =============================================================================
 set -uo pipefail   # 不用 -e：任何一步失败也要把 result.json 写出来（§5.9）
 
-VERSION="0.6.0"
+VERSION="0.8.0"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 LOG_DIR="${OUT}/logs"
 RAW_DIR="${OUT}/raw"
@@ -83,6 +85,10 @@ START_EPOCH="$(date +%s)"
 
 is_uint() { case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
 num_or() { if is_uint "$1"; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
+# 「一行一个值」→ JSON 数组：metrics 端点里有 : / ? = &，用 JSON 交给工具比逗号拼接稳。
+json_array() {
+  python3 -c 'import json,sys; print(json.dumps([line.strip() for line in sys.stdin if line.strip()], ensure_ascii=False))'
+}
 
 usage() {
   cat >&2 <<'EOF'
@@ -97,6 +103,9 @@ usage() {
   {"start":1,"max":256,"max_probes":20,"tolerance":1,"max_bisect":5}
   {"request_rate":3}                             0=不限速
   {"dataset_type":"prefix_cache"|"normal","prefix_num":1,"repeat_rate":"90%","seed":1,"dp":1}
+  {"metrics_info":["http://10.3.4.1:8090/metrics","http://10.3.4.2:8091/metrics"]}
+                                                 命中率采集端点（完整 URL；PD 分离时填各 P 节点，
+                                                 逐端点 + 合计都进结果；缺省用被测服务 host:port）
 
 数据与环境:
   {"dataset":"/path/a.jsonl","dataset_path":"/path/datasets"}
@@ -134,6 +143,7 @@ write_result() {
   AG_REQUEST_RATE="${REQUEST_RATE}" AG_DATASET_TYPE="${DATASET_TYPE}" \
   AG_DATASET="${DATASET}" AG_DATASET_PATH="${DATASET_PATH}" AG_WORK_PATH="${WORK_PATH}" \
   AG_AISBENCH_CMD="${AISBENCH_CMD}" AG_SLA_LIST="$(printf '%s\n' ${SLA_ITEMS[@]+"${SLA_ITEMS[@]}"})" \
+  AG_METRICS_LIST="$(printf '%s\n' ${METRICS_INFO_ITEMS[@]+"${METRICS_INFO_ITEMS[@]}"})" \
   python3 - <<'PYRESULT'
 import hashlib
 import json
@@ -341,6 +351,22 @@ if selected is not None:
         })
     else:
         hit_note = str(selected.get("hit_rate_note") or "").strip()
+    # 逐端点命中率（metrics_info）：labels.endpoint = 端点标签（host:port），与聚合那条
+    # （不带 endpoint）并存。PD 分离时用来确认每个 P 节点都吃到了流量。
+    by_endpoint = selected.get("hit_rate_by_endpoint") or {}
+    for endpoint, rates in sorted(by_endpoint.items()):
+        if not isinstance(rates, dict):
+            continue
+        for scope, rate_key in (("hbm", "hbm_hit_rate"), ("external", "ext_hit_rate")):
+            percent = rates.get(rate_key)
+            if isinstance(percent, (int, float)) and not isinstance(percent, bool):
+                metrics.append({
+                    "name": "hit_rate",
+                    "value": round(float(percent) * 100, 2),
+                    "unit": "percent",
+                    "statistic": "mean",
+                    "labels": dict(label, scope=scope, endpoint=str(endpoint)),
+                })
 
 # 4) 探测点数
 if isinstance(summary, dict):
@@ -378,6 +404,7 @@ def tail_truncate(path, limit):
 
 candidates = [
     "result.html",
+    "result.csv",
     "sla_out/sla_summary.json",
     "sla_out/sla_points.csv",
     "sla_out/run.log",
@@ -452,6 +479,10 @@ if peak_degraded:
     notes.append("output_throughput 取自降级点（该点实测并发低于目标并发，吞吐对应的是更低的实际并发）")
 if hit_note:
     notes.append("hit_rate 未提供：" + hit_note)
+metric_endpoints = [line for line in env("AG_METRICS_LIST").splitlines() if line.strip()]
+if len(metric_endpoints) > 1:
+    notes.append("metrics 端点（metrics_info）：" + "；".join(metric_endpoints)
+                 + "——逐端点命中率在 metrics 的 labels.endpoint 上，聚合值不带 endpoint")
 if missing:
     notes.append("未写入的指标：" + "；".join(missing))
 if truncated:
@@ -496,6 +527,7 @@ workload = {
     "dataset_path": env("AG_DATASET_PATH"),
     "work_path": env("AG_WORK_PATH"),
     "aisbench_cmd": env("AG_AISBENCH_CMD"),
+    "metrics_info": [line for line in env("AG_METRICS_LIST").splitlines() if line.strip()],
 }
 workload = {key: value for key, value in workload.items() if value not in (None, "", [])}
 
@@ -569,7 +601,7 @@ hard_fail() {
 # 白名单（与 runner.yaml.parameters 一一对应）：
 PARSED_KEYS="input_len output_len data_num start max max_probes tolerance max_bisect \
 request_rate dataset_type prefix_num repeat_rate seed dp dataset dataset_path work_path \
-aisbench_cmd aisbench_extra_args point_timeout prefix_warmup no_stream"
+aisbench_cmd aisbench_extra_args point_timeout prefix_warmup no_stream metrics_info"
 
 parse_params_file() {
   local file="$1"
@@ -581,9 +613,9 @@ parse_params_file() {
 import json
 import sys
 
-KNOWN = set("""sla input_len output_len data_num start max max_probes tolerance max_bisect
+KNOWN = set("""sla metrics_info input_len output_len data_num start max max_probes tolerance max_bisect
 request_rate dataset_type prefix_num repeat_rate seed dp dataset dataset_path work_path
-aisbench_cmd aisbench_extra_args point_timeout prefix_warmup no_stream""".split())
+aisbench_cmd aisbench_extra_args point_timeout prefix_warmup no_stream metrics_info""".split())
 
 path = sys.argv[1]
 with open(path, "r", encoding="utf-8") as handle:
@@ -612,6 +644,29 @@ with open(path, "r", encoding="utf-8") as handle:
                         print("输入第 %d 行：sla 的每条约束必须是字符串" % lineno, file=sys.stderr)
                         raise SystemExit(2)
                     print("SLA\t%s" % item)
+            elif key == "metrics_info":
+                # metrics 端点列表（完整 URL 或 host:port）；逐项输出，由 shell 侧收进数组。
+                items = value if isinstance(value, list) else [value]
+                if not items:
+                    continue
+                for item in items:
+                    text = str(item).strip()
+                    if not text:
+                        continue
+                    if any(ch.isspace() for ch in text):
+                        print("输入第 %d 行：metrics_info 的每一项不能含空白：%r" % (lineno, text),
+                              file=sys.stderr)
+                        raise SystemExit(2)
+                    if "@" in text:
+                        print("输入第 %d 行：metrics_info 不支持带凭据的 URL（user:pass@host）："
+                              "凭据只走环境变量（§12.4），本 Runner 也不支持给 metrics "
+                              "端点鉴权" % lineno, file=sys.stderr)
+                        raise SystemExit(2)
+                    if not (text.startswith(("http://", "https://")) or ":" in text):
+                        print("输入第 %d 行：metrics_info 需要 http(s):// 开头的 URL 或 host:port，"
+                              "收到 %r" % (lineno, text), file=sys.stderr)
+                        raise SystemExit(2)
+                    print("METRICS_INFO\t%s" % text)
             elif isinstance(value, bool):
                 print("%s\t%s" % (key.upper(), "true" if value else "false"))
             elif isinstance(value, (int, float, str)):
@@ -632,6 +687,7 @@ PYPARSE
     val="${val%$'\r'}"   # 防御：Windows 上自测时 python 可能写出 CRLF
     case "${key}" in
       SLA)                 SLA_ITEMS+=("${val}") ;;
+      METRICS_INFO)        METRICS_INFO_ITEMS+=("${val}") ;;
       AISBENCH_EXTRA_ARGS) AISBENCH_EXTRA="${val}" ;;   # shell 侧变量名与 jsonl 键不同
       # 同类：jsonl 键 → shell 侧变量名不同，漏了映射会**静默丢参数**
       # （v2 重构引入：start/max 一直被丢，阶梯永远从 1 开始——容器冒烟复现后修复）
@@ -647,6 +703,7 @@ PYPARSE
 URL=""; MODEL_NAME=""; MODEL_PATH=""
 INPUT_LEN=""; OUTPUT_LEN=""; DATA_NUM=""
 SLA_ITEMS=()
+METRICS_INFO_ITEMS=()
 START_C=""; MAX_C=""; MAX_PROBES=""; TOLERANCE=""; MAX_BISECT=""
 REQUEST_RATE=""; DATASET_TYPE=""; PREFIX_NUM=""; REPEAT_RATE=""; SEED=""; DP=""
 DATASET=""; DATASET_PATH=""
@@ -805,6 +862,14 @@ add_opt --aisbench-cmd "${AISBENCH_CMD}"
 add_opt --aisbench-extra-args "${AISBENCH_EXTRA}"
 add_opt --point-timeout "${POINT_TIMEOUT}"
 add_opt --prefix-warmup "${PREFIX_WARMUP}"
+# metrics_info：完整 URL 列表（PD 分离时各 P 节点的 metrics 端口/路径可能不同）。
+METRICS_JSON="$(printf '%s\n' ${METRICS_INFO_ITEMS[@]+"${METRICS_INFO_ITEMS[@]}"} | json_array)"
+if [ "${METRICS_JSON}" != "[]" ]; then
+  CMD+=(--metrics-info "${METRICS_JSON}")
+  log "metrics 端点（metrics_info，${#METRICS_INFO_ITEMS[@]} 个）：${METRICS_INFO_ITEMS[*]}"
+else
+  log "metrics 端点：未指定 → 用被测服务的 host:port（PD 分离时请填 metrics_info）"
+fi
 for item in ${SLA_ITEMS[@]+"${SLA_ITEMS[@]}"}; do CMD+=(--sla "${item}"); done
 if [ "${NO_STREAM}" = "true" ]; then CMD+=(--no-stream); fi
 # dataset 与「每点换 seed 现生成数据集」互斥：工具在 seed_per_point（默认开）下会忽略 dataset
@@ -946,15 +1011,16 @@ log "结论：status=${STATUS} code=${CODE:-<无>} rc=${RC} ${REASON}"
 AG_TOOL_VERSION="$(sed -n 's/.*"tool": "aisbench-sla \([^"]*\)".*/\1/p' "${SLA_OUT}/sla_summary.json" 2>/dev/null | head -n1)"
 export AG_TOOL_VERSION
 
-# --- 观察面：result.html 阶梯对比报告（自包含 HTML，浏览器直开）-------------------
-# 数据源是已校验的 sla_summary.json（run.sh 的 PYRESULT 已确认可解析）；
+# --- 观察面：result.html（可读阶梯报告）+ result.csv（同列同序的 CSV）-------------
+# 两个文件都从已校验的 sla_summary.json 渲出来（run.sh 的 PYRESULT 已确认可解析）。
+# 趋势图/阶梯表的数据面 = result.csv（平台 CSV 页直接读），全列原始值仍在 sla_out/。
 # 失败只告警不终止——报告是观察面，不能影响 result.json 的产出与退出码。
 AG_DURATION_MS="$(( $(date +%s) - START_EPOCH ))" \
 AG_RUNNER_VERSION="${VERSION}" AG_TASK_ID="${TASK_ID}" AG_ATTEMPT="${ATTEMPT_NO}" \
 AG_RUNNER_SEQ="${RUNNER_SEQ}" \
 python3 /runner/report.py --summary "${SLA_OUT}/sla_summary.json" --out "${OUT}" \
-  && log "已生成 result.html 阶梯报告" \
-  || log "警告：result.html 生成失败（不影响 result.json 与退出码）"
+  && log "已生成 result.html 与 result.csv" \
+  || log "警告：result.html / result.csv 生成失败（不影响 result.json 与退出码）"
 
 if ! AG_STATUS="${STATUS}" AG_CODE="${CODE}" AG_REASON="${REASON}" \
      AG_RETRYABLE="${RETRYABLE}" AG_RC="${RC}" AG_EXTRA_NOTE="" write_result; then
@@ -965,5 +1031,5 @@ if ! AG_STATUS="${STATUS}" AG_CODE="${CODE}" AG_REASON="${REASON}" \
   exit 2
 fi
 
-log "产物：${SLA_OUT}（sla_summary.json / sla_points.csv / run.log / aisbench_all.log / points/**）"
+log "产物：result.json / result.html / result.csv + ${SLA_OUT}（sla_summary.json / sla_points.csv / run.log / aisbench_all.log / points/**）"
 exit "${EXIT_CODE}"

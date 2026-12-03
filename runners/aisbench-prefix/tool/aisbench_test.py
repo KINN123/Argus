@@ -236,39 +236,60 @@ def modify_aisbench_api(concurrency, output_len, request_rate_param=None):
         os.path.join(cfg_dir, "vllm_api_chat_temp.py")
     )
 
-def _fetch_pod_metrics(pod):
-    if pod.startswith('['):
-        # IPv6 格式: [ip]:port
-        ip = pod.split(']:')[0][1:]
-        port = pod.split(']:')[1]
-    elif pod.count(':') > 1:
-        # IPv6 格式无方括号: ip:port
-        ip, port = pod.rsplit(':', 1)
-    else:
-        # IPv4 格式: ip:port
-        ip, port = pod.split(":")
-    query_token, query_external = get_prefix_queries_total(ip, port)
-    hit_token, hit_external = get_prefix_hits_total(ip, port)
-    return pod, query_token, query_external, hit_token, hit_external
+def _endpoint_labels(endpoints):
+    """端点 → 展示标签（host:port）；同 host:port 不同 path 时后者带 path。
 
-def get_pod_metrics_info(pod_info):
+    在并发抓取**之前**按给定顺序算好：否则标签取决于线程完成顺序，同一份输入
+    两次跑可能得到不同的 labels.endpoint（报告/result.json 不稳定）。"""
+    labels, used = {}, set()
+    for endpoint in endpoints:
+        label = endpoint_label(endpoint)
+        if label in used:
+            label = endpoint_label(endpoint, with_path=True)
+        used.add(label)
+        labels[endpoint] = label
+    return labels
+
+def _fetch_pod_metrics(endpoint, label):
+    """抓一个 metrics 端点的计数器；返回 (端点, 标签, queries, queries_ext, hits, hits_ext)。
+
+    端点是**完整 URL 或 host:port**（见 cal_prefix_hit_rate.normalize_metrics_endpoint）；
+    标签取 host:port，供报告里按端点分开展示（URL 太长，放表头会撑爆）。
+    """
+    query_token, query_external = get_prefix_queries_total(endpoint)
+    hit_token, hit_external = get_prefix_hits_total(endpoint)
+    return endpoint, label, query_token, query_external, hit_token, hit_external
+
+def get_pod_metrics_info(endpoints):
+    """并发抓取所有 metrics 端点 → (queries, queries_ext, hits, hits_ext, labels)。
+
+    字典以**端点**为键（同一 host:port 不同路径也能区分），labels 给展示用标签。"""
     query_tokens, query_tokens_external, hit_tokens, hit_tokens_external = {}, {}, {}, {}
-    with ThreadPoolExecutor(max_workers=len(pod_info)) as executor:
-        futures = [executor.submit(_fetch_pod_metrics, pod) for pod in pod_info]
+    labels = _endpoint_labels(endpoints)
+    with ThreadPoolExecutor(max_workers=max(1, len(endpoints))) as executor:
+        futures = [executor.submit(_fetch_pod_metrics, endpoint, labels[endpoint])
+                   for endpoint in endpoints]
         for future in as_completed(futures):
-            pod, q_n, q_e, h_n, h_e = future.result()
-            query_tokens[pod] = q_n
-            query_tokens_external[pod] = q_e
-            hit_tokens[pod] = h_n
-            hit_tokens_external[pod] = h_e
-    return query_tokens, query_tokens_external, hit_tokens, hit_tokens_external
+            endpoint, label, q_n, q_e, h_n, h_e = future.result()
+            query_tokens[endpoint] = q_n
+            query_tokens_external[endpoint] = q_e
+            hit_tokens[endpoint] = h_n
+            hit_tokens_external[endpoint] = h_e
+    return query_tokens, query_tokens_external, hit_tokens, hit_tokens_external, labels
 
 def cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tokens_external, query_tokens_new,
-                        query_tokens_external_new, hit_tokens_new, hit_tokens_external_new, phase="full"):
+                        query_tokens_external_new, hit_tokens_new, hit_tokens_external_new, phase="full",
+                        labels=None):
     # 【本地改动】加 phase 参数并把结果同时发一份 JSON 到 sidecar：
     # 打屏的那张表是给人看的（对齐宽度、`0.00%` 字符串），Runner 的 result.json
     # 不该靠正则解析它。原始增量（hits/queries）与 skipped_pods 都在这里emit，
     # 命中率与「没有指标」的原因由 summarize.py 统一判口径。
+    #
+    # 2026-12（metrics_info）：rows 里带 level 字段——
+    #   level=engine → 某端点的某个 dp 引擎（scope="<端点>/engineN"）
+    #   level=pod    → 某端点自己的汇总（scope="<端点>"），**聚合分开展示**用
+    #   level=all    → 所有端点的合计（scope="ALL_PODS"）
+    labels = labels or {}
     if not query_tokens:
         logging.warning("No prefix cache metrics found.")
         prefix_env.emit("hit", phase=phase, concurrency=EFFECTIVE_BATCH_SIZE,
@@ -299,23 +320,24 @@ def cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tok
     # 把最重要的那个指标一起牺牲了。现在：hbm 四项齐 → 就出 hbm 命中率；
     # external 四项齐 → 才出 external 列（否则 sidecar 标 external_available=false）。
     for pod, engines in sorted(query_tokens.items()):
+        label = labels.get(pod, pod)
         hbm_pair = [query_tokens.get(pod), hit_tokens.get(pod),
                     query_tokens_new.get(pod), hit_tokens_new.get(pod)]
         ext_pair = [query_tokens_external.get(pod), hit_tokens_external.get(pod),
                     query_tokens_external_new.get(pod), hit_tokens_external_new.get(pod)]
         if not all(hbm_pair):
-            skipped_pods.append(pod)
+            skipped_pods.append(label)
             continue
         engine_ids = set(engines)
         if any(set(metric) != engine_ids for metric in hbm_pair[1:]):
-            skipped_pods.append(pod)
+            skipped_pods.append(label)
             continue
         external_ok = all(ext_pair) and all(set(metric) == engine_ids for metric in ext_pair[1:])
 
         # 按 engine_id 升序遍历，为每个 engine 单独生成一行
         engine_rows = []
         for engine_id in sorted(engine_ids):
-            engine_scope = f"{pod}/engine{engine_id}"
+            engine_scope = f"{label}/engine{engine_id}"
             engine_hbm_queries = query_tokens_new[pod][engine_id] - query_tokens[pod][engine_id]
             engine_hbm_hits = hit_tokens_new[pod][engine_id] - hit_tokens[pod][engine_id]
             if external_ok:
@@ -328,13 +350,14 @@ def cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tok
             engine_rows.append(build_row(engine_scope, engine_hbm_hits, engine_hbm_queries,
                                          engine_external_hits, engine_external_queries))
             metric_rows.append({
+                "level": "engine",
                 "scope": engine_scope,
                 "hbm_hits": engine_hbm_hits, "hbm_queries": engine_hbm_queries,
                 "external_hits": engine_external_hits, "external_queries": engine_external_queries,
                 "external_available": external_ok,
             })
 
-        # 合并当前 POD 下所有 engine_id 的指标增量，用于 ALL_PODS 汇总
+        # 合并当前 POD 下所有 engine_id 的指标增量，用于端点汇总与 ALL_PODS 汇总
         pod_hbm_queries = sum(query_tokens_new[pod][engine_id] - query_tokens[pod][engine_id]
                               for engine_id in engine_ids)
         pod_hbm_hits = sum(hit_tokens_new[pod][engine_id] - hit_tokens[pod][engine_id]
@@ -346,6 +369,19 @@ def cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tok
                                     - hit_tokens_external[pod][engine_id] for engine_id in engine_ids)
         else:
             pod_external_queries = pod_external_hits = 0
+
+        # 【2026-12 metrics_info】端点自己的汇总行：报告里「按 metrics 端点分开展示」
+        # 直接用这一行（level=pod），不必让读者把 engine 行自己加总。
+        engine_rows.append(build_row(f"{label} 合计", pod_hbm_hits, pod_hbm_queries,
+                                     pod_external_hits, pod_external_queries))
+        metric_rows.append({
+            "level": "pod",
+            "scope": label,
+            "endpoint": label,
+            "hbm_hits": pod_hbm_hits, "hbm_queries": pod_hbm_queries,
+            "external_hits": pod_external_hits, "external_queries": pod_external_queries,
+            "external_available": external_ok,
+        })
 
         # 每个 POD 按 engine 升序输出，POD 之间用分隔线隔开
         pod_sections.append(engine_rows)
@@ -368,6 +404,7 @@ def cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tok
     # 【本地改动】给 Runner 的结构化副本（phase + 本阶段实际 batch_size 一起给）。
     any_external = any(row.get("external_available") for row in metric_rows)
     metric_rows.append({
+        "level": "all",
         "scope": "ALL_PODS",
         "hbm_hits": total_hbm_hits, "hbm_queries": total_hbm_queries,
         "external_hits": total_external_hits, "external_queries": total_external_queries,
@@ -568,14 +605,32 @@ if __name__ == '__main__':
     ais_bench_cmd = generate_aisbench_command(DEFAULT_PERFORMANCE_TEST)
     logging.info(f"test start, use command: {ais_bench_cmd}")
 
-    # 【本地改动】命中率快照的节点默认值：上游用 HOST_IP+":"+HOST_PORT，
-    # 但 HOST_IP 在「用 url 字段寻址」时是被刻意写成 localhost 的（规避 ais_bench 的
-    # host_ip 必须是 IP 的校验），拿它去抓 /metrics 会永远抓不到。改用真实 host:port。
-    if not POD_INFO:
-        pod_info = [POD_INFO_DEFAULT]
+    # 【本地改动】命中率快照的端点：
+    #   1) metrics_info（AGP_METRICS_INFO，完整 URL / host:port 的 JSON 数组）优先 ——
+    #      PD 分离时各 P 节点的 metrics 往往在不同端口/路径；
+    #   2) 旧的 POD_INFO（AGP_POD_INFO="ip:port,ip:port"）仍然兼容；
+    #   3) 都没有才用被测服务的真实 host:port（上游用 HOST_IP/HOST_PORT，而 HOST_IP 在
+    #      「用 url 字段寻址」时被刻意写成 localhost，拿它抓 /metrics 永远抓不到）。
+    if METRICS_INFO:
+        endpoints = list(METRICS_INFO)
+    elif POD_INFO:
+        endpoints = list(POD_INFO)
     else:
-        pod_info = list(POD_INFO)
-    logging.info(f"pod_info: {pod_info}")
+        endpoints = [POD_INFO_DEFAULT]
+    logging.info(f"metrics endpoints: {endpoints}")
+
+    def take_metrics_snapshot():
+        return get_pod_metrics_info(endpoints)
+
+    def emit_hit(before, after, phase):
+        (query_tokens, query_tokens_external, hit_tokens, hit_tokens_external,
+         _labels_before) = before
+        (query_tokens_new, query_tokens_external_new,
+         hit_tokens_new, hit_tokens_external_new, labels) = after
+        cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tokens_external,
+                            query_tokens_new, query_tokens_external_new,
+                            hit_tokens_new, hit_tokens_external_new,
+                            phase=phase, labels=labels)
 
     # 执行命令
     if dataset_type == "prefix_cache":
@@ -588,21 +643,18 @@ if __name__ == '__main__':
             dst_file = generate_test_dataset(src_file_prefix, dst_dir)
 
             # 命中率计算
-            query_tokens, query_tokens_external, hit_tokens, hit_tokens_external = get_pod_metrics_info(pod_info)
+            before = take_metrics_snapshot()
 
             run_aisbench(ais_bench_cmd)
             logging.info(f"[完成] 前缀数据集测试完成，结果保存在aisbench_result.csv")
 
-            query_tokens_new, query_tokens_external_new, hit_tokens_new, hit_tokens_external_new = get_pod_metrics_info(pod_info)
-            cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tokens_external,query_tokens_new,
-                                query_tokens_external_new, hit_tokens_new, hit_tokens_external_new,
-                                phase="prefix")
+            emit_hit(before, take_metrics_snapshot(), "prefix")
 
             # 保存前缀测试结果
             save_result(0, npu_num, repeat_rate, phase="prefix")
             logging.info(f"[开始] 全量数据集测试")
             # 命中率计算
-            query_tokens, query_tokens_external, hit_tokens, hit_tokens_external = get_pod_metrics_info(pod_info)
+            before = take_metrics_snapshot()
 
             modify_aisbench_api(concurrency,str(output_len))
             dst_file = generate_test_dataset(src_file_data, dst_dir)
@@ -610,10 +662,7 @@ if __name__ == '__main__':
             run_aisbench(ais_bench_cmd)
             logging.info(f"[完成] 全量数据集测试完成，结果保存在aisbench_result.csv")
 
-            query_tokens_new, query_tokens_external_new, hit_tokens_new, hit_tokens_external_new = get_pod_metrics_info(pod_info)
-            cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tokens_external, query_tokens_new,
-                                query_tokens_external_new, hit_tokens_new, hit_tokens_external_new,
-                                phase="full")
+            emit_hit(before, take_metrics_snapshot(), "full")
 
         else:
             logging.info(f"[开始] 全量数据集测试")

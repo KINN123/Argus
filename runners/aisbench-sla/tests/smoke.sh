@@ -26,6 +26,7 @@ set -uo pipefail
 
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 PORT="${MOCK_PORT:-18080}"
+MOCK2_PORT="${SMOKE_MOCK2_PORT:-$(( PORT + 1 ))}"
 MAX_CONCURRENCY="${SMOKE_MAX_CONCURRENCY:-4}"
 MAX_PROBES="${SMOKE_MAX_PROBES:-2}"
 TOOL="${RUNNER_TOOL_DIR:-/runner/tool}"
@@ -39,16 +40,20 @@ mkdir -p "${OUT}" || { echo "无法创建 ${OUT}" >&2; exit 2; }
 rm -rf "${OUT}/logs" "${OUT}/raw" "${OUT}/sla_out" "${OUT}/result.json" "${CASES}" 2>/dev/null || true
 mkdir -p "${OUT}" "${CASES}" || { echo "无法创建 ${OUT}" >&2; exit 2; }
 
-echo "==> 启动 mock vLLM（127.0.0.1:${PORT}）"
+echo "==> 启动 mock vLLM（127.0.0.1:${PORT}，第二个 metrics 端点 :${MOCK2_PORT}）"
 python3 "${TOOL}/tests/mock_vllm.py" --host 127.0.0.1 --port "${PORT}" \
   --model-name mock-llm > "${MOCK_LOG}" 2>&1 &
 MOCK_PID=$!
-cleanup() { kill "${MOCK_PID}" 2>/dev/null || true; }
+python3 "${TOOL}/tests/mock_vllm.py" --host 127.0.0.1 --port "${MOCK2_PORT}" \
+  --model-name mock-llm > "${MOCK_LOG}.2" 2>&1 &
+MOCK2_PID=$!
+cleanup() { kill "${MOCK_PID}" "${MOCK2_PID}" 2>/dev/null || true; }
 trap cleanup EXIT
 
 ready=0
 for _ in $(seq 1 60); do
-  if python3 -c "import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:${PORT}/v1/models', timeout=1)" 2>/dev/null; then
+  if python3 -c "import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:${PORT}/v1/models', timeout=1)" 2>/dev/null \
+     && python3 -c "import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:${MOCK2_PORT}/v1/models', timeout=1)" 2>/dev/null; then
     ready=1; break
   fi
   sleep 0.2
@@ -79,13 +84,20 @@ BASE_ARGS=(
 # 「频率成了瓶颈 → 并发压不满」的现场（评审 #62 的证据形态）。
 # 退出码就是 /runner/run.sh 的退出码。
 # v2：业务参数（start/request_rate）走**每个用例自己的 params.jsonl**（D-66：argv 恒空）。
+# CASE_METRICS_INFO（可选）：JSON 数组，写进本用例的 metrics_info。
 run_case() {
   local out="$1" desc="$2" start="$3" rate="$4"
   shift 4
   mkdir -p "${out}" || return 2
   local case_params="${out}/params.jsonl"
+  # 注意：不要在 heredoc 里写 ${VAR:+,"key":...}——`${var:+word}` 的 word 里引号会被
+  # 参数展开吃掉，出来的 JSON 键没有引号（不是合法 JSON，run.sh 直接 exit 2）。
+  local metrics_fragment=""
+  if [ -n "${CASE_METRICS_INFO:-}" ]; then
+    metrics_fragment=",\"metrics_info\":${CASE_METRICS_INFO}"
+  fi
   cat > "${case_params}" <<EOF
-{"sla":["ttft.avg:100000"],"input_len":128,"output_len":8,"data_num":8,"start":${start},"request_rate":${rate},"max":${MAX_CONCURRENCY},"max_probes":${MAX_PROBES},"dataset":"${DATASET}","aisbench_cmd":"${TOOL}/tests/stub_aisbench.py","work_path":"/tmp/aisbench-ws"}
+{"sla":["ttft.avg:100000"],"input_len":128,"output_len":8,"data_num":8,"start":${start},"request_rate":${rate},"max":${MAX_CONCURRENCY},"max_probes":${MAX_PROBES},"dataset":"${DATASET}","aisbench_cmd":"${TOOL}/tests/stub_aisbench.py","work_path":"/tmp/aisbench-ws"${metrics_fragment}}
 EOF
   echo "==> [${desc}] run.sh → ${out}（start=${start} rate=${rate}；额外 env：${*:-无}）"
   (
@@ -111,6 +123,14 @@ echo "==> Runner 退出码 = ${rc_ok}"
 run_case "${CASES}/degraded" "并发压不满 → 降级（request_rate=0.05）" 1 0.05
 rc_degraded=$?
 echo "==> Runner 退出码 = ${rc_degraded}（期望 0，但结论降级）"
+
+# metrics_info：两个 mock 当两个 metrics 端点，stub 同时往两边推流量 → 逐端点 + 合计都要有
+# （第二个端点故意带首尾空格：用户从告警/文档里复制粘贴时常带，参数侧要容忍）
+CASE_METRICS_INFO="[\"http://127.0.0.1:${PORT}/metrics\",\" http://127.0.0.1:${MOCK2_PORT}/metrics \"]" \
+  run_case "${CASES}/metrics-info" "逐端点命中率（metrics_info 两个端点）" 1 0 \
+  STUB_TRAFFIC_EXTRA="http://127.0.0.1:${MOCK2_PORT}"
+rc_metrics=$?
+echo "==> Runner 退出码 = ${rc_metrics}（期望 0）"
 
 run_case "${CASES}/exit2" "预检失败（STUB_FAIL_AT=1、start=2）" 2 0 STUB_FAIL_AT=1
 rc_exit2=$?
@@ -138,7 +158,8 @@ if [ ! -f "${OUT}/result.json" ]; then
 fi
 
 python3 - "${OUT}" "${rc_ok}" "${CASES}/degraded" "${rc_degraded}" \
-         "${CASES}/exit2" "${rc_exit2}" "${CASES}/exit3" "${rc_exit3}" "${LEAK_HITS_SEEN}" <<'PY'
+         "${CASES}/exit2" "${rc_exit2}" "${CASES}/exit3" "${rc_exit3}" \
+         "${CASES}/metrics-info" "${rc_metrics}" "${LEAK_HITS_SEEN}" <<'PY'
 import csv
 import json
 import os
@@ -148,7 +169,8 @@ out, rc = sys.argv[1], int(sys.argv[2])
 degraded_dir, degraded_rc = sys.argv[3], int(sys.argv[4])
 exit2_dir, exit2_rc = sys.argv[5], int(sys.argv[6])
 exit3_dir, exit3_rc = sys.argv[7], int(sys.argv[8])
-leaks = int(sys.argv[9])
+metrics_dir, metrics_rc = sys.argv[9], int(sys.argv[10])
+leaks = int(sys.argv[11])
 problems = []
 
 
@@ -219,7 +241,7 @@ if not os.path.isfile(html_path):
     problems.append("缺少 result.html（阶梯对比报告，run.sh 应生成并列进 artifacts）")
 else:
     doc = open(html_path, encoding="utf-8").read()
-    for marker in ("阶梯总表", "SLA 约束口径", "搜索结论", "趋势图"):
+    for marker in ("判定口径与负载形态", "探测阶梯", "趋势（x = 并发）"):
         if marker not in doc:
             problems.append("result.html 缺少章节：%s" % marker)
     n_svg = len(__import__("re").findall(r"<svg ", doc))
@@ -306,6 +328,46 @@ for label, case_dir, case_rc, want_code, want_summary in (
         problems.append("[%s] detail.tool_status=%r（期望 %r）"
                         % (label, tool_status, want_summary))
     print("==> %s：rc=%d status=%s code=%s" % (label, case_rc, case.get("status"), code))
+
+# ---------------------------------------------------------------- metrics_info（逐端点）
+mi_path = os.path.join(metrics_dir, "result.json")
+if not os.path.isfile(mi_path):
+    problems.append("metrics_info 用例：没有 result.json：%s" % mi_path)
+else:
+    mi = load(mi_path)
+    if metrics_rc != 0:
+        problems.append("metrics_info 用例：Runner 退出码 %d（期望 0）" % metrics_rc)
+    mi_summary_path = os.path.join(metrics_dir, "sla_out", "sla_summary.json")
+    mi_summary = load(mi_summary_path) if os.path.isfile(mi_summary_path) else {}
+    endpoints = set()
+    per_endpoint_metrics = [m for m in mi.get("metrics") or []
+                            if m.get("name") == "hit_rate" and m.get("labels", {}).get("endpoint")]
+    for metric in per_endpoint_metrics:
+        endpoints.add(metric["labels"]["endpoint"])
+    if len(endpoints) != 2:
+        problems.append("metrics_info 用例：labels.endpoint 只有 %d 个（期望 2，实际 %r）"
+                        % (len(endpoints), sorted(endpoints)))
+    # 摘要里要留下逐端点明细（报告的数据源），且每个探测点都有
+    pts = [p for p in (mi_summary.get("points") or []) if p.get("kind") != "warmup"]
+    if not pts or not all(len(p.get("hit_rate_by_endpoint") or {}) == 2 for p in pts):
+        problems.append("metrics_info 用例：sla_summary.points 的 hit_rate_by_endpoint 不齐")
+    # 聚合值仍然在（不带 endpoint 的那条）
+    aggregate = [m for m in mi.get("metrics") or []
+                 if m.get("name") == "hit_rate" and not m.get("labels", {}).get("endpoint")]
+    if not aggregate:
+        problems.append("metrics_info 用例：聚合命中率（不带 endpoint）丢了")
+    mi_html = os.path.join(metrics_dir, "result.html")
+    if not os.path.isfile(mi_html) or "按 metrics 端点" not in open(mi_html, encoding="utf-8").read():
+        problems.append("metrics_info 用例：result.html 缺逐端点命中率表")
+    mi_csv = os.path.join(metrics_dir, "result.csv")
+    if not os.path.isfile(mi_csv):
+        problems.append("metrics_info 用例：缺 result.csv")
+    mi_workload = mi.get("workload") or {}
+    if len(mi_workload.get("metrics_info") or []) != 2:
+        problems.append("metrics_info 用例：workload.metrics_info 缺端点：%r"
+                        % (mi_workload.get("metrics_info"),))
+    print("==> metrics_info 用例：%d 个端点（%s），逐端点指标 %d 条"
+          % (len(endpoints), ", ".join(sorted(endpoints)), len(per_endpoint_metrics)))
 
 # ---------------------------------------------------------------- 凭据不泄漏
 if leaks != 0:

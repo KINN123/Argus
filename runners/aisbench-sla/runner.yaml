@@ -1,11 +1,23 @@
 name: aisbench-sla
-version: 0.6.2
+version: 0.8.0
 display_name: AISBench 前缀缓存 SLA 搜索
 description: |
   用前缀缓存 SLA 搜索找出「满足延迟约束的最大并发」与「最高输出吞吐」。
   预检（并发=1）→ 指数阶梯（×2）→ 二分收敛，每条 SLA 约束是「指标.统计量:阈值」，多条 AND 生效；
   逐点写 ais_bench 配置并调用 ais_bench 压测，命中率按目标服务 /metrics 快照差分给出（只作证据，不参与判定）。
   只回答「这套服务在给定负载形态下能扛到几并发、吞吐多少」；是否达标由下游消费指标判断。
+
+  0.8.0 新增 `metrics_info`（metrics 端点列表，完整 URL）：PD 分离时各 P 节点的 metrics
+  常在不同端口/路径，默认只抓被测服务 host:port 往往一个也拿不到。给了就按这些端点做
+  前后快照差分，并**逐端点 + 合计**都上报（result.json 的 hit_rate 带 labels.endpoint，
+  result.html 出「按 metrics 端点」表，sla_summary.json 的 points 带 hit_rate_by_endpoint）。
+  旧的 `pods`（host:port）仍兼容，同时给时以 `metrics_info` 为准。
+
+  0.7.0 重写人读结果（用户反馈「result.html 根本看不清结果」）：结论卡（实测/配置口径的
+  最大可行并发、SLA 内最高吞吐、峰值吞吐、探测点统计）→ 判定口径与负载形态同屏 →
+  探测阶梯（被 SLA 约束的列**表头直接印阈值**、越线单元格标红）→ 趋势图（x 改为**并发升序**，
+  旧版按探测顺序画，二分点会往回跳导致锯齿；阈值虚线、FAIL 红圈）。另新增 **result.csv**
+  （与阶梯表同列同序，平台 CSV 页直读；全列原始值仍在 sla_out/sla_points.csv）。
 
   0.6.0 起镜像与 aisbench-prefix 统一为**自打多架构**（python:3.10-slim + CPU torch +
   pip `ais-bench-benchmark==3.1.20260630`，~1.5GB）：官方镜像只有 x86_64 tag 且 6.4GB，
@@ -35,7 +47,7 @@ input_format: jsonl
 # 只有一种发布镜像：build/Dockerfile（FROM 官方 ais_bench 基础镜像，自带 ais_bench 3.1.20260330）。
 # stub 只用于离线冒烟（tests/Dockerfile.stub，不进发布矩阵），构建上下文都是 **Runner 目录**。
 # 0.4.0：密钥只走 env、sla_max_concurrency 需实测并发达标、指标名不再编码统计量/单位。
-image: ghcr.io/ucm-system/argus-runner-aisbench-sla:0.6.2
+image: ghcr.io/ucm-system/argus-runner-aisbench-sla:0.8.0
 
 resources:
   cpu: "2"
@@ -68,7 +80,7 @@ consumes: [AG_SERVED_URL, AG_SERVED_MODEL_NAME]
 # 业务参数 schema（jsonl，§5.4）：平台校验类型与 required 存在性；
 # 范围/枚举/跨字段语义仍归本 Runner。url / model_name / model_path 是公共参数（§5.4.1），
 # 走 AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH 环境变量，**不进参数文件**。
-# 本 Runner 不声明超时与产物：超时由平台/调用方决定；产物契约三选一（D-74：result.json/html/csv 至少其一，本 Runner 产出 result.json），全局统一见 §5.3、§6.6。
+# 本 Runner 不声明超时与产物：超时由平台/调用方决定；产物契约三选一（D-74：result.json/html/csv 至少其一，本 Runner 三个都出），全局统一见 §5.3、§6.6。
 
 # placeholder 必须与 input_format 同格式（D-67）：jsonl = 单行完整 JSON 对象。
 # 输入要点见 description（url/model_name 注入、work_path 禁写 /benchmark）。
@@ -185,6 +197,20 @@ parameters:
     required: false
     default: 1
     description: "随机种子。默认 1；每个探测点实际用 seed+i（seed_per_point 默认开），各点前缀互不相同、命中率可比。"
+
+  - name: metrics_info
+    type: array
+    required: false
+    description: |
+      命中率采集端点列表，**每项一个完整 URL 或 host:port**（推荐完整 URL）：
+      `["http://10.3.4.1:8090/metrics","http://10.3.4.2:8091/metrics"]`。
+      **PD 分离场景填各 P 节点**——这类服务的 metrics 往往分布在多个端口/路径，
+      默认只抓被测服务的 host:port，常常一个也抓不到（命中率整列为空）。
+      给了就按这些端点做前后快照差分；**逐端点 + 合计都上报**：
+      `result.json` 的 `hit_rate` 带 `labels.endpoint`（合计那条不带），`result.html`
+      出「命中率（按 metrics 端点）」表，`sla_summary.json` 的 `points[].hit_rate_by_endpoint`
+      带每个端点的明细。缺省回退到被测服务的 host:port；旧的 `pods` 字段仍兼容。
+    example: ["http://10.3.4.1:8090/metrics", "http://10.3.4.2:8091/metrics"]
 
   - name: dp
     type: integer

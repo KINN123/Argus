@@ -23,7 +23,12 @@ from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent
 RUNNER_DIR = TESTS_DIR.parent
-REPO = RUNNER_DIR.parents[1]
+# 仓库根：在镜像里（/runner/tests）往上没有仓库结构，parents[1] 会 IndexError——
+# 那种情况由后面的 SPEC.is_file() 兜底成 SKIP（镜像冒烟不该因为「没有仓库」变红）。
+try:
+    REPO = RUNNER_DIR.parents[1]
+except IndexError:  # pragma: no cover - 只在镜像/独立目录里发生
+    REPO = RUNNER_DIR
 SPEC = REPO / "server" / "api" / "openapi.yaml"
 
 DEFAULT_TARGETS = [

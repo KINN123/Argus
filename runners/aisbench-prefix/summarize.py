@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""把 vendored 工具的 sidecar 事件汇成 Argus 的 `result.json`（Runner 自有代码，非上游）。
+"""把 vendored 工具的 sidecar 事件汇成 Argus 的 `result.json`（外加人读的 result.csv /
+result.html，见 report.py；Runner 自有代码，非上游）。
 
 契约：design/ARCHITECTURE.md 附录 A（schema 2.0）、§5.3（产物写 AG_OUTPUT_DIR）、
 §5.8（退出码）、§8.3 / openapi `ResultMetric`（**名字只放指标本身**，统计量走
@@ -124,23 +125,44 @@ def point_label(group, conc):
     return f"g{group}c{conc}"
 
 
-def hit_percent(event, scope):
-    """→ (percent, queries) 或 (None, 0)：从 ALL_PODS 行差分出命中率（percent）。"""
-    rows = event.get("rows") or []
-    all_pods = next((r for r in rows if r.get("scope") == "ALL_PODS"), None)
-    if all_pods is None:
+def row_percent(row, scope, external_available=None):
+    """从一行 hit 记录（ALL_PODS 或某个 metrics 端点）差分出 (percent, queries)。
+
+    external 列只有连接器（LMCache 等）才暴露：没有计数器时返回 (None, 0)，
+    由调用方写进 notes——「没采集到」绝不能当 0%。"""
+    if not isinstance(row, dict):
         return None, 0
-    external_ok = bool(all_pods.get("external_available") or
-                       event.get("external_available"))
+    external_ok = bool(row.get("external_available"))
+    if external_available is not None:
+        external_ok = external_ok or bool(external_available)
     if scope == "external" and not external_ok:
         return None, 0
-    hits = as_number(all_pods.get({"hbm": "hbm_hits",
-                                   "external": "external_hits"}[scope]))
-    queries = as_number(all_pods.get({"hbm": "hbm_queries",
-                                      "external": "external_queries"}[scope]))
+    hits = as_number(row.get({"hbm": "hbm_hits", "external": "external_hits"}[scope]))
+    queries = as_number(row.get({"hbm": "hbm_queries", "external": "external_queries"}[scope]))
     if hits is None or queries is None or queries <= 0:
         return None, 0
     return hits / queries * 100.0, int(queries)
+
+
+def hit_percent(event, scope):
+    """→ (percent, queries) 或 (None, 0)：从 ALL_PODS 行差分出命中率（percent）。"""
+    all_pods = next((r for r in (event.get("rows") or [])
+                     if r.get("scope") == "ALL_PODS"), None)
+    return row_percent(all_pods, scope, event.get("external_available"))
+
+
+def endpoint_rows(event):
+    """→ [(端点标签, 该行的 hit 记录)]：metrics_info 每个端点的汇总行（level=pod）。
+
+    老事件（没有 level 字段）不产端点行——聚合口径保持不变。"""
+    found = []
+    for row in (event.get("rows") or []):
+        if not isinstance(row, dict) or str(row.get("level") or "") != "pod":
+            continue
+        label = str(row.get("endpoint") or row.get("scope") or "").strip()
+        if label:
+            found.append((label, row))
+    return found
 
 
 def point_index(point):
@@ -226,6 +248,7 @@ def build_metrics(events):
     if not picks:
         missing.append("hit_rate（工具没算出命中率快照：--prefix_test 关闭，"
                        "或目标服务 /metrics 没有 vllm:prefix_cache_* 计数器）")
+    endpoints_missing_external = []
     for (group, conc, _phase), event in sorted(picks.items()):
         plabel = point_label(group, conc)
         reason = event.get("reason") or ""
@@ -252,6 +275,31 @@ def build_metrics(events):
                 "labels": dict(labels_base, scope=scope),
                 "sample_size": queries,
             }, missing_duplicates)
+        # 【metrics_info】按端点分开展示的那一份：labels.endpoint = "host:port"。
+        # 聚合值（不带 endpoint）照旧上报，平台/downstream 不用改口径；
+        # 想按 P 节点看就在同一 labels 上加 endpoint 过滤。
+        endpoints = endpoint_rows(event)
+        for endpoint_label, endpoint_row in endpoints:
+            for scope in ("hbm", "external"):
+                percent, queries = row_percent(
+                    endpoint_row, scope, event.get("external_available"))
+                if percent is None:
+                    if scope == "external" and endpoint_label not in endpoints_missing_external:
+                        # 按端点去重：3 组 × 3 点 × 3 端点都写一条会把 notes 撑爆
+                        endpoints_missing_external.append(endpoint_label)
+                    continue
+                add_metric(metrics, seen, {
+                    "name": "hit_rate",
+                    "value": round(percent, 2),
+                    "unit": "percent",
+                    "statistic": "mean",
+                    "labels": dict(labels_base, scope=scope, endpoint=endpoint_label),
+                    "sample_size": queries,
+                }, missing_duplicates)
+    if endpoints_missing_external:
+        missing.append("hit_rate[external] 未上报的端点："
+                       + "、".join(endpoints_missing_external)
+                       + "（这些端点没有 external_prefix_cache_* 计数器，未上报而不是记 0）")
     if missing_duplicates:
         missing.append("键重复被丢弃的指标（name+statistic+labels 必须唯一，附录 A）："
                        + "; ".join(missing_duplicates[:6]))
@@ -281,7 +329,7 @@ def tail_truncate(path, limit):
 def collect_artifacts(out):
     """列产物：每点的日志/CSV/配置/事件 + ais_bench 的 work-dir；datasets 只列名不列内容。"""
     patterns = [
-        "aisbench_result.csv",
+        "result.csv",
         "result.html",
         "prefix_out/points/g*-c*/events.jsonl",
         "prefix_out/points/g*-c*/aisbench.log",
@@ -340,14 +388,14 @@ UPSTREAM_CSV_COLUMNS = [
 
 
 def write_result_csv(out, events, hits, config):
-    """把**所有组**的 (组 × 点 × 阶段) 汇成**一份**上游格式的 CSV（输出根目录）。
+    """把**所有组**的 (组 × 点 × 阶段) 汇成**一份**上游格式的 `result.csv`（输出根目录）。
 
-    为什么要有它：result.json 是给平台消费的（附录 A 长表、UI/报告吃它），
-    但人观察多组对比最顺手的还是上游那份宽表 CSV。上游自己只往 CWD 追加
-    （每点一份、混在 points 目录里），这里聚合到输出根目录：
-    列序与上游 aisbench_result.csv 完全一致，行 = 组 g 的一个并发点的一个阶段
-    （prefix=预热 / full=全量）。多组输入靠开头的 group 列区分——组的 input_len
-    等口径本身就在上游列里（每行携带自己那组的值），横向对比直接排序即可。
+    为什么它是 `result.csv` 而不是 `aisbench_result.csv`（2026-12 用户反馈）：多组输入下
+    这张宽表本身就是**最好的对比视图**——一行 = 组 g 的一个并发点的一个阶段，组列之后就是
+    该行自己的 input_len 等口径，排序即横向对比。产物的三种形态（D-74 三选一）里
+    `result.csv` 是平台 CSV 页直接渲染的那个名字，所以把聚合表**升格**成它；
+    上游自己每点一份的 `aisbench_result.csv` 仍原样留在 `prefix_out/points/g*-c*/` 下。
+    列序与上游 aisbench_result.csv 完全一致（前面多 group/point/phase 三列，后面多两列命中率）。
     哨兵值（99999/9999 = 工具没解析到）写**空**而不是照抄——照抄会让人把哨兵当测量值。
     """
     rows = []
@@ -377,7 +425,7 @@ def write_result_csv(out, events, hits, config):
             rows.append(row)
     if not rows:
         return None                      # 一条 metrics 都没有（参数错误就退了）不产空表
-    path = os.path.join(out, "aisbench_result.csv")
+    path = os.path.join(out, "result.csv")
     with open(path, "w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(
             handle, fieldnames=["group", "point", "phase"] + UPSTREAM_CSV_COLUMNS +
@@ -428,7 +476,8 @@ def main(argv=None):
         status, code = "failed", "RESULT_INVALID"
         reason = reason or "工具退出码 0 但没汇出任何指标（sidecar 里没有 metrics 事件）"
 
-    # 三个观察面：result.json（平台长表）/ aisbench_result.csv（上游数据面）/ result.html（对比报告）
+    # 三个观察面：result.json（平台长表）/ result.csv（多组聚合宽表，平台 CSV 页直接看）
+    # / result.html（对比报告）。后两者是「同一份数据的面」，报告里的总表与 CSV 同源。
     # report.py 反向 import summarize（复用哨兵/命中率差分），这里必须**延迟导入**避免循环。
     import report
     duration_ms = max(0, int((time.time() - (env_float("AG_START_EPOCH") or time.time())) * 1000))
@@ -466,10 +515,10 @@ def main(argv=None):
             "%s(%s,batch=%s,%d 项)" % (row["point"], row["phase"], row["concurrency"],
                                        row["metrics"]) for row in point_rows))
     if csv_path:
-        faces = ("aisbench_result.csv（上游列序数据面，一行 = 一个并发点的一个阶段）"
+        faces = ("result.csv（多组聚合宽表，一行 = 一个组的一个并发点的一个阶段）"
                  if not html_path else
-                 "result.html（阶梯对比报告，浏览器直开）· "
-                 "aisbench_result.csv（上游列序数据面，一行 = 一个并发点的一个阶段）")
+                 "result.html（多组对比报告，浏览器直开）· "
+                 "result.csv（多组聚合宽表，一行 = 一个组的一个并发点的一个阶段）")
         notes.append("观察面：" + faces + " · result.json（平台长表）")
     if html_error:
         notes.append(html_error)
@@ -511,6 +560,13 @@ def main(argv=None):
             pass
     if point_rows:
         workload["concurrency"] = point_rows[-1]["concurrency"]
+    # 【metrics_info】这一轮实际采集的 metrics 端点（按端点分开的命中率在 metrics 的
+    # labels.endpoint 里）；没给 metrics_info 时不出现在 workload。
+    endpoints = sorted({label
+                        for _key, event in hit_events(events).items()
+                        for label, _row in endpoint_rows(event)})
+    if endpoints:
+        workload["metrics_endpoints"] = endpoints
     # base_url 给**干净的服务地址**；target 里带的是 "(url) / host_ip" 这类寻址模式说明，
     # 那是给人看的，放 notes 就够了。
     workload["base_url"] = config.get("base_url") or config.get("target", "")

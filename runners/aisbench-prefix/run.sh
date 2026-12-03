@@ -4,7 +4,7 @@
 #
 # 输入文件语义（2026-11-30 重构）：**JSONL 每行 = 一个独立实验组**，各组独立跑完整
 # 并发阶梯（组内点目录 g<组>-c<并发> 不再跨组碰撞），结果按组聚合进同一份
-# result.json / result.html / aisbench_result.csv（组标识 = 行序号，组列同时携带
+# result.json / result.html / result.csv（组标识 = 行序号，组列同时携带
 # 该组的 input_len 等口径，CSV/报告可横向对比不同组）。
 #
 # 契约：design/ARCHITECTURE.md §5.2（entry）/§5.3（输入文件 + env + 产物）/
@@ -16,10 +16,10 @@
 #   被改写成「每一项都可被 AGP_* 环境变量覆盖」——本脚本不编辑任何配置文件，只注入
 #   环境变量：负载参数走命令行（上游本来就有），站点参数走 env（见 VENDORED.md）。
 #
-# 产物（写 $AG_OUTPUT_DIR；D-74 三选一，本 Runner 选 result.json + result.html）：
+# 产物（写 $AG_OUTPUT_DIR；D-74 三选一，本 Runner 出 result.json + result.html + result.csv）：
 #   result.json                 平台长表（summarize.py 从 sidecar 事件汇出）
-#   result.html                 阶梯对比报告（自包含 HTML，浏览器直开）
-#   aisbench_result.csv         上游列序的聚合宽表（一行 = 一组的一个点的一个阶段）
+#   result.html                 多组对比报告（自包含 HTML，浏览器直开）
+#   result.csv                  多组聚合宽表（一行 = 一组的一个点的一个阶段，平台 CSV 页直读）
 #   logs/prefix.log             本 Runner + 各组工具/ais_bench 的完整时间线
 #   prefix_out/points/g<组>-c<并发>/
 #     events.jsonl              结构化工具事件（summarize.py 的唯一数据源）
@@ -35,7 +35,7 @@
 # =============================================================================
 set -uo pipefail   # 不用 -e：任何一步失败也要把 result.json 写出来（§5.9）
 
-VERSION="0.2.1"
+VERSION="0.2.5"
 # 自身位置：镜像里是 /runner，仓库里直接跑就是 runners/aisbench-prefix——两种情况同构。
 SELF="${BASH_SOURCE[0]}"
 command -v readlink >/dev/null 2>&1 && SELF="$(readlink -f "${SELF}" 2>/dev/null || printf '%s' "${SELF}")"
@@ -66,6 +66,10 @@ START_EPOCH="$(date +%s)"
 is_uint() { case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
 num_or() { if is_uint "$1"; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
 is_num() { case "$1" in ''|*[!0-9.]|*.*.*) return 1 ;; *) return 0 ;; esac; }
+# 「一行一个值」→ JSON 数组：metrics 端点里有 : / ? = &，用 JSON 交给工具比逗号拼接稳。
+json_array() {
+  "${PYTHON}" -c 'import json,sys; print(json.dumps([line.strip() for line in sys.stdin if line.strip()], ensure_ascii=False))'
+}
 
 usage() {
   cat >&2 <<'EOF'
@@ -85,7 +89,7 @@ usage() {
   {"concurrency":[8,16,32],"input_len":16384,...同上...}
   {"concurrency":[8,16,32],"input_len":131072,...同上...}
 → 每组独立生成数据集、独立跑完整阶梯，全部结果聚进同一份
-  result.html（分组对比图）/ aisbench_result.csv（group 列）/ result.json。
+  result.html（多组对比报告）/ result.csv（group 列聚合宽表）/ result.json。
 
 数据与工具:
   {"dataset":"/data/medium2.jsonl"}   现成 gsm8k 格式数据集（跳过生成，不需要 tokenizer）
@@ -93,7 +97,10 @@ usage() {
   {"work_path":"/tmp/prefix-ws"}      ais_bench 影子源码根（必须可写；勿写 /benchmark）
   {"summarizer":"default_perf"|"stable_stage"}
   {"aisbench_cmd":"ais_bench","aisbench_extra_args":"","num_warmups":"0","run_timeout":0}
-  {"pods":["10.0.0.11:8000"]}         命中率快照节点，默认取被测服务的 host:port
+  {"pods":["10.0.0.11:8000"]}         命中率快照节点（旧参数，host:port；缺省用被测服务 host:port）
+  {"metrics_info":["http://10.3.4.1:8090/metrics","http://10.3.4.2:8090/metrics"]}
+                                      命中率快照端点（完整 URL，PD 分离时每行一个 P 节点；
+                                      给了就按这些端点采集，逐端点 + 合计都进结果）
   {"keep_pick_state":false,"no_stream":false}
 
 其它上游开关: {"test_type":"stream"|"text","enable_think":false,"test_accuracy":false,
@@ -166,7 +173,7 @@ import sys
 KNOWN = set("""input_len output_len data_num concurrency request_rate dataset_type
 prefix_num repeat_rate prefix_test seed seed_per_point dp dataset dataset_path work_path
 summarizer aisbench_cmd aisbench_extra_args num_warmups run_timeout pods keep_pick_state
-no_stream test_type enable_think test_accuracy repeat npu_num
+no_stream test_type enable_think test_accuracy repeat npu_num metrics_info
 length_mean length_std length_min length_max""".split())
 
 
@@ -195,7 +202,7 @@ with open(path, "r", encoding="utf-8") as handle:
             if key not in KNOWN:
                 print("输入第 %d 行含未声明字段：%s" % (lineno, key), file=sys.stderr)
                 raise SystemExit(2)
-            if key in ("concurrency", "pods"):
+            if key in ("concurrency", "pods", "metrics_info"):
                 items = value if isinstance(value, list) else [value]
                 for item in items:
                     if not scalar(item):
@@ -220,6 +227,7 @@ PYPARSE
     val="${val%$'\r'}"   # 防御：Windows 自测时 python 可能写出 CRLF
     case "${key}" in
       CONCURRENCY) CONCURRENCY_LIST+=("${val}") ;;
+      METRICS_INFO) METRICS_INFO_LIST+=("${val}") ;;
       PODS)        PODS_LIST+=("${val}") ;;
       # 输入字段名与 shell 变量名不一致的两处（漏了就会静默丢掉用户参数——评审 #62 同类坑）：
       # aisbench_extra_args 在脚本里叫 AISBENCH_EXTRA；summarizer 与工具名 summarize.py 撞名。
@@ -240,7 +248,7 @@ SUMMARIZER_NAME=""; AISBENCH_CMD=""; AISBENCH_EXTRA=""; NUM_WARMUPS=""; RUN_TIME
 KEEP_PICK_STATE=""; NO_STREAM="false"; TEST_TYPE=""; ENABLE_THINK="false"
 TEST_ACCURACY="false"; REPEAT=""; NPU_NUM=""; LENGTH_MEAN=""; LENGTH_STD=""
 LENGTH_MIN=""; LENGTH_MAX=""
-CONCURRENCY_LIST=(); PODS_LIST=()
+CONCURRENCY_LIST=(); PODS_LIST=(); METRICS_INFO_LIST=()
 HELP_REQUESTED="false"; UNKNOWN=(); PARSED_FILE=""
 
 while [ $# -gt 0 ]; do
@@ -267,7 +275,7 @@ fi
 # 旧行为把整个 JSONL 当成"一份参数"（数组累加、标量后行覆盖），多组输入会被错误地
 # 合并成一组：并发被去重、点目录跨组碰撞（point-8 被后一组覆盖）→ 只剩最后一组的结论。
 # 新语义：**每行 = 一个独立实验组**，各自跑完整并发阶梯，结果按组聚合进同一份
-# result.json / result.html / aisbench_result.csv（组标识 = 行序号）。
+# result.json / result.html / result.csv（组标识 = 行序号）。
 # 第一遍：整体验证（JSON 合法 + 白名单 + concurrency 必填 + 每行一个对象），
 # 并按行拆成组参数文件；组内校验在 prepare_group() 里做。
 PARAMS_SOURCE=""
@@ -287,7 +295,7 @@ import sys
 KNOWN = set("""input_len output_len data_num concurrency request_rate dataset_type
 prefix_num repeat_rate prefix_test seed seed_per_point dp dataset dataset_path work_path
 summarizer aisbench_cmd aisbench_extra_args num_warmups run_timeout pods keep_pick_state
-no_stream test_type enable_think test_accuracy repeat npu_num
+no_stream test_type enable_think test_accuracy repeat npu_num metrics_info
 length_mean length_std length_min length_max""".split())
 
 
@@ -318,7 +326,7 @@ with open(src, "r", encoding="utf-8") as handle:
             if key not in KNOWN:
                 print("输入第 %d 行含未声明字段：%s" % (lineno, key), file=sys.stderr)
                 raise SystemExit(2)
-            if key in ("concurrency", "pods"):
+            if key in ("concurrency", "pods", "metrics_info"):
                 items = value if isinstance(value, list) else [value]
                 for item in items:
                     if not scalar(item):
@@ -368,7 +376,7 @@ prepare_group() {
   KEEP_PICK_STATE=""; NO_STREAM="false"; TEST_TYPE=""; ENABLE_THINK="false"
   TEST_ACCURACY="false"; REPEAT=""; NPU_NUM=""; LENGTH_MEAN=""; LENGTH_STD=""
   LENGTH_MIN=""; LENGTH_MAX=""
-  CONCURRENCY_LIST=(); PODS_LIST=()
+  CONCURRENCY_LIST=(); PODS_LIST=(); METRICS_INFO_LIST=()
 
   parse_params_file "${group_file}"
 
@@ -413,6 +421,25 @@ prepare_group() {
   case "${REPEAT_RATE}" in
     *[!0-9.%]*|"") param_error "g=${G} repeat_rate 形如 \"90%\" 或 0.9，收到：${REPEAT_RATE}" ;;
   esac
+  # metrics_info：每项要么是 http(s):// 开头的完整 URL，要么是 host:port（工具会补 /metrics）。
+  # 首尾空白容忍（用户常从告警/文档里连空格一起拷），**中间**有空白直接拒。
+  local cleaned=()
+  for item in ${METRICS_INFO_LIST[@]+"${METRICS_INFO_LIST[@]}"}; do
+    item="${item#"${item%%[![:space:]]*}"}"; item="${item%"${item##*[![:space:]]}"}"
+    [ -n "${item}" ] || continue
+    case "${item}" in
+      *[[:space:]]*) param_error "g=${G} metrics_info 的每一项不能含空白，收到：${item}" ;;
+      *@*) param_error "g=${G} metrics_info 不支持带凭据的 URL（user:pass@host）：凭据只走环境变量（§12.4），且本 Runner 暂不支持给 metrics 端点鉴权" ;;
+      http://*|https://*) ;;
+      *:*) ;;   # host:port 或 host:port/path
+      *) param_error "g=${G} metrics_info 需要 http(s):// 开头的 URL 或 host:port，收到：${item}" ;;
+    esac
+    cleaned+=("${item}")
+  done
+  METRICS_INFO_LIST=(${cleaned[@]+"${cleaned[@]}"})
+  if [ "${#METRICS_INFO_LIST[@]}" -gt 0 ] && [ "${#PODS_LIST[@]}" -gt 0 ]; then
+    log "g=${G} 同时给了 metrics_info 与 pods：以 metrics_info 为准（pods 是旧参数）"
+  fi
   if [ "${SEED_PER_POINT}" = "true" ] && [ "${#CONCURRENCY_LIST[@]}" -gt 1 ] && [ -n "${DATASET}" ]; then
     log "g=${G} 给了 dataset 且 seed_per_point=true：现成数据集不能被重新生成，按 false 处理（各点复用同一份数据集）"
     SEED_PER_POINT="false"
@@ -528,6 +555,15 @@ for ((G=1; G<=GROUP_COUNT; G++)); do
   else
     GROUP_POD_INFO=""
   fi
+  # metrics_info（完整 URL，PD 分离场景）以 JSON 数组注入；为空时工具回退到 pods/默认端点。
+  GROUP_METRICS_JSON="$(printf '%s\n' ${METRICS_INFO_LIST[@]+"${METRICS_INFO_LIST[@]}"} | json_array)"
+  if [ "${#METRICS_INFO_LIST[@]}" -gt 0 ]; then
+    log "g=${G} metrics 端点（metrics_info，${#METRICS_INFO_LIST[@]} 个）：${METRICS_INFO_LIST[*]}"
+  elif [ "${#PODS_LIST[@]}" -gt 0 ]; then
+    log "g=${G} metrics 端点（pods 旧参数）：${PODS_LIST[*]}"
+  else
+    log "g=${G} metrics 端点：未指定 → 用被测服务的 host:port（PD 分离时请填 metrics_info）"
+  fi
 
   for C in "${CONCURRENCY_LIST[@]}"; do
     TOTAL_POINTS=$(( TOTAL_POINTS + 1 ))
@@ -588,6 +624,8 @@ for ((G=1; G<=GROUP_COUNT; G++)); do
       "AGP_RESET_PICK_STATE=$( [ "${KEEP_PICK_STATE}" = "true" ] && echo 0 || echo 1 )"
     )
     [ -n "${GROUP_POD_INFO}" ] && POINT_ENV+=("AGP_POD_INFO=${GROUP_POD_INFO}")
+    # metrics_info 永远注入（空数组时工具自己回退），保证上一组的端点不会泄漏到下一组。
+    POINT_ENV+=("AGP_METRICS_INFO=${GROUP_METRICS_JSON}")
     log "g=${G} 并发点 c=${C}（全局第 ${TOTAL_POINTS} 点）：seed=${POINT_SEED} dataset_path=${POINT_DATASET_PATH} 输出=${POINT_DIR}"
     # 工具的日志（含 ais_bench 的输出）一律落进 LOG；NO_STREAM=true 时不打到 stdout
     #（长跑一屏几万行，平台日志框只装 stdout，见 §5.2）。

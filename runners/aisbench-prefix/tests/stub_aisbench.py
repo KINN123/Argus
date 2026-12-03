@@ -140,17 +140,23 @@ def read_dataset():
 
 
 def push_traffic(base, queries, hits):
+    """把本轮流量推给 mock（可给**多个** base，用逗号分隔）。
+
+    metrics_info 冒烟用例会起两个 mock 当两个 metrics 端点：两边都要有计数器增量，
+    否则逐端点命中率里有一个是 0/0（无定义）——那就成了「只验证了一个端点」。"""
     ext_queries = queries // 20
     ext_hits = int(ext_queries * 0.25)
-    base = re.sub(r"/v1/?$", "", (base or "").rstrip("/"))
-    url = (f"{base}/__sim__/traffic?queries={queries}&hits={hits}"
-           f"&ext_queries={ext_queries}&ext_hits={ext_hits}")
-    request = urlrequest.Request(url, data=b"", method="POST")
-    try:
-        with urlrequest.urlopen(request, timeout=5) as response:  # noqa: S310 - 本地 mock
-            warn(f"traffic pushed queries={queries} hits={hits} -> {response.status}")
-    except (urlerror.URLError, OSError, ValueError) as exc:
-        warn(f"traffic 推送失败（{type(exc).__name__}: {exc}）；汇总表仍然有效")
+    bases = [item.strip() for item in str(base or "").split(",") if item.strip()]
+    for one in bases:
+        one = re.sub(r"/v1/?$", "", one.rstrip("/"))
+        url = (f"{one}/__sim__/traffic?queries={queries}&hits={hits}"
+               f"&ext_queries={ext_queries}&ext_hits={ext_hits}")
+        request = urlrequest.Request(url, data=b"", method="POST")
+        try:
+            with urlrequest.urlopen(request, timeout=5) as response:  # noqa: S310 - 本地 mock
+                warn(f"traffic pushed queries={queries} hits={hits} -> {response.status} @ {one}")
+        except (urlerror.URLError, OSError, ValueError) as exc:
+            warn(f"traffic 推送失败（{type(exc).__name__}: {exc}）；汇总表仍然有效")
 
 
 def latency_model(concurrency):

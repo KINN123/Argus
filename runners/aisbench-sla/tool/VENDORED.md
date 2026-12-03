@@ -52,6 +52,10 @@ python -c "import sys; sys.path.insert(0, 'tool'); import sla_tool; print(sla_to
 | `sla_tool/report.py` | `sla_points.csv` 新增 `degraded` / `degraded_reason` / `measured_concurrency_ratio` 三列；`sla_summary.json` 新增 `max_ok_concurrency_measured` / `measured_concurrency_min_ratio` / `degraded_points` | 同上；CSV 是给人看证据的地方，必须能一眼看到哪个点没压满 |
 | `tests/test_offline.py` | 新增 `DegradedAndCredentialTests`（降级判定、CSV 旁注、summary 只统计达标点、模型配置不含明文 key、env 回落） | 上述两处的回归 |
 | `sla_tool/config.py` | `validate_for_run()` **删掉 `--model-path` 的 `os.path.isdir()` 存在性校验**（保留"必须提供"） | D-63 / 用户 2026-11-09：模型与 tokenizer 由平台 `sharedMounts` 挂到 `/models`，Runner 只透传路径，不判断存在性、不猜 fallback；缺了由 `ais_bench` 报 `UTILS-FILE-002` |
+| `sla_tool/metrics.py` | **metrics_info（2026-12）**：`normalize_endpoint()` / `endpoint_label()` 支持完整 URL（`http://10.3.4.1:8090/metrics`）与 `host:port`；`snapshot_pods()`/`GaugeSampler`/`wait_for_run_metrics` 改为按 URL 抓取，快照以 `host:port` 为键 | PD 分离时各 P 节点的 metrics 常在不同端口/路径，上游 `--pods` 只收 `host:port` 并固定拼 `/metrics`，默认抓被测服务往往一个也拿不到 |
+| `sla_tool/config.py` | 新增 `metrics_info` 字段（完整 URL 列表，`normalize()` 校验+归一）；`metrics_pods()` 优先级 `metrics_info > pods > 目标 host:port` | 同上；坏 URL 在开跑前就报参数错误，而不是每个探测点静默采集失败 |
+| `sla_tool/search.py` | `PointResult.as_row()` 新增 `hit_rate_by_endpoint`（每端点 HBM/External 命中率与 queries） | 报告与 `result.json` 要能**逐端点 + 合计**都展示（PD 分离时确认每个 P 节点都吃到流量） |
+| `sla_search.py` | 新增 `--metrics-info`（JSON 数组或逗号分隔），`namespace_to_config` 解析后进 `Config.metrics_info` | run.sh 以 JSON 传端点（URL 里有 `:`/`?`，逗号拼接不稳） |
 
 **语义保持不变**的字段：`max_ok_concurrency` 仍是「配置口径下最大的 PASS 并发」（工具退出码与
 搜索策略不变）；`max_ok_concurrency_measured` 才是「实测并发达标」的那个数，`run.sh` 用它

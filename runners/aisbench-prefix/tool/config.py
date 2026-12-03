@@ -4,7 +4,9 @@
 # 平台注入的公共参数（AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH，§5.4.1）与
 # Task 级 secrets（ENDPOINT_API_KEY，§12.4）也只能走环境变量。
 # 逐条改动见 ../tool/VENDORED.md（本文件在 vendored 目录内，路径为 tool/config.py）。
+import json
 import os
+import re
 
 import prefix_env
 
@@ -57,10 +59,25 @@ DEFAULT_PERFORMANCE_TEST = _env("AGP_SUMMARIZER", "default_perf")
 # aisbench输出日志保存路径（run.sh 指到 $AG_OUTPUT_DIR/prefix_out/points/point-<c>/work）
 OUTPUT_DIR = _env("AGP_OUTPUT_DIR", "./outputs/default")
 
-# 各节点信息，格式为 ["{ip}:{port}"]
+# 各节点信息，格式为 ["{ip}:{port}"]（上游口径，固定拼 http://ip:port/metrics）
 # 用于查询vllm metrics计算各个dp域的prefix cache命中率，不配置默认为目标服务的 host:port
 # PD分离场景请填写各个P节点的IP和对应dp域的port（AGP_POD_INFO="ip:port,ip:port"）
 # 注意默认值用的是**URL 里的真实 host:port**，不是被规避成 localhost 的 HOST_IP：
 # 命中率走 /metrics（普通 HTTP，主机名合法），不受 host_ip 校验影响。
 POD_INFO = [item.strip() for item in _env("AGP_POD_INFO").split(",") if item.strip()]
 POD_INFO_DEFAULT = _TARGET.metrics_endpoint()
+
+# 【2026-12】metrics_info：显式的 metrics 端点列表（完整 URL 或 host:port），
+# 由 run.sh 以 JSON 数组写入 AGP_METRICS_INFO（逗号分隔的旧 AGP_POD_INFO 仍然兼容）。
+# PD 分离时每个 P 节点的 metrics 往往在不同端口/路径，`http://10.3.4.1:8090/metrics` 这类
+# 写法不可能用 "ip:port" 表达；两者都给时**以 metrics_info 为准**。
+METRICS_INFO = []
+_RAW_METRICS_INFO = _env("AGP_METRICS_INFO").strip()
+if _RAW_METRICS_INFO:
+    try:
+        _parsed = json.loads(_RAW_METRICS_INFO)
+        if isinstance(_parsed, str):
+            _parsed = [item for item in re.split(r"[,\s]+", _parsed) if item]
+        METRICS_INFO = [str(item).strip() for item in _parsed if str(item).strip()]
+    except ValueError:
+        METRICS_INFO = [item for item in re.split(r"[,\s]+", _RAW_METRICS_INFO) if item]

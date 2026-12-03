@@ -125,27 +125,82 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn('src="http', doc)
         self.assertNotIn('href="http', doc)
         self.assertNotIn("<script", doc)
-        # 结论卡：配置口径 / 实测口径分开
-        self.assertIn("max_ok_concurrency_measured", doc)
+        # 结论卡：实测口径 / 配置口径分开
+        self.assertIn("最大可行并发（实测口径）", doc)
+        self.assertIn("最大可行并发（配置口径）", doc)
         # 阶梯表 4 行（含 FAIL 点 + 预检行），verdict 徽标
         self.assertEqual(len(re.findall(r'<span class="v-(?:pass|fail)">', doc)), 4)
         self.assertIn("降级", doc)
-        # SLA 约束表
-        self.assertIn("ttft_avg_ms", doc)
+        # 并发列在行里、点类型作副标（曾经漏掉这一格导致整行右移一列）
+        self.assertIn('<td class="n">1<span class="sub">预检</span></td>', doc)
+        # SLA 口径：阈值直接印在表头（≤ / ≥），不再只放一张独立表
+        self.assertIn("TTFT avg", doc)
+        self.assertIn("判定口径与负载形态", doc)
         self.assertIn("输出吞吐 ≥ 500 tok/s", doc)
+        # 负载口径也在同一网格里（旧版完全没有：看不出压的是多长上下文）
+        self.assertIn("输入 / 输出长度", doc)
         # 趋势图 ≥ 3 张（TTFT/TPOT/E2EL/吞吐/命中率）
         self.assertGreaterEqual(len(re.findall(r"<svg ", doc)), 3)
-        # SLA 阈值虚线（吞吐图 500、延迟图 1200——_fmt 千分位逗号）
-        self.assertIn("SLA 阈值 500", doc)
-        self.assertIn("SLA 阈值 1,200", doc)
+        # SLA 阈值虚线标签（吞吐 500、延迟 1200——_fmt 千分位逗号）
+        self.assertIn("阈值 500", doc)
+        self.assertIn("阈值 1,200", doc)
         # 高亮行：c=4 是实测口径的最大可行并发
         self.assertIn('class="chosen"', doc)
-        # 命中率按百分数显示（0.427 → 42.7）
+        # 命中率按百分数显示（0.427 → 42.7）；外部命中率列必须存在（没采集到渲染 —）
         self.assertIn("42.7", doc)
+        self.assertIn("命中率 Ext", doc)
         # 哨兵 → —（preflight 行 tpot=-1）
         self.assertIn("—", doc)
         # 降级点单独列出
         self.assertIn("c=8", doc)
+
+    def test_result_csv_matches_ladder(self):
+        """result.csv：与阶梯表同列同序、一行一个探测点（按并发升序）。
+
+        这是「SLA 结果放哪」的一部分：人看 result.html，横比/二次处理用 result.csv，
+        机器消费仍走 result.json；工具的全列原始数据在 sla_out/sla_points.csv 不动。"""
+        import csv as csv_mod
+        path = run_report(self.root, FIXTURE_SUMMARY)
+        csv_path = os.path.join(os.path.dirname(path), "result.csv")
+        self.assertTrue(os.path.isfile(csv_path), "result.csv 没生成")
+        with open(csv_path, newline="", encoding="utf-8") as handle:
+            rows = list(csv_mod.DictReader(handle))
+        self.assertEqual(len(rows), 4, "4 个探测点（warmup 不在这里，但本夹具没有 warmup）")
+        self.assertEqual([row["concurrency"] for row in rows], ["1", "2", "4", "8"],
+                         "按并发升序、并发不带小数点")
+        self.assertEqual([row["verdict"] for row in rows], ["PASS", "PASS", "PASS", "FAIL"])
+        self.assertEqual([row["kind"] for row in rows],
+                         ["preflight", "probe", "probe", "probe"])
+        self.assertEqual(rows[1]["hbm_hit_rate_pct"], "42.7")   # 0.427 → 百分数
+        self.assertEqual(rows[1]["ext_hit_rate_pct"], "")        # 没有 external 计数器 → 空
+        self.assertEqual(rows[0]["tpot_avg_ms"], "")            # -1 哨兵 → 空，不写 -1
+        self.assertEqual(rows[3]["degraded"], "true")
+        self.assertEqual(rows[3]["reason"], "tpot_p90_ms 超阈值")
+
+    def test_hit_rate_by_endpoint_table(self):
+        """metrics_info：逐端点命中率表（PD 分离时看每个 P 节点）。
+
+        老摘要没有 hit_rate_by_endpoint → 不画这张表（单端点也没有信息量）。"""
+        summary = json.loads(json.dumps(FIXTURE_SUMMARY))
+        for point in summary["points"]:
+            point["hit_rate_by_endpoint"] = {
+                "10.3.4.1:8090": {"hbm_hit_rate": 0.60, "ext_hit_rate": 0.20},
+                "10.3.4.2:8091": {"hbm_hit_rate": 0.70, "ext_hit_rate": None},
+            }
+        path = run_report(self.root, summary)
+        doc = io.open(path, encoding="utf-8").read()
+        self.assertIn("按 metrics 端点", doc)
+        self.assertIn("10.3.4.1:8090", doc)
+        self.assertIn("10.3.4.2:8091", doc)
+        self.assertIn("60", doc)          # 0.60 → 60%
+        self.assertIn("70", doc)          # 0.70 → 70%
+        self.assertIn("合计", doc)
+        # 没有 metrics_info 的普通摘要（夹具默认）：不出这张表
+        path2 = run_report(self.root, dict(FIXTURE_SUMMARY))
+        doc2 = io.open(path2, encoding="utf-8").read()
+        self.assertNotIn("按 metrics 端点", doc2)
+        # 上下文里仍然写明 metrics 端点（夹具 target.pods = mock:18080）
+        self.assertIn("metrics 端点", doc2)
 
     def test_failed_status_renders(self):
         summary = dict(FIXTURE_SUMMARY, status="failed",

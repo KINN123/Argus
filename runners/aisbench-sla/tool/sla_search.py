@@ -25,6 +25,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import sys
@@ -60,7 +61,10 @@ def add_target_opts(parser: argparse.ArgumentParser) -> None:
     group.add_argument("--model", help="服务端模型名")
     group.add_argument("--model-path", help="tokenizer 路径（生成数据集用）")
     group.add_argument("--api-key", help="鉴权 key")
-    group.add_argument("--pods", help="metrics 端点，逗号分隔（PD 分离填各 P 节点）")
+    group.add_argument("--pods", help="metrics 端点，逗号分隔（PD 分离填各 P 节点；旧写法 host:port）")
+    group.add_argument("--metrics-info", dest="metrics_info",
+                       help="metrics 端点列表（JSON 数组或逗号分隔，每项是完整 URL 或 host:port）；"
+                            "优先于 --pods。PD 分离填各 P 节点的 metrics 地址")
     group.add_argument("--npu-num", type=int, help="卡数，用于换算单卡吞吐")
 
 
@@ -195,6 +199,20 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _parse_endpoint_list(value: Any) -> list:
+    """--metrics-info：JSON 数组（run.sh 传的就是这个）或逗号分隔都接受。"""
+    text = str(value or "").strip()
+    if not text:
+        return []
+    if text.startswith("["):
+        try:
+            parsed = json.loads(text)
+            return [str(item).strip() for item in parsed if str(item).strip()]
+        except ValueError:
+            pass
+    return [item.strip() for item in text.split(",") if item.strip()]
+
+
 def namespace_to_config(args: argparse.Namespace) -> Config:
     values: Dict[str, Any] = {}
     known = {f.name for f in fields(Config)}
@@ -215,6 +233,8 @@ def namespace_to_config(args: argparse.Namespace) -> Config:
             target, value = "show_banner", False
         if key == "pods":
             value = [item.strip() for item in str(value).split(",") if item.strip()]
+        if key == "metrics_info":
+            value = _parse_endpoint_list(value)
         if key in sla_values or key in {dest for _flag, dest in SLA_FLAGS} \
                 or key == THROUGHPUT_FLAG[1]:
             sla_values[key] = float(value)

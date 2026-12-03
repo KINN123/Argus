@@ -847,6 +847,47 @@ class DegradedAndCredentialTests(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
+# 3.5 metrics 端点（metrics_info）：URL 归一化与端点标签
+# --------------------------------------------------------------------------- #
+class MetricsEndpointTests(unittest.TestCase):
+    """PD 分离场景：metrics 端点可以是完整 URL；同 host:port 不同 path 不能互相覆盖。"""
+
+    def _metrics(self):
+        from sla_tool import metrics  # type: ignore
+        return metrics
+
+    def test_normalize_endpoint_forms(self):
+        m = self._metrics()
+        self.assertEqual(m.normalize_endpoint("10.3.4.1:8090"),
+                         "http://10.3.4.1:8090/metrics")
+        self.assertEqual(m.normalize_endpoint("http://10.3.4.1:8090/metrics"),
+                         "http://10.3.4.1:8090/metrics")
+        self.assertEqual(m.normalize_endpoint("10.3.4.1:8090/custom?x=1"),
+                         "http://10.3.4.1:8090/custom?x=1")
+        self.assertEqual(m.normalize_endpoint("  http://h:1/  "), "http://h:1/metrics")
+
+    def test_invalid_endpoint_raises(self):
+        m = self._metrics()
+        for bad in ("", "ftp://h:1/metrics", "http:///metrics"):
+            with self.assertRaises(ValueError):
+                m.normalize_endpoint(bad)
+
+    def test_credentials_in_url_are_rejected(self):
+        m = self._metrics()
+        for bad in ("http://user:pass@h:8090/metrics", "user:pass@h:8090"):
+            with self.assertRaises(ValueError):
+                m.normalize_endpoint(bad)
+
+    def test_duplicate_host_port_gets_distinct_labels(self):
+        m = self._metrics()
+        labels = m.endpoint_labels(["http://h:1/metrics", "http://h:1/custom/metrics"])
+        values = list(labels.values())
+        self.assertEqual(values[0], "h:1")
+        self.assertEqual(values[1], "h:1/custom/metrics")
+        self.assertEqual(len(set(values)), 2, "同 host:port 的两个端点必须有不同标签")
+
+
+# --------------------------------------------------------------------------- #
 # 4. end to end: sla_search.py search against mock + stub
 # --------------------------------------------------------------------------- #
 CORE_READY = SLA_SEARCH.is_file()

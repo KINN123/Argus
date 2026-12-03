@@ -443,7 +443,7 @@ def build_summary(c: float, params: dict, fmt: str, exp_folder: str) -> str:
 # --------------------------------------------------------------------------- #
 # traffic simulation (drives the mock server's prefix-cache counters)
 # --------------------------------------------------------------------------- #
-def push_traffic(base: str, params: dict, timeout: float = 5.0) -> bool:
+def _push_one(base: str, params: dict, timeout: float = 5.0) -> bool:
     """POST the counter deltas a real benchmark run would have produced."""
     if not base:
         _warn("no mock base URL (config had none and STUB_TRAFFIC_URL is unset); "
@@ -466,6 +466,21 @@ def push_traffic(base: str, params: dict, timeout: float = 5.0) -> bool:
         _warn(f"traffic push to {base} failed ({type(exc).__name__}: {exc}); "
               "continuing - the log is still valid")
         return False
+
+
+def push_traffic(base: str, params: dict, timeout: float = 5.0) -> bool:
+    """把流量推给 mock；`STUB_TRAFFIC_EXTRA` 可再加若干个 base（逗号分隔）。
+
+    metrics_info 冒烟用例会起两个 mock 当两个 metrics 端点：只推一个的话，
+    另一个端点的快照差分为 0/0（无定义），逐端点命中率就少一个——等于没测。
+    """
+    bases = [base]
+    bases += [item.strip() for item in
+              os.environ.get("STUB_TRAFFIC_EXTRA", "").split(",") if item.strip()]
+    ok = True
+    for one in bases:
+        ok = _push_one(one, params, timeout) and ok
+    return ok
 
 
 # --------------------------------------------------------------------------- #

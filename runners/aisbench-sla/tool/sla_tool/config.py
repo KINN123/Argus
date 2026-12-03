@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass, field, fields
 from typing import Any, Dict, List, Optional
 
+from . import metrics
+
 
 def parse_prefix_ratio(value: Any) -> float:
     """'90%' / '0.9' / 90 (int 视为百分数) → 0.9。"""
@@ -62,6 +64,9 @@ class Config:
     model_path: str = ""               # tokenizer 路径（生成数据集用）
     api_key: str = ""
     pods: List[str] = field(default_factory=list)   # metrics 端点，空则用 host:port
+    # 【2026-12 metrics_info】显式的 metrics 端点（完整 URL 或 host:port），优先于 pods。
+    # PD 分离时各 P 节点的 metrics 往往在不同端口/路径，host:port 表达不了。
+    metrics_info: List[str] = field(default_factory=list)
     npu_num: int = 1
 
     # ---- 负载形态 ----
@@ -136,6 +141,18 @@ class Config:
 
     def normalize(self) -> None:
         self.repeat_rate = parse_prefix_ratio(self.repeat_rate)
+        # 【metrics_info】去空 + 校验 + 归一成完整 URL：坏 URL 在**开跑前**就报错，
+        # 而不是每个探测点都静默采集失败（PD 分离下这会表现为「命中率整列空」）。
+        raw_items = self.metrics_info
+        if isinstance(raw_items, str):
+            raw_items = [item for item in raw_items.split(",") if item.strip()]
+        cleaned: List[str] = []
+        for item in raw_items or []:
+            text = str(item or "").strip()
+            if not text:
+                continue
+            cleaned.append(metrics.normalize_endpoint(text))
+        self.metrics_info = cleaned
         # 凭据只走环境变量（ARCHITECTURE §12.4）：平台与 run.sh 一律通过
         # ENDPOINT_API_KEY 注入，--api-key 只留给独立调试。key 在进程内使用，
         # **不落盘**（ais_bench 模型配置里写的是读环境变量的表达式）也不进日志。
@@ -265,6 +282,9 @@ class Config:
         return "url" if parsed is not None and parsed.use_url_field else "host_ip"
 
     def metrics_pods(self) -> List[str]:
+        # metrics_info（完整 URL）优先；旧的 pods（host:port）仍兼容；都没有才用被测服务地址。
+        if self.metrics_info:
+            return [str(item).strip() for item in self.metrics_info if str(item).strip()]
         if self.pods:
             return list(self.pods)
         parsed = getattr(self, "_target_obj", None)

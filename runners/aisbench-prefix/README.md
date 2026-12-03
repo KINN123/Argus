@@ -17,13 +17,13 @@ input_len=2k/8k/16k/128k、各配 [8,16,32]，一次跑出「输入长度对前�
 
 JSONL 的每一行是一个**独立实验组**：各组有自己的负载口径与自己的 `concurrency` 阶梯，
 按组顺序执行。组内点目录是 `points/g<组>-c<并发>/`（跨组不碰撞），数据集按组分目录
-（`datasets/g<组>/…`），结果三观察面都带组维度：
+（`datasets/g<组>/…`），结果三个观察面都带组维度：
 
 | 观察面 | 组维度 |
 |---|---|
 | `result.json` | metrics 的 `labels.group`（组序号）+ `labels.point`（`g<组>c<并发>`，键唯一不撞） |
-| `aisbench_result.csv` | 开头多一列 `group`；每行还携带该组自己的 input_len 等口径（上游列序不变） |
-| `result.html` | 每组一张阶梯表（标题自动取组间**有差异**的口径，如「输入长度=2048」）+ 跨组趋势图（同一指标每组一条折线） |
+| `result.csv` | 开头多一列 `group`；每行还携带该组自己的 input_len 等口径（上游列序不变） |
+| `result.html` | 结论速览 + 阶梯对比（组行带写清该组参数：输入/输出长度、预埋率等）+ 每组全列明细（折叠） |
 
 组间重复的并发值是合法的（不同组 = 不同实验）；组内重复值仍会去重（同组共用点目录会串台）。
 某组/某点失败（数据集生成失败、超时、ais_bench 非零）**不再终止整轮**——记入失败清单继续跑，
@@ -33,13 +33,37 @@ JSONL 的每一行是一个**独立实验组**：各组有自己的负载口径�
 > 0.1.4 及更早的行为是「多行合并成一组」（数组累加、标量后行覆盖、点目录跨组碰撞），
 > 那是设计错误——多组输入会被吞成最后一组的结论。0.2.0 修正为每行一组。
 
+## 命中率采集端点：`metrics_info`（PD 分离必填）
+
+命中率来自目标服务 `/metrics` 的 `vllm:prefix_cache_*` 计数器前后差分。**PD 分离**部署下，
+各 P 节点的 metrics 往往在不同端口/路径，默认只抓被测服务 `host:port` 常常一个也拿不到
+（表现为「命中率整列为 —」）。这时用 `metrics_info` 显式给端点：
+
+```json
+{"metrics_info": ["http://10.3.4.1:8090/metrics", "http://10.3.4.2:8091/metrics"]}
+```
+
+- 每项可以写完整 URL（推荐，路径/查询串按原样用）、`host:port`（自动补 `http://` 与
+  `/metrics`）或 `host:port/custom/metrics`；非法项在**开跑前**报参数错误。
+- 给了就只按这些端点采集；**逐端点 + 合计都上报**：
+  - `result.json`：`hit_rate` 的 `labels.endpoint = "host:port"` 是各端点，**不带 endpoint**
+    的那条是所有端点的合计（下游口径不变）；`workload.metrics_endpoints` 记录本轮端点。
+  - `result.html`：阶梯表下多一张「命中率（按 metrics 端点）」表（行 = 组 × 并发，
+    列 = 各端点 + 合计）；只有一个端点时不画（与合计相同）。
+  - `result.csv`：保持「一行 = 一个点 × 阶段」的聚合结构（不加动态列，免得下游列序漂移）；
+    逐端点看 html/json。
+- 与旧的 `pods`（`["ip:port"]`）同时给时**以 `metrics_info` 为准**。
+- 端点抓不到/没有对应计数器时渲染 `—`，不记 0（`external_prefix_cache_*` 多数 vLLM 没有）。
+- 离线冒烟有两个端点用例：`tests/smoke.sh` 的 A1.5（两个 mock 服务，stub 同时往两边推流量）。
+
 ## 目录结构
 
 ```text
 aisbench-prefix/
 ├── runner.yaml            # 契约声明（32 个参数 + env + 资源/独占）
 ├── run.sh                 # 唯一执行入口：参数映射 → 逐并发点跑工具 → 交给 summarize.py
-├── summarize.py           # sidecar 事件 → result.json（附录 A schema 2.0）
+├── summarize.py           # sidecar 事件 → result.json / result.csv（附录 A schema 2.0）
+├── report.py              # 多组对比报告 result.html（结论速览 + 阶梯对比 + 折叠明细）
 ├── build/Dockerfile       # **唯一发布镜像**（多架构，pip 装 ais-bench-benchmark）
 ├── run-local.sh           # 本地便捷脚本（只 run，不 build）
 ├── tool/                  # vendored 上游 CLI + 本地改动
@@ -60,7 +84,8 @@ aisbench-prefix/
 │   ├── mock_endpoint.py   # 假服务端（/v1/models、/metrics 累计计数器、/__sim__/traffic）
 │   ├── fakepkgs/transformers/ # 逐字符假 tokenizer（让数据集生成链路毫秒级跑完）
 │   ├── test_dataset_determinism.py # seed 可复现 / picked_ids / 失败必须非零
-│   ├── test_summarize.py  # sidecar → result.json 映射（含哨兵值、缺指标说明）
+│   ├── test_summarize.py  # sidecar → result.json 映射（含哨兵值、缺指标说明、逐端点命中率）
+│   ├── test_metrics_endpoint.py # metrics_info 端点归一化 + 按 URL 采集（本地起 HTTP 服务）
 │   ├── test_prefix_env.py # 寻址归一化（host_ip vs url、/v1 尾斜杠）
 │   ├── validate_result_schema.py # 按 openapi `Result`（含 ErrorCode enum）校验
 │   └── fixtures/smoke_prefix.jsonl
@@ -89,6 +114,7 @@ Runner 的根文件系统只读（`ReadOnlyRootFilesystem`，只有 `/workspace/
 | `OUTPUT_DIR` | env `AGP_OUTPUT_DIR`（= 该并发点的产物目录） | run.sh 决定 |
 | `DEFAULT_PERFORMANCE_TEST` | env `AGP_SUMMARIZER`（← 输入字段 `summarizer`） | 输入文件 |
 | `POD_INFO` | env `AGP_POD_INFO`（← 输入字段 `pods`；缺省用被测服务 host:port） | 输入文件 |
+| `METRICS_INFO` | env `AGP_METRICS_INFO`（← 输入字段 `metrics_info`；JSON 数组，**优先于 pods**） | 输入文件（PD 分离填各 P 节点） |
 | 负载参数（`--input_len` 等 20 个） | **保持命令行**（上游本来就有，run.sh 逐项映射） | 输入文件 |
 
 做法是把 `tool/config.py` 改写成「常量 = `环境变量 or 上游默认值`」，
@@ -162,7 +188,8 @@ seed = 0         ⇒  不播种，保留「每次都要新数据」的语义（�
 | `dataset_path` | env `AGP_DATASET_PATH` | 默认 `<output>/prefix_out/datasets`，每点一个子目录 |
 | `work_path` | env `AGP_WORK_PATH` | 影子源码根，默认 `/tmp/prefix-ws`，必须可写 |
 | `summarizer` | env `AGP_SUMMARIZER` | `default_perf` \| `stable_stage`（上游 `DEFAULT_PERFORMANCE_TEST`） |
-| `pods` | env `AGP_POD_INFO` | `/metrics` 快照节点；缺省用被测服务的 `host:port` |
+| `pods` | env `AGP_POD_INFO` | `/metrics` 快照节点（旧写法，host:port）；缺省用被测服务的 `host:port` |
+| `metrics_info` | env `AGP_METRICS_INFO` | `/metrics` 快照端点（完整 URL 或 host:port，JSON 数组）；**优先于 `pods`**，PD 分离填各 P 节点 |
 | `test_type` / `enable_think` / `test_accuracy` / `repeat` / `npu_num` | 同名 `--…` | 上游原有开关 |
 | `length_mean` / `length_std` / `length_min` / `length_max` | 同名 `--…` | 变长负载（mean/std 成对、min/max 成对） |
 | `num_warmups` | env `AGP_NUM_WARMUPS` | 留空 = 不传 `--num-warmups`（上游 FAQ #3 的免改码解法） |
@@ -229,7 +256,8 @@ python:3.10-slim-bookworm                    # 多架构官方基础镜像
 
 ## 退出码与 result.json 映射
 
-> 产物契约（D-74）：`result.json` / `result.html` / `result.csv` **至少其一**，本 Runner 选 `result.json`。
+> 产物契约（D-74）：`result.json` / `result.html` / `result.csv` **至少其一**；本 Runner 三个都出
+> （机器消费读 json、人先看 html、横比/二次处理用 csv）。
 
 | 场景 | Runner exit | `status` | `error.code` |
 |---|---|---|---|
@@ -269,7 +297,7 @@ python:3.10-slim-bookworm                    # 多架构官方基础镜像
 | `measured_concurrency` | `cc`（实测均值） | `count` | `mean` | 同上 |
 | `target_concurrency` | `max_cc` | `count` | `count` | 同上 |
 | `requests_total` | `total_req` | `count` | `count` | 同上 |
-| `hit_rate` | `/metrics` 差分（`ALL_PODS`） | `percent` | `mean` | `concurrency`, `phase`, `scope=hbm\|external` |
+| `hit_rate` | `/metrics` 差分（`ALL_PODS`） | `percent` | `mean` | `concurrency`, `phase`, `scope=hbm\|external`；`metrics_info` 下逐端点那条另带 `endpoint="host:port"`，合计那条不带 |
 
 - `phase=prefix` 的行是**预热阶段**自己的统计（并发 = `dp`，`dp=1` 时 = `prefix_num`），
   只作证据；判定用的数看 `phase=full`。
@@ -278,7 +306,7 @@ python:3.10-slim-bookworm                    # 多架构官方基础镜像
   （`prefix`/`external` 两组计数器都会给，用 `labels.scope` 区分）。
 - `sample_size` 取 `total_req`（延迟/吞吐类都带）。
 - **不写**的字段：`E2E_time`（上游按 ms 读又除 1000，口径存疑）、`qpm`（= qps×60，冗余）
-  ——它们仍在 `aisbench_result.csv` 里。
+  ——它们仍在 `result.csv` 里。
 - `workload` 带公共参数 + 本次形态（最后一个点的 `concurrency` 与 `seed` 等）；
   `metadata` 带 `tool` / `tool_version` / vendored commit / `aisbench_version`。
 
@@ -286,13 +314,13 @@ python:3.10-slim-bookworm                    # 多架构官方基础镜像
 
 ```text
 /workspace/output/
-├── result.json                        # 本 Runner 产物（D-74 三选一；给平台/UI/报告的**长表**）
-├── result.html                        # **观察面：阶梯对比报告**（自包含 HTML，浏览器直开）
-├── aisbench_result.csv                # **观察面：上游列序的聚合宽表**（一行 = 一个点的一个阶段）
+├── result.json                        # 平台长表（附录 A；UI/报告管线吃它）
+├── result.html                        # **人看：多组对比报告**（自包含 HTML，浏览器直开）
+├── result.csv                         # **数据面：多组聚合宽表**（一行 = 一组的一个点的一个阶段）
 ├── logs/prefix.log                    # Runner 时间线 + 各点工具/ais_bench 输出
 └── prefix_out/
-    ├── datasets/{c<N>|shared}/*.jsonl # 生成的数据集（前缀文件 + 完整数据集）
-    └── points/point-<N>/
+    ├── datasets/g<组>/{c<N>|shared}/*.jsonl # 生成的数据集（前缀文件 + 完整数据集）
+    └── points/g<组>-c<并发>/
         ├── events.jsonl               # sidecar（summarize.py 的唯一数据源）
         ├── aisbench.log               # 该点的工具 + ais_bench 日志（上游落盘）
         ├── aisbench_all.log           # 同上（上游累积副本）
@@ -303,13 +331,20 @@ python:3.10-slim-bookworm                    # 多架构官方基础镜像
 
 **三个观察面并存**（多组数据跑下来，光看平台长表/JSON 不直观）：
 
-- **`result.html`（输出根目录）**：**阶梯对比报告**，浏览器直接开——负载口径表 +
-  并发阶梯总表（每点一行，TTFT/TPOT/E2EL/吞吐/实测并发/命中率）+ 趋势图
-  （TTFT、TPOT、吞吐随并发变化，内联 SVG）+ 缺项说明。**自包含**：零外部资源
+- **`result.html`（输出根目录）**：**多组对比报告**，浏览器直接开。只有两块主内容：
+  **结论速览**（组/点数、峰值吞吐、最低 TTFT、HBM/External 命中率区间）
+  → **阶梯对比**（一行 = 组 × 并发点；组行带写明该组的参数口径——输入/输出长度、
+  预埋率 `repeat_rate`、前缀数、dp、形态；吞吐带背景热力；HBM 与 External 两列命中率，
+  没采集到就是 —）→ 每组全列明细（折叠）→ 负载口径与缺项说明。**自包含**：零外部资源
   （无 CDN/JS/字体），产物下载到任意机器都能开，可直接归档或分享。
-- **`aisbench_result.csv`（输出根目录）**：上游列序的**数据面**（复制/二次处理用），
-  一行 = 一个并发点的一个阶段（`point,phase` 前缀列区分），哨兵值写空。
-- 每点的 `points/point-<c>/aisbench_result.csv`：工具原始产物，原样保留。
+  > 0.2.4 改版（用户反馈「根本看不清结果」）：旧版每组各出一张 18 列宽表，且按阶段
+  > 循环重复渲染同组表/图。现在**不做跨组同并发对齐**（各组的并发阶梯本来就可以不同，
+  > 对齐只会造出一半空格子），只保留总览 + 阶梯；外部命中率也进表。
+- **`result.csv`（输出根目录）**：多组**聚合宽表**，上游列序不变（前面多
+  `group,point,phase` 三列、后面多两列命中率），一行 = 一个组的一个并发点的一个阶段，
+  哨兵值写空。0.2.4 起它从 `aisbench_result.csv` **升格**为 `result.csv`——多组实验下
+  这张表本身就是最好的横比形态，平台 CSV 页直接渲染它。
+- 每点的 `prefix_out/points/g<组>-c<并发>/aisbench_result.csv`：工具原始产物，原样保留。
 - **`result.json`**：平台的消费面（附录 A 长表：`name/statistic/unit/labels`），UI 图表、
   报告、指标对比、`GET /runners/{seq}/result` 都吃它——这个改不了也不该改。
 
@@ -389,17 +424,19 @@ docker run --rm --add-host=host.docker.internal:host-gateway \
 py -3.11 runners/aisbench-prefix/tests/test_prefix_env.py
 py -3.11 runners/aisbench-prefix/tests/test_dataset_determinism.py
 py -3.11 runners/aisbench-prefix/tests/test_summarize.py
+py -3.11 runners/aisbench-prefix/tests/test_metrics_endpoint.py   # metrics_info 端点归一化 + 按 URL 采集
 
 # 2) 容器里的全链路冒烟（唯一入口；同一条命令也能在任意装了 pandas/requests 的 Linux 里跑）
 docker build -f runners/aisbench-prefix/tests/Dockerfile.stub \
-  -t ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.0-stub runners/aisbench-prefix
-docker run --rm --entrypoint bash \
-  ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.0-stub /runner/tests/smoke.sh
+  -t ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.5-stub runners/aisbench-prefix
+docker run --rm -e SMOKE_WORK=/tmp/prefix-smoke --entrypoint bash \
+  ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.5-stub /runner/tests/smoke.sh
 ```
 
 | 用例 | 构造 | 断言 |
 |---|---|---|
 | A 成功路径 | 生成数据集 + 阶梯 `[2,4]` + 假 ais_bench + 假服务端 | exit 0、`status=succeeded`、两点指标、`hit_rate(hbm)` 有值、单卡吞吐、artifacts ≥4、上游 CSV 落产物目录、每点独立 datasets 目录 |
+| A1.5 metrics_info | **两个** mock 服务当两个 metrics 端点，`metrics_info` 指定两者，stub 同时往两边推流量 | exit 0；`labels.endpoint` 覆盖 2 个端点、聚合命中原样保留；`workload.metrics_endpoints` 记录端点；HTML 出「按 metrics 端点」表 |
 | A2 字段映射 | `summarizer` / `aisbench_extra_args`（字段名与脚本变量名不同名） | 两者都真的传到了 ais_bench；`--config-dir` 仍在；`prefix_test:false` 时 notes 说明没有命中率 |
 | B 可复现 | 同参数同 seed 两次；再换 seed | 数据集 **sha256 相同**；换 seed 必须变 |
 | C picked_ids | 把挑题记录填满（≈1300 行全标） | 默认清理 → 仍成功；`keep_pick_state:true` → exit **1**（不是上游的 0）+ 日志写明「生成数据集失败」+ `RUNNER_NONZERO_EXIT` |
@@ -461,8 +498,8 @@ docker build -f runners/aisbench-prefix/build/Dockerfile \
 |---|---|---|
 | vendor 溯源 | `git hash-object` vs `gh api …/git/trees/main` | 7 个未改动文件 blob **逐字节一致**（commit `d9c24f38`）；4 个已改 + 1 个新增见 `tool/VENDORED.md` 的改动表 |
 | runner.yaml | 临时注册表测试（Parse + placeholder） | `OK aisbench-prefix@0.1.2 role=test params=32`，placeholder 单行合法且键全部已声明 |
-| 离线单测 | `tests/test_prefix_env.py` / `test_dataset_determinism.py` / `test_summarize.py` | 12 / 6 / 13 全绿（同 seed 数据集逐字节相同、记录标满 → `SystemExit(3)`、哨兵值不写成指标、**指标键唯一**、逐点命中率、external 缺失不编 0、聚合 CSV 上游列序、**result.html 自包含阶梯报告**） |
-| 全链路离线冒烟 | `bash tests/smoke.sh`（WSL Ubuntu 24.04 + venv，桩 ais_bench + 假服务端） | **PASS=55 FAIL=0**：A/A2/A3/B/C/D/E/F/G 全部断言通过；聚合 CSV 与 result.html（阶梯表/趋势图数/自包含）全查；`grep` 明文 key **0 命中** |
+| 离线单测 | `tests/test_prefix_env.py` / `test_dataset_determinism.py` / `test_summarize.py` / `test_metrics_endpoint.py` | 12 / 6 / 18 / 9 全绿（同 seed 数据集逐字节相同、记录标满 → `SystemExit(3)`、哨兵值不写成指标、**指标键唯一**、逐点命中率、external 缺失不编 0、`result.csv` 上游列序、**metrics_info 逐端点命中率**、多组 result.html 不重复渲染、x = 并发） |
+| 全链路离线冒烟 | `bash tests/smoke.sh`（WSL Ubuntu 24.04 + venv，桩 ais_bench + 假服务端） | **FAIL=0**：A/A1/A2/A3/B/C/D/E/F/G 全部断言通过；`result.csv`（组列/行数）与 result.html（组带数/参数口径/外部命中率列/自包含）全查；`grep` 明文 key **0 命中** |
 | 契约 | `tests/validate_result_schema.py` | RESULT SCHEMA **PASS**（成功/全点失败/部分失败/超时/参数错误全部过 openapi `Result`，含 `ErrorCode` enum） |
 | 发布镜像 | `docker build -f build/Dockerfile …`（PyPI 清华镜像源） | 0.1.1，**627 MB**（python:3.10-slim + CPU torch 2.14.1 + ais_bench 3.1.0）；构建期自检过（`ais_bench --help`、uid 10001、可写目录） |
 | **kind 真跑（真 ais_bench 3.1.20260630 + mock 服务 + 真 tokenizer）** | 平台 API 提交 Task，`service:` 外接模式 + `precheck: auto`，镜像先 `load-image.ps1` 灌进节点 | 两条链路都验证过，见下 |

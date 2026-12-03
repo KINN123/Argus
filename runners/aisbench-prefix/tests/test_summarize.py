@@ -238,6 +238,109 @@ class SummarizeTests(unittest.TestCase):
         self.assertEqual(len(hits), 2, "两点阶梯应出两条命中率")
         self.assertEqual(sorted(str(item["labels"]["concurrency"]) for item in hits), ["2", "4"])
 
+    def test_hit_rate_per_endpoint_rows(self):
+        """metrics_info：聚合（不带 endpoint）与逐端点（labels.endpoint）都要有。
+
+        PD 分离时默认端点往往采集不到；给了 metrics_info 以后，每个端点各算一份，
+        报告里既能看「合计」，也能看「每个 P 节点吃多少」。"""
+        import copy
+        hit = copy.deepcopy(HIT_EVENT_HBM_ONLY)
+        hit["external_available"] = True
+        hit["rows"] = [
+            {"level": "pod", "scope": "10.3.4.1:8090", "endpoint": "10.3.4.1:8090",
+             "hbm_hits": 700, "hbm_queries": 1000,
+             "external_hits": 60, "external_queries": 200, "external_available": True},
+            {"level": "pod", "scope": "10.3.4.2:8091", "endpoint": "10.3.4.2:8091",
+             "hbm_hits": 800, "hbm_queries": 1000,
+             "external_hits": 80, "external_queries": 200, "external_available": True},
+            {"level": "all", "scope": "ALL_PODS",
+             "hbm_hits": 1500, "hbm_queries": 2000,
+             "external_hits": 140, "external_queries": 400, "external_available": True},
+        ]
+        write_events(self.root, "8", [
+            dict(CONFIG_EVENT),
+            {"kind": "metrics", "phase": "full", "concurrency": "8", "values": FULL_METRICS},
+            hit,
+        ])
+        data = run_summarize(self.root)
+        # 聚合：不带 endpoint 的那条（70% = 1500/2000 之外，hbm=75%）
+        aggregate = [m for m in self.metrics_by(data, "hit_rate", scope="hbm")
+                     if "endpoint" not in m["labels"]]
+        self.assertEqual(len(aggregate), 1)
+        self.assertEqual(aggregate[0]["value"], 75.0)          # 1500 / 2000
+        # 逐端点：两条 HBM + 两条 External
+        hbm = {m["labels"]["endpoint"]: m["value"]
+               for m in self.metrics_by(data, "hit_rate", scope="hbm")
+               if m["labels"].get("endpoint")}
+        self.assertEqual(hbm, {"10.3.4.1:8090": 70.0, "10.3.4.2:8091": 80.0})
+        ext = {m["labels"]["endpoint"]: m["value"]
+               for m in self.metrics_by(data, "hit_rate", scope="external")
+               if m["labels"].get("endpoint")}
+        self.assertEqual(ext, {"10.3.4.1:8090": 30.0, "10.3.4.2:8091": 40.0})
+        self.assertEqual(data["workload"]["metrics_endpoints"],
+                         ["10.3.4.1:8090", "10.3.4.2:8091"])
+        doc = open(os.path.join(self.root, "result.html"), encoding="utf-8").read()
+        self.assertIn("按 metrics 端点", doc)
+        self.assertIn("10.3.4.1:8090", doc)
+        self.assertIn("合计", doc)
+
+    def test_single_endpoint_does_not_duplicate_hit_rate(self):
+        """只给一个 metrics 端点：不额外画「按端点」的表（与合计完全一样）。"""
+        import copy
+        hit = copy.deepcopy(HIT_EVENT_HBM_ONLY)
+        hit["rows"] = [
+            {"level": "pod", "scope": "10.3.4.1:8090", "endpoint": "10.3.4.1:8090",
+             "hbm_hits": 500, "hbm_queries": 1000,
+             "external_hits": 0, "external_queries": 0, "external_available": False},
+            {"level": "all", "scope": "ALL_PODS",
+             "hbm_hits": 500, "hbm_queries": 1000,
+             "external_hits": 0, "external_queries": 0, "external_available": False},
+        ]
+        write_events(self.root, "8", [
+            dict(CONFIG_EVENT),
+            {"kind": "metrics", "phase": "full", "concurrency": "8", "values": FULL_METRICS},
+            hit,
+        ])
+        data = run_summarize(self.root)
+        doc = open(os.path.join(self.root, "result.html"), encoding="utf-8").read()
+        self.assertNotIn("按 metrics 端点", doc)
+        # 但机器可读面仍然带 endpoint（表格不画，数据不丢）
+        self.assertTrue([m for m in self.metrics_by(data, "hit_rate")
+                         if m["labels"].get("endpoint")])
+
+    def test_endpoint_table_uses_full_phase_only(self):
+        """端点表只能取 full 阶段：点目录里同时有 prefix（预热）与 full 两条 hit 时，
+        旧实现取第一条 → 表里显示预热命中率，与上表 full 值对不上。"""
+        import copy
+        def hit_event(phase, hits, queries):
+            return {
+                "kind": "hit", "phase": phase, "concurrency": "8",
+                "external_available": False,
+                "rows": [
+                    {"level": "pod", "scope": "10.3.4.1:8090", "endpoint": "10.3.4.1:8090",
+                     "hbm_hits": hits, "hbm_queries": queries,
+                     "external_hits": 0, "external_queries": 0, "external_available": False},
+                    {"level": "pod", "scope": "10.3.4.2:8091", "endpoint": "10.3.4.2:8091",
+                     "hbm_hits": hits, "hbm_queries": queries,
+                     "external_hits": 0, "external_queries": 0, "external_available": False},
+                    {"level": "all", "scope": "ALL_PODS",
+                     "hbm_hits": hits * 2, "hbm_queries": queries * 2,
+                     "external_hits": 0, "external_queries": 0, "external_available": False},
+                ],
+                "skipped_pods": [], "reason": "",
+            }
+        write_events(self.root, "8", [
+            dict(CONFIG_EVENT),
+            {"kind": "metrics", "phase": "full", "concurrency": "8", "values": FULL_METRICS},
+            hit_event("prefix", 30, 90),      # 33.33%
+            hit_event("full", 700, 1000),     # 70%
+        ])
+        run_summarize(self.root)
+        doc = open(os.path.join(self.root, "result.html"), encoding="utf-8").read()
+        section = doc[doc.index("按 metrics 端点"):]
+        self.assertIn("70", section)
+        self.assertNotIn("33.33", section)
+
     def test_metric_keys_are_unique(self):
         """平台侧硬规则：`name+statistic+labels` 在同一 result.json 内必须唯一，
         否则整个 Task 判 RESULT_INVALID（kind 真跑就是这么翻车的）。
@@ -264,8 +367,8 @@ class SummarizeTests(unittest.TestCase):
         self.assertGreater(len(data["metrics"]), 30)
         self.assertEqual(data["status"], "succeeded")
 
-    def test_upstream_csv_is_aggregated(self):
-        """观察面：输出根目录的 aisbench_result.csv 要保持**上游列序**，
+    def test_result_csv_is_aggregated(self):
+        """观察面：输出根目录的 **result.csv**（原 aisbench_result.csv 升格）要保持上游列序，
         一行 = 一个并发点的一个阶段；哨兵值留空而不是照抄 99999。"""
         import copy
         import csv as csv_mod
@@ -280,12 +383,14 @@ class SummarizeTests(unittest.TestCase):
                  "values": dict(FULL_METRICS, max_cc=int(conc))},
             ])
         data = run_summarize(self.root)
-        path = os.path.join(self.root, "aisbench_result.csv")
-        self.assertTrue(os.path.isfile(path), "聚合 CSV 没写到输出根目录")
+        path = os.path.join(self.root, "result.csv")
+        self.assertTrue(os.path.isfile(path), "聚合 CSV 没写到输出根目录的 result.csv")
+        self.assertFalse(os.path.exists(os.path.join(self.root, "aisbench_result.csv")),
+                         "输出根目录不该再有旧的 aisbench_result.csv（已升格为 result.csv）")
         with open(path, newline="", encoding="utf-8") as handle:
             rows = list(csv_mod.DictReader(handle))
         self.assertEqual(len(rows), 4, "2 点 × 2 阶段 = 4 行")
-        # 列序 = 上游列序（前面只多 point/phase，后面只多两列命中率）
+        # 列序 = 上游列序（前面只多 group/point/phase，后面只多两列命中率）
         self.assertEqual(rows[0]["model_name"], "mini")       # 上游规则：MODEL_PATH 的最后一段
         self.assertIn("TTFT avg", list(rows[0].keys()))
         self.assertEqual(float(rows[0]["TTFT avg"]), 120.5)
@@ -300,12 +405,15 @@ class SummarizeTests(unittest.TestCase):
         self.assertEqual(float(rows[1]["hit_rate_hbm"]), 50.0)
         self.assertEqual(rows[1]["hit_rate_external"], "")   # 没有计数器 → 留空
         # artifacts 里列了这份 CSV
-        self.assertIn("aisbench_result.csv", {a["path"] for a in data["artifacts"]})
-        self.assertIn("aisbench_result.csv", data["notes"])
+        self.assertIn("result.csv", {a["path"] for a in data["artifacts"]})
+        self.assertIn("result.csv", data["notes"])
 
     def test_html_report_is_generated(self):
-        """观察面：result.html —— 自包含对比报告（阶梯表 + 内联 SVG 趋势图）。
-        多组数据的横向对比靠它；不引任何外部资源（产物会被下载到任意机器看）。"""
+        """观察面：result.html —— 自包含报告（结论速览 + 阶梯对比表 + 折叠明细）。
+
+        2026-12 用户裁决：各组并发阶梯**不一定相同**，所以只留「总览 + 阶梯对比」，
+        不做「行 = 并发、列 = 组」的并集对齐（透视表/并集趋势图都已去掉）。
+        """
         import copy
         import re
         for point, conc in (("2", "2"), ("4", "4"), ("8", "8")):
@@ -328,25 +436,59 @@ class SummarizeTests(unittest.TestCase):
         self.assertNotIn('href="http', doc)
         self.assertNotIn("url(", doc.replace("url（", ""))   # css @import/url() 也不允许
         self.assertNotIn("<script", doc)
-        # 阶梯表 3 行（full）+ 图 2 张（TTFT/TPOT/吞吐 3 张里，TPOT full 行有值 → 也该有）
+        # 结构 = 结论速览 + 阶梯对比（不再有透视表/趋势图）
+        self.assertIn("峰值输出吞吐", doc)
         self.assertEqual(len(re.findall(r'<h2>各实验组阶梯', doc)), 1)
-        self.assertGreaterEqual(len(re.findall(r'<svg ', doc)), 3)
-        # full 行的目标并发都在
+        self.assertNotIn("单指标透视", doc)
+        self.assertNotIn("<svg", doc)
+        # 并发值与命中率列都在表里
         for conc in ("2", "4", "8"):
-            self.assertIn(f"c={conc}", doc)
-        # 命中率进表
+            self.assertIn(f"<span>{conc}</span>", doc)
         self.assertIn("命中率 HBM", doc)
+        # 外部命中率列：没采集到就是 —（不是省略列、也不是 0）
+        self.assertIn("命中率 Ext", doc)
+        # 组行带写清参数（输出长度 / 预埋率），不只靠负载口径表
+        self.assertIn("输出 1,024", doc)
+        self.assertIn("预埋率 90%", doc)
         # 哨兵值（E2E_time=99999）→ 显示为 — 而非数字
         self.assertIn("—", doc)
         # artifacts 里列了 result.html
         self.assertIn("result.html", {a["path"] for a in data["artifacts"]})
 
-    def test_html_report_single_point_groups_no_zero_division(self):
-        """#159 回归：多组 × 每组只有 1 个并发点——跨组展平后 ≥ 2 点会放行画图，
-        但单组最大点数 == 1 → 旧实现 `plot_w * idx / (max_points - 1)` 除零，
-        异常冒到 run.sh 让整份 result.json 落盘失败（跑完的指标全部丢失）。
-        现在单点组按散点呈现、不画折线，result.json 照常写出且指标齐全。"""
-        import re
+    def test_html_multi_group_sections_are_rendered_once(self):
+        """两组 × (full+prefix)：每个组**只出现一次**。
+
+        旧实现按 phase 循环追加组条目，同一组的表/图会渲染两遍（用户反馈
+        「result.html 根本看不清结果」里的一条）。这里锁住：组带 = 组数、
+        明细折叠 = 组数 × 2，且组行带带出该组的参数口径（输出长度 / 预埋率）。"""
+        import copy
+        for group, input_len in ((1, 128), (2, 256)):
+            for point, conc in (("2", "2"), ("4", "4")):
+                write_events(self.root, point, [
+                    dict(CONFIG_EVENT, input_len=input_len),
+                    {"kind": "metrics", "phase": "prefix", "concurrency": "1",
+                     "values": dict(FULL_METRICS, max_cc=1, cc=1.0)},
+                    {"kind": "metrics", "phase": "full", "concurrency": conc,
+                     "values": dict(FULL_METRICS, max_cc=int(conc))},
+                ], group=group)
+        run_summarize(self.root)
+        doc = open(os.path.join(self.root, "result.html"), encoding="utf-8").read()
+        self.assertEqual(doc.count('class="band"'), 2, "组带应等于组数（不是组数 × 阶段数）")
+        self.assertEqual(doc.count("<details>"), 4, "每组 full/prefix 各一个折叠区")
+        self.assertIn("组 1（输入长度=128）", doc)
+        self.assertIn("组 2（输入长度=256）", doc)
+        # 组行带写明参数设置值：输出长度与预埋率（repeat_rate）——各组阶梯不同也不怕
+        self.assertIn("输出 1,024", doc)
+        self.assertIn("预埋率 90%", doc)
+        self.assertNotIn("单指标透视", doc)
+
+
+    def test_html_report_single_point_groups_renders(self):
+        """#159 回归的常驻版本：多组 × 每组只有 1 个并发点也必须出报告。
+
+        旧实现按「组内点序」画折线，单点组会除零并把整份 result.json 带走；现在报告
+        只剩总览 + 阶梯表（没有坐标轴），单点组天然安全——这里锁住「不崩、指标齐全、
+        每组一行」。"""
         for group, conc in ((1, "2"), (2, "4"), (3, "8")):
             write_events(self.root, conc, [
                 dict(CONFIG_EVENT),
@@ -362,10 +504,9 @@ class SummarizeTests(unittest.TestCase):
         path = os.path.join(self.root, "result.html")
         self.assertTrue(os.path.isfile(path), "result.html 没生成")
         doc = open(path, encoding="utf-8").read()
-        # 单点退化：没有折线（单顶点 polyline 画不出线），散点在，并有提示
+        # 三个单点组 → 三条组带、三条数据行
+        self.assertEqual(doc.count('class="band"'), 3)
         self.assertNotIn("<polyline", doc)
-        self.assertGreaterEqual(len(re.findall(r"<circle ", doc)), 3)
-        self.assertIn("每组仅 1 个并发点", doc)
 
     def test_html_failure_does_not_take_down_result_json(self):
         """#159 第二层兜底：result.html 是给人看的观察面，它的任何异常都不得连带

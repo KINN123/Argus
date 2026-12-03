@@ -79,6 +79,7 @@ diff -u /tmp/up_aisbench_test.py runners/aisbench-prefix/tool/aisbench_test.py
 | 10 | `aisbench_test.py` | `modify_aisbench_api()`：模板从 CWD 相对改为 `TOOL_DIR` 相对；`re.sub` → `str.replace`；写配置前先 `makedirs`；不再替换 `api_key_for_replace` | 模板在只读的 `/runner/tool` 里而 CWD 是产物目录；`re.sub` 会把替换值里的 `\1`/`\g<…>` 当反向引用（模型路径/URL 是用户给的字符串）；`WORK_PATH` 下的目录在新容器里不存在 |
 | 11 | `aisbench_test.py` | `save_result(..., phase=)`、`cal_prefix_hit_info(..., phase=)` 各发一条 sidecar 事件（`AGP_EVENTS`）；`pod_info` 默认值改用真实 `host:port` | ① Runner 的 result.json 不该正则解析打屏表格（`0.00%` 字符串、对齐宽度都是给人看的）；② 上游默认 `HOST_IP+":"+HOST_PORT` 抓 `/metrics`，而 `HOST_IP` 在「用 url 字段寻址」时被刻意写成 `localhost`（规避 ais_bench 的 IP 校验）→ 永远抓不到指标；③ `--dataset` 不存在的退出码从 1 改 2（参数错误与业务失败要分开，§5.8） |
 | 12 | `aisbench_test.py` | 日志与配置快照事件（`kind=config`）写出**归一化后**的口径 | 排查时要看「实际跑了什么」，不是原始输入 |
+| 13 | `cal_prefix_hit_rate.py` / `aisbench_test.py` / `config.py` | **metrics_info（2026-12）**：端点支持完整 URL；`AGP_METRICS_INFO`（JSON 数组，优先）与旧的 `AGP_POD_INFO`（host:port）都走 `normalize_metrics_endpoint()`；`cal_prefix_hit_info()` 额外发 `level=pod` 的**端点汇总行**（scope=host:port），engine/all 行带 `level` 标记 | PD 分离时各 P 节点的 metrics 常在不同端口/路径（`http://10.3.4.1:8090/metrics`），上游 `POD_INFO=["ip:port"]` + 固定拼 `/metrics` 表达不了，默认抓被测服务 host:port 往往一个也拿不到。逐端点 + 合计都要能展示，所以端点汇总行必须进 sidecar |
 
 **语义保持不变**的部分：数据集结构（前缀 + 3 个随机 token + 后缀）、`ais_bench` 命令的
 模型/数据集/汇总器选择、CSV 列与 `DEFAULT_METRICS` 口径、命中率差分算法（逐 engine 增量、

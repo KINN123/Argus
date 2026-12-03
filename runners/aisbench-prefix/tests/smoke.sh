@@ -30,6 +30,8 @@ PYTHON="${PYTHON:-python3}"
 if [[ "${RUNNER_DIR}" == /mnt/* ]]; then DEFAULT_WORK="/tmp/prefix-runner-smoke"; else DEFAULT_WORK="${RUNNER_DIR}/../../.data/prefix-runner/smoke"; fi
 WORK="${SMOKE_WORK:-${DEFAULT_WORK}}"
 PORT="${SMOKE_PORT:-18099}"
+# 第二个 mock：只当 metrics_info 的第二个端点（验证「逐端点 + 合计」都出数）
+MOCK2_PORT="${SMOKE_MOCK2_PORT:-$(( PORT + 1 ))}"
 MODEL="mock-llm"
 SECRET="sk-tes…890Q"
 STUB="${RUNNER_DIR}/tests/stub_aisbench.py"
@@ -118,25 +120,30 @@ WORK_PATH="${WORK}/ws"
 mkdir -p "${WORK_PATH}" "${WORK}/model_weights"      # model_weights 只当 tokenizer 占位（假 tokenizer 不看内容）
 export AGP_WORK_PATH="${WORK_PATH}"
 
-echo "== 起 mock 服务 :${PORT} =="
+echo "== 起 mock 服务 :${PORT}（+ 第二个 metrics 端点 :${MOCK2_PORT}）=="
 ENDPOINT_API_KEY="${SECRET}" "${PYTHON}" "${MOCK}" --port "${PORT}" --model "${MODEL}" \
     >"${WORK}/mock.log" 2>&1 &
 MOCK_PID=$!
-trap 'kill "${MOCK_PID}" 2>/dev/null' EXIT
-READY=0
-for _ in $(seq 1 60); do
-    if "${PYTHON}" - "${PORT}" <<'PYWAIT' 2>/dev/null
+ENDPOINT_API_KEY="${SECRET}" "${PYTHON}" "${MOCK}" --port "${MOCK2_PORT}" --model "${MODEL}" \
+    >"${WORK}/mock2.log" 2>&1 &
+MOCK2_PID=$!
+trap 'kill "${MOCK_PID}" "${MOCK2_PID}" 2>/dev/null' EXIT
+wait_port() {   # <port> <说明>
+    local port="$1" label="$2" ready=0
+    for _ in $(seq 1 60); do
+        if "${PYTHON}" - "${port}" <<'PYWAIT' 2>/dev/null
 import socket, sys
 with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=1):
     pass
 PYWAIT
-    then READY=1; break; fi
-    sleep 0.25
-done
-if [ "${READY}" != "1" ]; then
-    bad "mock 服务没起来（见 ${WORK}/mock.log）"; exit 1
-fi
-ok "mock 服务就绪"
+        then ready=1; break; fi
+        sleep 0.25
+    done
+    [ "${ready}" = "1" ] || { bad "${label} 没起来（port=${port}）"; exit 1; }
+}
+wait_port "${PORT}" "mock 服务"
+wait_port "${MOCK2_PORT}" "第二个 mock 服务"
+ok "mock 服务就绪（:${PORT} 与 :${MOCK2_PORT}，后者当 metrics_info 的第二个端点）"
 
 # run_prefix <case-name> <params-json> [额外 env ...]
 CASE_RC=0
@@ -178,27 +185,30 @@ if [ -f "${RESULT}" ]; then
     has_metric "${RESULT}" hit_rate scope=hbm phase=full && ok "hit_rate(hbm) 有值" || bad "缺 hit_rate"
     has_metric "${RESULT}" output_throughput scope=per_device && ok "单卡吞吐有值" || bad "缺 per_device 吞吐"
     [ "$(jqa "${RESULT}" runner.name)" = "aisbench-prefix" ] && ok "runner.name 正确" || bad "runner.name=$(jqa "${RESULT}" runner.name)"
-    # 观察面 1：上游格式的聚合 CSV（输出根目录，一行 = 一个点的一个阶段）
-    if [ -f "${CASE_OUT}/aisbench_result.csv" ]; then
-        ok "聚合 CSV 在输出根目录"
-        head1=$(head -n 1 "${CASE_OUT}/aisbench_result.csv")
+    # 观察面 1：多组聚合宽表 result.csv（输出根目录，一行 = 一个组的一个点的一个阶段）
+    if [ -f "${CASE_OUT}/result.csv" ]; then
+        ok "聚合宽表 result.csv 在输出根目录"
+        head1=$(head -n 1 "${CASE_OUT}/result.csv")
         case "${head1}" in group,point,phase,*) ok "列头以 group,point,phase 开头（+ 上游原列序）" ;; *) bad "列头不对：${head1}" ;; esac
-        rows=$(( $(wc -l < "${CASE_OUT}/aisbench_result.csv") - 1 ))
-        [ "${rows}" -ge 4 ] && ok "聚合 CSV ${rows} 行（2 点 × 2 阶段，单组）" || bad "聚合 CSV 只有 ${rows} 行"
-        grep -q hit_rate_hbm "${CASE_OUT}/aisbench_result.csv" \
+        rows=$(( $(wc -l < "${CASE_OUT}/result.csv") - 1 ))
+        [ "${rows}" -ge 4 ] && ok "聚合宽表 ${rows} 行（2 点 × 2 阶段，单组）" || bad "聚合宽表只有 ${rows} 行"
+        grep -q hit_rate_hbm "${CASE_OUT}/result.csv" \
             && ok "命中率列在 CSV 里" || bad "缺命中率列"
-        grep -q '"path": *"aisbench_result.csv"' "${RESULT}" \
-            && ok "聚合 CSV 列进了 artifacts" || bad "artifacts 没列聚合 CSV"
+        grep -q '"path": *"result.csv"' "${RESULT}" \
+            && ok "聚合宽表列进了 artifacts" || bad "artifacts 没列 result.csv"
+        [ -f "${CASE_OUT}/aisbench_result.csv" ] \
+            && bad "输出根目录仍有旧的 aisbench_result.csv（应已升格为 result.csv）" \
+            || ok "旧名 aisbench_result.csv 不再出现在输出根目录"
     else
-        bad "缺聚合 CSV（aisbench_result.csv）"
+        bad "缺聚合宽表（result.csv）"
     fi
-    # 观察面 2：result.html 对比报告（自包含，阶梯表 + 内联 SVG）
+    # 观察面 2：result.html 对比报告（自包含，结论速览 + 阶梯对比表）
     if [ -f "${CASE_OUT}/result.html" ]; then
         ok "result.html 报告在输出根目录"
-        grep -q '各实验组阶梯' "${CASE_OUT}/result.html" && ok "阶梯表在" || bad "缺阶梯表"
-        # HTML 是单行文件，必须 grep -o 数出现次数（grep -c 数的是行数）
-        n_svg=$(grep -o '<svg ' "${CASE_OUT}/result.html" | wc -l)
-        [ "${n_svg}" -ge 3 ] && ok "趋势图 ${n_svg} 张" || bad "趋势图只有 ${n_svg} 张"
+        grep -q '各实验组阶梯' "${CASE_OUT}/result.html" && ok "阶梯对比表在" || bad "缺阶梯对比表"
+        grep -q '峰值输出吞吐' "${CASE_OUT}/result.html" && ok "结论速览在" || bad "缺结论速览"
+        grep -q '命中率 Ext' "${CASE_OUT}/result.html" && ok "外部命中率列在（缺失时渲染 —）" || bad "缺外部命中率列"
+        grep -q '预埋率' "${CASE_OUT}/result.html" && ok "组行带写明预埋率" || bad "组行带没有预埋率"
         grep -qE 'src="http|href="http' "${CASE_OUT}/result.html" \
             && bad "报告里引了外部资源" || ok "自包含（无外部资源引用）"
         grep -q '"path": *"result.html"' "${RESULT}" \
@@ -275,17 +285,58 @@ if [ -f "${RESULT}" ]; then
     has_metric "${RESULT}" ttft group=2 concurrency=2 phase=full && ok "组 2 的 c=2 也有 ttft（组间同并发不撞键）" || bad "缺组 2 的 ttft(c=2)"
     ls "${CASE_OUT}/prefix_out/points/g1-c2" >/dev/null 2>&1 && ls "${CASE_OUT}/prefix_out/points/g2-c2" >/dev/null 2>&1 \
         && ok "组目录 g1-c2 与 g2-c2 并存（不互相覆盖）" || bad "组目录缺失（跨组碰撞回归）"
-    csv_groups=$(tail -n +2 "${CASE_OUT}/aisbench_result.csv" | cut -d, -f1 | sort -u | grep -c . || true)
-    [ "${csv_groups}" = "2" ] && ok "聚合 CSV 的 group 列有 2 个组" || bad "聚合 CSV group 列只有 ${csv_groups} 个组"
-    csv_rows=$(tail -n +2 "${CASE_OUT}/aisbench_result.csv" | grep -c . || true)
-    [ "${csv_rows}" = "8" ] && ok "聚合 CSV 8 行（2 组 × 2 点 × 2 阶段，都在一份里）" || bad "聚合 CSV ${csv_rows} 行（期望 8）"
+    csv_groups=$(tail -n +2 "${CASE_OUT}/result.csv" | cut -d, -f1 | sort -u | grep -c . || true)
+    [ "${csv_groups}" = "2" ] && ok "聚合宽表 group 列有 2 个组" || bad "聚合宽表 group 列只有 ${csv_groups} 个组"
+    csv_rows=$(tail -n +2 "${CASE_OUT}/result.csv" | grep -c . || true)
+    [ "${csv_rows}" = "8" ] && ok "聚合宽表 8 行（2 组 × 2 点 × 2 阶段，都在一份里）" || bad "聚合宽表 ${csv_rows} 行（期望 8）"
     grep -q "组 1（输入长度=128）" "${CASE_OUT}/result.html" && grep -q "组 2（输入长度=256）" "${CASE_OUT}/result.html" \
         && ok "HTML 两组标题带口径（输入长度自动入组名）" || bad "HTML 组标题没有口径区分"
-    html_groups=$(grep -o '<h3>组 [0-9]' "${CASE_OUT}/result.html" | sort -u | wc -l)
-    [ "${html_groups}" -ge 2 ] && ok "HTML 有 ${html_groups} 张分组阶梯表" || bad "HTML 只有 ${html_groups} 张阶梯表"
+    # 多组对比：组带（band）每行一组；旧实现按阶段循环会渲染成 4 条（2 组 × 2 阶段）
+    html_bands=$(grep -o 'class="band"' "${CASE_OUT}/result.html" | wc -l)
+    [ "${html_bands}" = "2" ] && ok "HTML 有 ${html_bands} 条组带（每组一条，不随阶段重复）" || bad "HTML 组带 ${html_bands} 条（期望 2）"
+    grep -q '输出 4' "${CASE_OUT}/result.html" \
+        && ok "组行带写明输出长度（参数设置值）" || bad "组行带没写输出长度"
+    grep -q '命中率 Ext' "${CASE_OUT}/result.html" \
+        && ok "两组都带外部命中率列（没采集到渲染 —）" || bad "缺外部命中率列"
 else
     bad "多组输入没有 result.json"
 fi
+
+echo
+echo "== A1.5 metrics_info（两个 metrics 端点：逐端点 + 合计都要出数）=="
+# PD 分离场景：metrics 分布在多个端口。这里起两个 mock 当两个端点，stub 同时往两边推流量，
+# 于是两端点都应有独立的命中率（labels.endpoint），同时聚合值（不带 endpoint）保持不变。
+EP_PARAMS='{"input_len":128,"output_len":4,"data_num":8,"request_rate":0,"concurrency":[2],"seed":1,"repeat_rate":"75%","prefix_num":1,"dp":2,"dataset_type":"prefix_cache","prefix_test":true,"work_path":"'"${WORK_PATH}"'","aisbench_cmd":"'"${PYTHON}"' '"${STUB}"'","metrics_info":["http://127.0.0.1:'"${PORT}"'/metrics"," http://127.0.0.1:'"${MOCK2_PORT}"'/metrics "]}'
+run_prefix_multi "metrics-info" "${EP_PARAMS}" \
+    STUB_TRAFFIC_URL="http://127.0.0.1:${PORT},http://127.0.0.1:${MOCK2_PORT}"
+[ "${CASE_RC}" -eq 0 ] && ok "metrics_info → exit 0" || { bad "exit ${CASE_RC}（期望 0）"; tail -30 "${CASE_OUT}/stdout.log"; }
+RESULT="${CASE_OUT}/result.json"
+if [ -f "${RESULT}" ]; then
+    has_metric "${RESULT}" hit_rate scope=hbm endpoint=127.0.0.1:${PORT} \
+        && ok "端点 1（:${PORT}）有独立命中率" || bad "缺端点 1 的 hit_rate"
+    has_metric "${RESULT}" hit_rate scope=hbm endpoint=127.0.0.1:${MOCK2_PORT} \
+        && ok "端点 2（:${MOCK2_PORT}）有独立命中率" || bad "缺端点 2 的 hit_rate"
+    ep_check=$("${PYTHON}" - "${RESULT}" <<'PYEP'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+endpoints = sorted({m["labels"].get("endpoint") for m in data.get("metrics", [])
+                    if m["name"] == "hit_rate" and m["labels"].get("endpoint")})
+aggregate = [m for m in data.get("metrics", [])
+             if m["name"] == "hit_rate" and not m["labels"].get("endpoint")]
+workload = data.get("workload", {}).get("metrics_endpoints") or []
+print("%d|%d|%s" % (len(endpoints), len(aggregate), ",".join(workload)))
+PYEP
+)
+    ep_count="${ep_check%%|*}"; rest="${ep_check#*|}"; agg_count="${rest%%|*}"; wl_eps="${rest#*|}"
+    [ "${ep_count}" = "2" ] && ok "labels.endpoint 覆盖 2 个端点" || bad "labels.endpoint 只有 ${ep_count} 个（期望 2）"
+    [ "${agg_count}" -ge 1 ] && ok "聚合命中率（不带 endpoint）仍然上报 ${agg_count} 条" || bad "聚合命中率丢了"
+    case "${wl_eps}" in *"127.0.0.1:${PORT}"*"127.0.0.1:${MOCK2_PORT}"*) ok "workload.metrics_endpoints 记录了端点" ;; *) bad "workload.metrics_endpoints 不对：${wl_eps}" ;; esac
+    grep -q '按 metrics 端点' "${CASE_OUT}/result.html" && ok "HTML 有逐端点命中率表" || bad "HTML 缺逐端点表"
+    grep -q 'metrics 端点（metrics_info，2 个）' "${CASE_OUT}/stdout.log" && ok "日志写明本次用了 2 个 metrics 端点" || bad "日志没写 metrics 端点"
+else
+    bad "metrics_info 用例没有 result.json"
+fi
+
 
 echo
 echo "== A2 字段名不匹配的输入项也要落到工具（summarizer / aisbench_extra_args）=="

@@ -15,10 +15,12 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 logger = logging.getLogger(__name__)
 
 _ENGINE_RE = re.compile(r'engine="(\d+)"')
+DEFAULT_METRICS_PATH = "/metrics"
 
 FAMILIES = {
     "hbm_q": "vllm:prefix_cache_queries_total",
@@ -36,9 +38,49 @@ def _requests():
     return requests
 
 
+def normalize_endpoint(spec: str) -> str:
+    """metrics 端点 → 完整 URL。
+
+    允许 ``http://10.3.4.1:8090/metrics``（完整 URL，路径按原样用）、
+    ``10.3.4.1:8090``（补 ``http://`` 与 ``/metrics``）与
+    ``10.3.4.1:8090/custom``（host:port + 自定义路径）。
+    PD 分离时各 P 节点的 metrics 端口/路径都可能不同，``host:port + /metrics`` 表达不了。
+    """
+    text = str(spec or "").strip()
+    if not text:
+        raise ValueError("metrics 端点不能为空")
+    if "://" not in text:
+        text = "http://" + text
+    parts = urlsplit(text)
+    if parts.scheme not in ("http", "https"):
+        raise ValueError(f"metrics 端点只支持 http/https：{spec!r}")
+    if not parts.netloc:
+        raise ValueError(f"metrics 端点缺少 host：{spec!r}")
+    if parts.username is not None or parts.password is not None:
+        # §12.4：凭据只走环境变量，不能进参数文件/日志/argv。本工具也没有给 metrics
+        # 端点做鉴权的参数——能塞凭据的地方就这一个 URL，所以直接拒。
+        raise ValueError("metrics 端点不支持带凭据（user:pass@host）；"
+                         "需要鉴权的端点暂不支持，请不要把凭据写进 URL")
+    path = parts.path or DEFAULT_METRICS_PATH
+    if path == "/":
+        path = DEFAULT_METRICS_PATH
+    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
+
+
+def endpoint_label(spec: str, with_path: bool = False) -> str:
+    """端点标签：``host:port``（with_path=True 时带上路径，供同名不同路径区分）。"""
+    parts = urlsplit(normalize_endpoint(spec))
+    return parts.netloc + (parts.path if with_path else "")
+
+
 def fetch_metrics_text(host: str, port: str, timeout: float = 10.0) -> str:
-    """抓取 /metrics（显式绕过系统代理，内网地址常被代理劫持）。"""
-    url = f"http://{host}:{port}/metrics"
+    """按 host:port 抓 /metrics（旧签名，保留给已有调用方/测试）。"""
+    return fetch_metrics(f"http://{host}:{port}{DEFAULT_METRICS_PATH}", timeout=timeout)
+
+
+def fetch_metrics(endpoint: str, timeout: float = 10.0) -> str:
+    """抓取 metrics 端点（显式绕过系统代理，内网地址常被代理劫持）。"""
+    url = normalize_endpoint(endpoint)
     response = _requests().get(url, proxies={"http": None, "https": None}, timeout=timeout)
     response.raise_for_status()
     return response.text
@@ -80,23 +122,40 @@ def parse_metrics(text: str) -> Dict[str, Dict[str, float]]:
     return result
 
 
+def endpoint_labels(pods: List[str]) -> Dict[str, str]:
+    """端点 → 展示标签（host:port）；同 host:port 不同 path 时后者带 path。
+
+    在抓取之前按给定顺序算好：否则同 host:port 的多个端点会共用一个键，
+    后抓到的覆盖先抓到的（逐端点命中率会少一个）。"""
+    labels: Dict[str, str] = {}
+    used = set()
+    for spec in pods:
+        label = endpoint_label(spec)
+        if label in used:
+            label = endpoint_label(spec, with_path=True)
+        used.add(label)
+        labels[spec] = label
+    return labels
+
+
 def snapshot_pods(pods: List[str], timeout: float = 10.0,
                   retries: int = 1) -> Dict[str, Dict[str, Dict[str, float]]]:
-    """→ {pod: {engine: counters}}；抓取失败的 pod 记为 {}。
+    """→ {端点标签: {engine: counters}}；抓取失败的端点记为 {}。
 
+    端点可以是完整 URL（metrics_info）或 host:port（旧 pods）。键用 ``host:port``
+    标签，所以 summary/report 里的 per_pod 名字稳定、不会因为写了完整 URL 而变长。
     抓取失败会重试（默认 1 次）：/metrics 偶发超时不该让整个探测点的命中率
     无声变成空白——重试后仍失败则由 diff_snapshots 记入 skipped/notes，
     最终在报告里以「指标未取到」而非空白呈现。
     """
     result: Dict[str, Dict[str, Dict[str, float]]] = {}
+    labels = endpoint_labels(pods)
     for pod in pods:
-        host, _, port = pod.rpartition(":")
-        if not host:
-            host, port = pod, "80"
+        label = labels[pod]
         last_error = ""
         for attempt in range(retries + 1):
             try:
-                result[pod] = parse_metrics(fetch_metrics_text(host, port, timeout))
+                result[label] = parse_metrics(fetch_metrics(pod, timeout))
                 break
             except Exception as exc:  # noqa: BLE001 - 单个 pod 失败不影响其他
                 last_error = f"{type(exc).__name__}: {exc}"
@@ -104,7 +163,7 @@ def snapshot_pods(pods: List[str], timeout: float = 10.0,
                     time.sleep(0.5)
         else:
             logger.warning("抓取 %s 指标失败（已重试 %d 次）：%s", pod, retries, last_error)
-            result[pod] = {}
+            result[label] = {}
     return result
 
 
@@ -220,8 +279,7 @@ class GaugeSampler:
         while not self._stop.is_set():
             try:
                 for pod in self.pods:
-                    host, _, port = pod.rpartition(":")
-                    text = fetch_metrics_text(host or pod, port or "80", timeout=5.0)
+                    text = fetch_metrics(pod, timeout=5.0)
                     for counters in parse_metrics(text).values():
                         self.max_running = max(self.max_running, counters.get("running", 0))
                         self.max_waiting = max(self.max_waiting, counters.get("waiting", 0))
@@ -289,7 +347,7 @@ def probe_service(base_url: str, api_key: str = "", timeout: float = 10.0
 
 
 def wait_for_run_metrics(pods: List[str], timeout: float = 10.0) -> None:
-    """等待首个 pod 的指标可用（避免拿不到差分基线）。"""
+    """等待首个端点的指标可用（避免拿不到差分基线）。"""
     deadline = time.time() + timeout
     while time.time() < deadline:
         frame = snapshot_pods(pods[:1], timeout=5.0)

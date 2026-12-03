@@ -83,6 +83,19 @@ class PointResult:
         skipped = list(hit.get("skipped_pods") or [])
         if skipped:
             notes.append("指标未取到（快照不完整）：" + ",".join(skipped))
+        # 【metrics_info】逐端点命中率：per_pod 里每个端点都有一行 ALL（该端点的合计）。
+        # 聚合值仍是 hbm_hit_rate/ext_hit_rate，报告/result.json 里两者并存。
+        by_endpoint: Dict[str, Dict[str, object]] = {}
+        for endpoint, engines in (hit.get("per_pod") or {}).items():
+            all_row = (engines or {}).get("ALL") or {}
+            if not all_row:
+                continue
+            by_endpoint[str(endpoint)] = {
+                "hbm_hit_rate": all_row.get("hbm_hit_rate"),
+                "ext_hit_rate": all_row.get("ext_hit_rate"),
+                "hbm_queries": all_row.get("hbm_q"),
+                "ext_queries": all_row.get("ext_q"),
+            }
         row: Dict[str, object] = {
             "kind": self.kind,
             "concurrency": self.concurrency,
@@ -102,6 +115,7 @@ class PointResult:
             "hbm_hit_rate": hit.get("hbm_hit_rate"),
             "ext_hit_rate": hit.get("ext_hit_rate"),
             "hit_rate_note": "；".join(notes),
+            "hit_rate_by_endpoint": by_endpoint,
             "warmup_hit_rate": self.warmup_hit_rate,
             "max_running": self.gauges.get("max_running", 0),
             "elapsed_s": round(self.elapsed_s, 1),

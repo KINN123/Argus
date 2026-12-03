@@ -1,10 +1,25 @@
 name: aisbench-prefix
-version: 0.2.3
+version: 0.2.5
 display_name: AISBench 前缀缓存性能测量
 description: |
   用 AISBench（ais_bench）压被测推理服务，量**前缀缓存场景**下的延迟与吞吐，并按目标服务
   /metrics 的 vllm:prefix_cache_* 计数器差分给出命中率。封装外部仓库
   aisbench_auto_tools_prefix（vendored 在 tool/，来源 commit 与逐条本地改动见 tool/VENDORED.md）。
+
+  0.2.5 新增 `metrics_info`（metrics 端点列表，完整 URL）：PD 分离时各 P 节点的 metrics
+  常在不同端口/路径，默认抓被测服务 host:port 往往一个也拿不到。给了就按这些端点做
+  前后快照差分，并**逐端点 + 合计**都上报（result.json 的 hit_rate 带 labels.endpoint，
+  result.html 出「按 metrics 端点」表）。旧的 `pods`（host:port）仍兼容，同时给时以
+  `metrics_info` 为准。
+
+  0.2.4 重写人读报告（用户反馈「result.html 根本看不清结果」）：多组实验的对比视图只留
+  **结论速览 + 阶梯对比**——每组的并发阶梯本来就可以不同，所以不做「行 = 并发、列 = 组」
+  的并集对齐（那会造出一半空格子），也不再有透视表/并集趋势图。组行带上写明该组的
+  参数口径（输入/输出长度、预埋率 repeat_rate、前缀数、dp、形态），阶梯表带 HBM 与
+  外部命中率两列（External 没采集到就是 —）。18 列全量折叠进每组明细。同一份阶梯表
+  同时以 `result.csv` 产出（平台 CSV 页直读）——多组实验下它才是最好横比的形态，由原来的
+  聚合 `aisbench_result.csv` **升格**而来（上游每点的原始 CSV 仍原样留在
+  `prefix_out/points/g*-c*/`）。另修一处报告缺陷：按阶段循环追加组条目导致同组表重复渲染。
 
   0.2.1 修复（#159）：每组只给 1 个并发点时 result.html 的趋势图除零，连带 result.json 落盘
   失败、跑完的指标全部丢失。现在单点组按散点呈现，且 result.html 出任何问题都不影响
@@ -15,8 +30,8 @@ description: |
   按组顺序执行——比如 4 行分别给 input_len=2k/8k/16k/128k、各配 [8,16,32]，一次 Task 就得到
   「输入长度对前缀缓存收益的影响」全表。组内逐点压（点与点之间不重新部署服务），默认每点换
   seed（seed+全局序号）并各自预热前缀，因此各点的前缀互不相同、命中率可比。
-  结果**按组聚合进同一份产物**：aisbench_result.csv 带 group 列（一行 = 组 × 并发 × 阶段）、
-  result.html 出跨组趋势对比（每组一条折线，组名自动取组间有差异的口径如「输入长度=2048」）、
+  结果**按组聚合进同一份产物**：result.csv 带 group 列（一行 = 组 × 并发 × 阶段）、
+  result.html 出结论速览 + 阶梯对比（组行带写明该组参数口径，含 HBM/外部命中率）、
   result.json 的 metrics 用 labels.group + labels.point 区分组。
   本 Runner 只回答「这个负载形态下，各并发的 TTFT/TPOT/E2E/吞吐/命中率是多少」，
   不判定达标与否——是否合格由下游消费指标。
@@ -66,7 +81,7 @@ input_format: jsonl
 # 直接 FROM 它过不了 release.yml 的双架构清单校验，所以这里按上游 docker/ubuntu/Dockerfile 的思路
 # 自己打：python:3.10-slim（多架构）+ `pip install ais-bench-benchmark==3.1.20260630`。
 # 本 Runner 只用 ais_bench 的 API 压测路径（HTTP 打被测服务），不需要镜像里的 NPU/CANN 栈。
-image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.3
+image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.5
 
 resources:
   cpu: "2"
@@ -234,13 +249,28 @@ parameters:
     description: "ais_bench 的性能汇总器。default_perf（默认）= 常规汇总；stable_stage = 稳态汇总（去掉起量/收尾段，取系统真实最佳性能）。"
     example: default_perf
 
+  - name: metrics_info
+    type: array
+    required: false
+    description: |
+      命中率采集端点列表，**每项一个完整 URL 或 host:port**（推荐完整 URL）：
+      `["http://10.3.4.1:8090/metrics","http://10.3.4.2:8091/metrics"]`。
+      **PD 分离场景填各 P 节点**——这类服务的 metrics 往往分布在多个端口/路径，
+      默认只抓被测服务的 host:port，常常一个也抓不到。
+      给了就按这些端点做前后快照差分；**逐端点 + 合计都上报**：
+      `result.json` 的 `hit_rate` 带 `labels.endpoint`（合计那条不带 endpoint），
+      `result.html` 出「命中率（按 metrics 端点）」表。items 按设置值，不是实测。
+      缺省（不给）时回退到 `pods`，再回退到被测服务的 host:port。
+      与 `pods` 同时给时**以 metrics_info 为准**（pods 是旧的 host:port 写法）。
+    example: ["http://10.3.4.1:8090/metrics", "http://10.3.4.2:8091/metrics"]
+
   - name: pods
     type: array
     required: false
     description: |
-      抓 /metrics 算命中率的节点列表，形如 `["10.0.0.11:8000","10.0.0.12:8000"]`。
-      默认取被测服务的 host:port。PD 分离场景填各 P 节点及其 dp 域端口；
-      填了就以填的为准（不再用被测地址）。
+      命中率快照节点的**旧写法**：`["10.0.0.11:8000","10.0.0.12:8000"]`（工具会补
+      `http://` 与 `/metrics`）。新部署请用 `metrics_info`（支持完整 URL 与自定义路径）；
+      两者同时给时以 `metrics_info` 为准。缺省用被测服务的 host:port。
     example: ["10.0.0.11:8000"]
 
   - name: test_type
