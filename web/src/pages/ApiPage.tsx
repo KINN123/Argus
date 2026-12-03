@@ -178,6 +178,8 @@ export function ApiPage() {
             {groups.length} 个分组
             {keyword ? ` · 当前匹配 ${shown} 个` : ''}
           </span>
+          <span aria-hidden>·</span>
+          <span>带 attempts 的端点仅用于历史记录兼容；新集成使用 Task 级 Runner 路径。</span>
         </CardBody>
       </Card>
 
@@ -192,7 +194,7 @@ export function ApiPage() {
       ) : (
         groups.map(([tag, items]) => (
           <Card key={tag} data-testid={`api-group-${tag}`}>
-            <CardHeader tone="muted" title={tag} sub={`${items.length} 个端点`} />
+            <CardHeader tone="muted" title={tag === 'attempts' ? '历史兼容（attempts）' : tag} sub={`${items.length} 个端点`} />
             <ul className="divide-y divide-line-soft">
               {items.map((operation) => {
                 const key = `${operation.method} ${operation.path}`

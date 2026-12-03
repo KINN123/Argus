@@ -25,6 +25,16 @@ import { cn, formatClock, formatDuration, formatRelative } from '@/lib/utils'
 
 const POLL_MS = 30_000
 
+function volcanoUnavailableText(detail: string | null | undefined): string {
+  switch (detail) {
+    case 'crd_missing': return '当前集群未安装或未启用 Volcano，无法读取调度队列；平台槽位信息仍然有效。'
+    case 'rbac_forbidden': return '当前账号没有读取 Volcano 队列的权限，请联系管理员补充只读权限。'
+    case 'scheduler_unavailable': return 'Volcano 调度器暂时不可用，请稍后刷新；平台槽位信息仍然有效。'
+    case 'disabled': return '当前环境未启用 Volcano 队列观测。'
+    default: return '暂时无法读取 Volcano 队列，请稍后刷新；未知不会按 0 排队处理。'
+  }
+}
+
 function UsageBar({ used, total }: { used: number; total: number }) {
   const ratio = total > 0 ? Math.min(1, used / total) : 0
   const tone = ratio >= 1 ? 'bg-danger' : ratio >= 0.75 ? 'bg-warn' : 'bg-success'
@@ -104,7 +114,7 @@ export function ClustersPage() {
     waitingTotal > 0
       ? `${waitingTotal} 个 runner 在排队${slotsFull ? '（平台槽位已满）' : slots ? `（槽位剩余 ${slots.available}/${slots.concurrency_max}）` : ''}`
       : slots
-        ? `没有排队 · 槽位 ${slots.active}/${slots.concurrency_max}`
+        ? `没有排队 · 当前使用 ${slots.active}/${slots.concurrency_max} 个平台槽位`
         : null
   const verdictTone: 'warn' | 'ok' | null = waitingTotal > 0 ? 'warn' : slots ? 'ok' : null
 
@@ -231,7 +241,7 @@ export function ClustersPage() {
                       <TD>{slot.exclusive ? <Badge tone="warn">独占</Badge> : <Badge tone="muted">共享</Badge>}</TD>
                       <TD className="font-mono text-xs text-fg-3">
                         {(slot.holders ?? [])
-                          .map((holder) => `${holder.task_id}#${holder.seq}`)
+                          .map((holder) => holder.task_id)
                           .join(', ') || '—'}
                       </TD>
                     </TR>
@@ -246,16 +256,15 @@ export function ClustersPage() {
       <Card>
         <CardHeader
           title="Volcano 队列"
-          sub={volcano?.available ? undefined : '调度器不可达'}
+          sub={volcano?.available ? undefined : '队列观测不可用'}
           actions={volcano?.stale ? <Badge tone="warn">曾采到过快照</Badge> : null}
         />
         {!volcano ? null : !volcano.available ? (
           // 契约：available=false 时 queues 恒为 []，平台不回放历史数字 ——
           // 所以这里**不能**渲染成「0 排队 / 无排队」，只给降级说明。
           <CardBody className="flex flex-col gap-2">
-            <p className="text-xs text-fg-2">
-              Volcano 快照不可用{volcano.detail ? <span className="ml-1 font-mono text-2xs text-fg-3">{volcano.detail}</span> : null}
-            </p>
+            <p className="text-xs leading-5 text-fg-2">{volcanoUnavailableText(volcano.detail)}</p>
+            {volcano.detail ? <p className="font-mono text-2xs text-fg-3">诊断代码：{volcano.detail}</p> : null}
           </CardBody>
         ) : (volcano.queues ?? []).length === 0 ? (
           <EmptyState title="采样成功，但没有登记任何队列" description="集群里还没有登记 Volcano Queue。" />
@@ -317,12 +326,9 @@ export function ClustersPage() {
                 <TBody>
                   {(waiting?.runners ?? []).map((runner) => (
                     <TR key={`${runner.task_id}:${runner.attempt_no}:${runner.seq}`}>
-                      <TD className="text-fg">
-                        {runner.name}
-                        <span className="ml-2 font-mono text-2xs text-fg-3">seq {runner.seq}</span>
-                      </TD>
+                      <TD className="text-fg">{runner.name}</TD>
                       <TD className="font-mono text-xs">
-                        <Link to={`/tasks/${runner.task_id}`} className="text-primary-text hover:underline">
+                        <Link to={`/tasks/${runner.task_id}?runner=${encodeURIComponent(runner.name)}`} className="text-primary-text hover:underline">
                           {runner.task_id}
                         </Link>
                       </TD>

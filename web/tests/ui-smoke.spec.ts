@@ -114,30 +114,30 @@ test('operator：Task 取消按钮可点并走二次确认', async ({ page }) =>
 test('admin：键盘 ←/→ 切换页签到 Audit', async ({ page }) => {
   await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'admin'))
   await page.goto('/admin')
-  await expect(page.getByText('Execution Profiles')).toBeVisible()
+  await expect(page.getByText('执行环境（Execution Profiles）')).toBeVisible()
 
-  const profilesTab = page.getByRole('tab', { name: 'Profiles' })
+  const profilesTab = page.getByRole('tab', { name: '执行环境' })
   await profilesTab.focus()
   await expect(profilesTab).toHaveAttribute('aria-selected', 'true')
 
   // 方向键切页签（不是 Tab 键）：Profiles → Clusters → Mounts → Secrets → Audit。
   // 这里逐档走，中途断言 Mounts 这一档也在键盘可达序列里（票 #90 新加的页签）。
   await page.keyboard.press('ArrowRight') // Clusters
-  await expect(page.getByRole('tab', { name: 'Clusters' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('tab', { name: '集群' })).toHaveAttribute('aria-selected', 'true')
   await page.keyboard.press('ArrowRight') // Mounts
-  await expect(page.getByRole('tab', { name: 'Mounts' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('tab', { name: '共享挂载' })).toHaveAttribute('aria-selected', 'true')
   await page.keyboard.press('ArrowRight') // Secrets
   await page.keyboard.press('ArrowRight') // Audit
-  const auditTab = page.getByRole('tab', { name: 'Audit' })
+  const auditTab = page.getByRole('tab', { name: '审计日志' })
   await expect(auditTab).toHaveAttribute('aria-selected', 'true')
   await expect(auditTab).toBeFocused()
   await expect(page.getByRole('tabpanel')).toContainText('审计日志')
 
   // Home / End 回到两端
   await page.keyboard.press('Home')
-  await expect(page.getByRole('tab', { name: 'Profiles' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('tab', { name: '执行环境' })).toHaveAttribute('aria-selected', 'true')
   await page.keyboard.press('End')
-  await expect(page.getByRole('tab', { name: 'Audit' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('tab', { name: '审计日志' })).toHaveAttribute('aria-selected', 'true')
 })
 
 /** 相对亮度 + 对比度（WCAG AA：正文 ≥ 4.5:1） */
@@ -198,7 +198,7 @@ test('对比度：--color-fg-3 在白底上 ≥ 4.5:1（AA）', async ({ page })
 test('admin：删除 Profile 有二次确认（取消不删、确认才删）', async ({ page }) => {
   await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'admin'))
   await page.goto('/admin')
-  await expect(page.getByText('Execution Profiles')).toBeVisible()
+  await expect(page.getByText('执行环境（Execution Profiles）')).toBeVisible()
 
   const rows = page.locator('tbody tr')
   // 先等数据行出现（卡头比数据先渲染，直接 count 会拿到 0）
@@ -209,7 +209,7 @@ test('admin：删除 Profile 有二次确认（取消不删、确认才删）', 
   // 1) 点删除 → 只出对话框，数据还在
   await page.locator('[data-testid="delete-profile"]').first().click()
   await expect(page.getByRole('dialog')).toBeVisible()
-  await expect(page.getByRole('dialog')).toContainText('删除这个 Profile？')
+  await expect(page.getByRole('dialog')).toContainText('删除这个执行环境？')
   await page.getByRole('button', { name: '取消', exact: true }).click()
   await expect(page.getByRole('dialog')).toBeHidden()
   await expect(rows).toHaveCount(before)

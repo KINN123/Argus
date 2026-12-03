@@ -106,9 +106,10 @@ export function DashboardPage() {
               linkTestId="queue-link"
             />
             <KpiLink
-              label="成功率"
+              label="终态成功率"
               value={stats?.success_rate == null ? '—' : `${Math.round(stats.success_rate * 100)}%`}
               to="/?status=failed,service_unavailable"
+              hint="成功 / 已结束 Task"
             />
             <KpiLink label="已注册 Runner" value={formatNumber(stats?.runner_count ?? 0)} to="/runners" dataTestId="go-runners" />
           </>

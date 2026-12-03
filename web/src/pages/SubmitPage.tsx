@@ -1334,7 +1334,7 @@ export function SubmitPage() {
                       icon={<ListChecks className="size-3" aria-hidden />}
                       onClick={() => validateDraftInput(draftIssues[draft.key] ?? [])}
                     >
-                      校验
+                      校验输入
                     </Button>
                     {resolvedRunner?.input_format === 'jsonl' ? (
                       <>
@@ -1500,7 +1500,8 @@ export function SubmitPage() {
 
               {/* precheck 与执行环境（原卡头散件归拢到这里） */}
               <section className="flex flex-col gap-2" aria-label="precheck 与执行环境">
-                <h3 className="text-sm font-semibold text-fg">precheck 与执行环境</h3>
+                <h3 className="text-sm font-semibold text-fg">就绪检查与执行环境</h3>
+                <p className="text-xs leading-5 text-fg-3">auto 会先确认服务可用，再执行测试；off 会跳过检查并直接测试。</p>
                 <div className="flex flex-wrap items-center gap-3">
                   <span className="flex items-center gap-2">
                     <span className="text-xs text-fg-3">precheck</span>
@@ -1599,7 +1600,7 @@ export function SubmitPage() {
             ))}
             {blocked || submitDisabled ? <p className="text-2xs text-danger-text">{blocked ?? submitTitle}</p> : null}
             <div className="grid grid-cols-[1fr_1.35fr] gap-2 border-t border-line-soft pt-4">
-              <Button data-testid="validate-task" variant="secondary" loading={dryRunning} disabled={submitDisabled} aria-disabled={submitDisabled} title={submitTitle} onClick={() => void onDryRun()}>校验</Button>
+              <Button data-testid="validate-task" variant="secondary" loading={dryRunning} disabled={submitDisabled} aria-disabled={submitDisabled} title={submitTitle} onClick={() => void onDryRun()}>校验全部配置</Button>
               <Button variant={submitDisabled ? 'secondary' : 'primary'} data-testid="submit-task" loading={submitting} disabled={submitDisabled} aria-disabled={submitDisabled} title={submitTitle} icon={<Play className="size-3.5" aria-hidden />} onClick={() => void onSubmit()}>提交 Task</Button>
             </div>
           </CardBody>

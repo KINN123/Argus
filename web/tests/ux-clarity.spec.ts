@@ -150,7 +150,7 @@ test('⑦ 顶栏没有「新建 Task」：页面主操作不被顶栏蓝按钮�
   await expect(page.getByTestId('new-task')).toBeVisible()
   // 管理台的「新建 Profile」是那一屏唯一的实心主按钮
   await page.goto('/admin')
-  await expect(page.getByRole('button', { name: /新建 Profile/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /新建执行环境/ })).toBeVisible()
 })
 
 test('⑧ 命令面板 Esc 两段式：有输入先清空，再按才关闭', async ({ page }) => {

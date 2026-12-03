@@ -264,10 +264,10 @@ export function PoolPanel({ refreshKey = 0 }: { refreshKey?: number }) {
 function SourceState({ name, state, which }: { name: string; state: ObserveSourceState; which: 'genet' | 'k8s' }) {
   const ok = state.available
   return (
-    <span className="inline-flex items-center gap-1.5 text-xs text-fg-2">
+    <span className="inline-flex items-center gap-1.5 text-xs text-fg-2" title={ok ? undefined : degradedText(state, which)}>
       <span className={cn('size-1.5 shrink-0 rounded-full', ok ? 'bg-success' : 'bg-warn')} aria-hidden />
       {name}
-      {ok ? '正常' : `不可用——${degradedText(state, which)}`}
+      {ok ? '正常' : '不可用'}
     </span>
   )
 }

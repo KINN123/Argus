@@ -35,8 +35,8 @@ const SECTIONS: DocSection[] = [
 ### 机器可读入口
 
 - **[llms.txt](/llms.txt)** — AI Agent 标准入口：一句话简介 + 集成方式 + 最小闭环 + 文档索引（本站静态提供）；
-- **[openapi.yaml](/openapi.yaml)** — 完整机器契约（50 路径 / 58 operations，schema 2.0）；
-- **[GLOSSARY](https://github.com/ucm-system/argus/blob/main/GLOSSARY.md)** — 术语表（Task / runner / attempt / Endpoint）。
+- **[openapi.yaml](/openapi.yaml)** — 完整机器契约（73 operations，schema 2.0）；
+- **[GLOSSARY](https://github.com/ucm-system/argus/blob/main/GLOSSARY.md)** — 术语表（Task / Runner / Endpoint）。
 
 ### MCP 工具清单（13 个 argus_*，stdio 传输）
 
@@ -46,11 +46,11 @@ const SECTIONS: DocSection[] = [
 | \`argus_get_task\` | \`GET /tasks/{task_id}\` | 不等待，原样返回 |
 | \`argus_wait_task\` | 轮询或 SSE（\`follow\`） | 返回 \`outcome\` / \`wait_mode\` / \`fallback_reason\`；timeout 不是错误 |
 | \`argus_cancel_task\` | \`POST /tasks/{task_id}/cancel\` | 202/200 后回读确认；取消先 service-clean 再落 canceled |
-| \`argus_retry_task\` | \`POST /tasks/{task_id}/retry\` | 整 Task 新 attempt 全量重跑含 fresh deploy；超限 \`ATTEMPT_EXHAUSTED\` |
+| \`argus_retry_task\` | \`POST /tasks/{task_id}/retry\` | 旧 API / 自动化兼容入口；日常工作流建议修改 Manifest 后提交新 Task |
 | \`argus_clean_task\` | \`POST /tasks/{task_id}/clean\`（\`?attempt=\`） | 泄漏重放（§9.3）；幂等 |
 | \`argus_list_runners\` | \`GET /runners\` | \`role\` / \`orphaned\` 过滤 |
 | \`argus_get_report\` | \`GET /tasks/{task_id}/report[.md]\` | \`format=json|markdown\` |
-| \`argus_get_logs\` | \`GET /tasks/{id}/attempts/{n}/runners/{seq}/logs\` | 返回 \`text\` + \`next_offset\` |
+| \`argus_get_logs\` | \`GET /tasks/{id}/attempts/{n}/runners/{seq}/logs\` | 当前 MCP 内部走历史兼容端点；返回 \`text\` + \`next_offset\`，新集成使用 Task 级 Runner 路径 |
 | \`argus_list_artifacts\` | \`GET /tasks/{id}/artifacts\` 或 runner 级 | Task 级 / runner 级二选一 |
 | \`argus_get_file\` | \`GET /tasks/{id}/files?path=\` | 返回摘要（path/size/sha256/前 2KB），不塞二进制 |
 | \`argus_queue_status\` | \`GET /queue-status\` | 三视图不可相加 |
@@ -71,8 +71,7 @@ const SECTIONS: DocSection[] = [
           argus_list_artifacts { task_id } → argus_get_file { task_id, path }
 \`\`\`
 
-红线：提交不幂等（D-37）；runner 没有自己的重试（FAILED 是终态，D-69）；重试 = 整 Task 新 attempt
-全量重跑含重新部署（§7.8）。`,
+红线：提交不幂等（D-37）；runner 没有自己的重试（FAILED 是终态，D-69）。需要再跑一次时，修改配置并提交**新 Task**，原 Task 与结果保留。带 \`attempts\` 的 API 仅用于历史记录兼容（D-87）。`,
   },
   {
     id: 'quickstart',
@@ -114,6 +113,32 @@ curl -sS -X POST "$ARGUS/api/v1/tasks?dry_run=true"   -H "Authorization: Bearer 
 平台不做幂等（D-37）：同一个 Manifest 提交两次就是两个 Task（要避免重复先查 \`GET /api/v1/tasks?submitter=…\`）。`,
   },
   {
+    id: 'results',
+    title: '查看结果与日志',
+    design: { label: 'design/impl/web-and-delivery.md §2.1', href: `${REPO}/design/impl/web-and-delivery.md` },
+    body: `Task 详情按 **Runner** 组织，不再要求先判断信息属于“结果”还是“执行细节”。
+
+### 怎么找信息
+
+- **看结果**：左侧选择 Runner，右侧默认展示主结果；HTML / CSV / JSON 可切换，JSON 指标可搜索。
+- **看日志**：失败 Task 自动打开失败 Runner 的日志，运行中 Task 自动跟随活动 Runner。宽日志横向滚动，TQDM 进度只保留最后一次刷新。
+- **看文件**：只显示当前 Runner 的文件，可搜索、按类型筛选和分页；不会再混入其它 Runner 的目录。
+- **看部署日志**：选择 deploy Runner → 日志 → 服务 Pod 日志，可按 Pod / 容器切换，并查看重启与日志缺口。
+
+### 下载包怎么找结果
+
+新 Task 不再生成 \`attempts/1/runners/2\` 这样的用户目录。zip 顶层直接提供：
+
+\`\`\`text
+result/<Runner 名-短哈希>/result.*
+input/<Runner 名-短哈希>/params.*
+logs/runners/<Runner 名-短哈希>.log
+exports/<Runner 名-短哈希>.exports.env
+\`\`\`
+
+旧 Task 的 \`attempts/...\` 目录与 attempt 级 API 仅用于历史兼容。需要再跑一次时，用“修改并重新提交”生成**新 Task**，不会覆盖原结果。`,
+  },
+  {
     id: 'runner-contract',
     title: 'Runner 契约',
     design: { label: 'design/ARCHITECTURE.md 附录 C', href: `${REPO}/design/ARCHITECTURE.md` },
@@ -130,7 +155,7 @@ runners/<name>/
 
 Manifest 里 \`runners[].input\` 是**输入原文**：平台按 Runner 的 \`input_format\` 做
 词法/结构校验（jsonl 校验字段类型 + required，报错带行号），原样落盘为
-\`attempts/<n>/input/params.jsonl|yaml\`，并经 **\`AG_PARAMS_FILE\`** 注入路径 ——
+\`input/<runner>/params.jsonl|yaml\`，并经 **\`AG_PARAMS_FILE\`** 注入路径 ——
 **argv 恒空**（D-66），入口脚本自己读文件。
 
 \`yaml\` / \`text\` 格式只做语法校验，语义完全归 Runner（此时 \`parameters\` 必须为 \`[]\`）。
@@ -140,7 +165,7 @@ Manifest 里 \`runners[].input\` 是**输入原文**：平台按 Runner 的 \`in
 | 变量 | 含义 |
 |---|---|
 | \`AG_TASK_ID\` | 本次 Task 的 ID（\`t-YYYYMMDD-XXXX\`） |
-| \`AG_ATTEMPT\` | 当前 attempt 序号（重试会变；独立运行填 1） |
+| \`AG_ATTEMPT\` | 历史兼容的执行次数：新 Task 为 1，旧 retry API 创建的记录可能递增；不参与新 Task 的用户目录层级 |
 | \`AG_RUNNER_SEQ\` | 当前 runner 执行序 |
 | \`AG_PARAMS_FILE\` | 输入文件在容器内的路径 |
 | \`AG_OUTPUT_DIR\` | 产物输出目录（默认 \`/workspace/output\`） |
@@ -199,7 +224,7 @@ Runner 的 \`version\` 是 Task 引用的一部分（\`name@version\`）。改�
     id: 'cli-ci',
     title: 'CLI 与 CI',
     design: { label: 'design/impl/control-plane.md §8', href: `${REPO}/design/impl/control-plane.md` },
-    body: `当前仓库**没有**发布 \`argus\` CLI（P0 只做了 REST + Web 控制台），CI 里请直接用 curl + token。
+    body: `仓库提供 \`argus\` CLI（\`cmd/argus\`）与 REST / Web 控制台。CI 可以直接用 curl + token；下面示例不依赖额外安装。
 
 ### 在 CI 里跑一次
 
@@ -221,8 +246,8 @@ until jq -e '.status | test("succeeded|failed|service_unavailable|canceled")'   
 done
 \`\`\`
 
-退出码由 Task 终态决定：\`failed\` / \`service_unavailable\` 应当让流水线失败；
-想整 Task 重试就 \`POST /tasks/{id}/retry\`（新 attempt 全量重跑含 fresh deploy；达到 attempt 上限返回 \`409 ATTEMPT_EXHAUSTED\`）。`,
+退出码由 Task 终态决定：\`failed\` / \`service_unavailable\` 应当让流水线失败。
+需要再跑一次时，修改 Manifest 后调用 \`POST /tasks\` 创建**新 Task**；不要依赖旧 retry / attempt 路径。`,
   },
 ]
 

@@ -72,7 +72,7 @@ test('admin：能看到管理台', async ({ page }) => {
   expect(labels).toContain('管理台')
 
   await page.getByRole('link', { name: '管理台' }).click()
-  await expect(page.getByText('Execution Profiles')).toBeVisible()
+  await expect(page.getByText('执行环境（Execution Profiles）')).toBeVisible()
   await page.waitForTimeout(400)
   await page.screenshot({ path: join(OUT_DIR, '07-nav-admin.png'), fullPage: false })
 })

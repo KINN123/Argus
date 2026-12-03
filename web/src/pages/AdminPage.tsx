@@ -30,11 +30,11 @@ import { formatDateTime, formatDuration } from '@/lib/utils'
 type TabKey = 'profiles' | 'clusters' | 'mounts' | 'secrets' | 'audit'
 
 const TAB_ITEMS: Array<{ value: TabKey; label: string }> = [
-  { value: 'profiles', label: 'Profiles' },
-  { value: 'clusters', label: 'Clusters' },
-  { value: 'mounts', label: 'Mounts' },
-  { value: 'secrets', label: 'Secrets' },
-  { value: 'audit', label: 'Audit' },
+  { value: 'profiles', label: '执行环境' },
+  { value: 'clusters', label: '集群' },
+  { value: 'mounts', label: '共享挂载' },
+  { value: 'secrets', label: '凭据引用' },
+  { value: 'audit', label: '审计日志' },
 ]
 
 /* ---------------------------------------------------------------- Profiles */
@@ -98,7 +98,7 @@ function ProfilesTab() {
     <Card>
       <CardHeader
         tone="primary"
-        title="Execution Profiles"
+        title="执行环境（Execution Profiles）"
         actions={
           <Button
             size="sm"
@@ -109,7 +109,7 @@ function ProfilesTab() {
               setDraft({ ...EMPTY_PROFILE })
             }}
           >
-            新建 Profile
+            新建执行环境
           </Button>
         }
       />
@@ -120,7 +120,7 @@ function ProfilesTab() {
       ) : profiles.loading && !profiles.data ? (
         <TableSkeleton rows={3} cols={6} />
       ) : (profiles.data ?? []).length === 0 ? (
-        <EmptyState title="没有 Profile" description="至少需要一个，否则提交 Task 会 EXECUTION_PROFILE_NOT_FOUND。" />
+        <EmptyState title="还没有执行环境" description="至少需要一个，否则提交 Task 会 EXECUTION_PROFILE_NOT_FOUND。" />
       ) : (
         <TableWrap>
           <Table>
@@ -187,7 +187,7 @@ function ProfilesTab() {
       <Dialog
         open={draft !== null}
         onClose={() => setDraft(null)}
-        title={editing ? `编辑 Profile：${editing}` : '新建 Profile'}
+        title={editing ? `编辑执行环境：${editing}` : '新建执行环境'}
         footer={
           <>
             <Button onClick={() => setDraft(null)}>取消</Button>
@@ -237,7 +237,7 @@ function ProfilesTab() {
       <Dialog
         open={pendingDelete !== null}
         onClose={() => setPendingDelete(null)}
-        title="删除这个 Profile？"
+        title="删除这个执行环境？"
         description="删除只影响之后的提交。"
         footer={
           <>
@@ -1039,7 +1039,7 @@ function SecretsTab() {
     <Card>
       <CardHeader
         tone="warn"
-        title="Secrets 引用"
+        title="凭据引用"
         sub="只登记引用名"
         actions={
           <Button size="sm" variant="primary" icon={<Plus className="size-3" aria-hidden />} onClick={() => setDraft({ ...EMPTY_SECRET })}>

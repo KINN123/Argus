@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardHeader } from '@/components/ui/card'
 import { Segmented } from '@/components/ui/segmented'
 import { TableSkeleton } from '@/components/ui/skeleton'
+import { Input } from '@/components/ui/input'
 import { EmptyState, ErrorState } from '@/components/ui/states'
 import { Table, TBody, TD, TH, THead, TR, TableWrap } from '@/components/ui/table'
 import { useAsync } from '@/hooks/useAsync'
@@ -36,12 +37,15 @@ const ROLE_TONE: Record<RunnerRole, 'primary' | 'info' | 'warn' | 'muted'> = {
   test: 'muted',
 }
 
+const ROLE_LABEL: Record<RunnerRole, string> = { test: '测试', deploy: '部署', clean: '清理', pre_check: '就绪检查' }
+const FAILURE_LABEL: Record<Runner['on_failure'], string> = { continue: '继续后续', abort_task: '终止后续' }
+
 const ROLE_FILTERS: Array<{ value: 'all' | RunnerRole; label: string }> = [
   { value: 'all', label: '全部' },
-  { value: 'test', label: 'test' },
-  { value: 'deploy', label: 'deploy' },
-  { value: 'clean', label: 'clean' },
-  { value: 'pre_check', label: 'pre_check' },
+  { value: 'test', label: '测试' },
+  { value: 'deploy', label: '部署' },
+  { value: 'clean', label: '清理' },
+  { value: 'pre_check', label: '就绪检查' },
 ]
 
 interface RunnerGroup {
@@ -70,6 +74,7 @@ export function RunnersPage() {
   const openName = params.get('open')
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [roleFilter, setRoleFilter] = useState<'all' | RunnerRole>('all')
+  const [query, setQuery] = useState('')
 
   const setOpenName = (name: string | null) => {
     const next = new URLSearchParams(params)
@@ -81,7 +86,7 @@ export function RunnersPage() {
   const runners = useAsync(() => api.listRunners({ include_retired: true }), [])
   const list: Runner[] = runners.data ?? []
 
-  const groups = useMemo<RunnerGroup[]>(() => {
+  const allGroups = useMemo<RunnerGroup[]>(() => {
     const byName = new Map<string, Runner[]>()
     for (const runner of list) {
       byName.set(runner.name, [...(byName.get(runner.name) ?? []), runner])
@@ -97,8 +102,16 @@ export function RunnersPage() {
         }
       })
       .sort((a, b) => a.name.localeCompare(b.name))
-    return roleFilter === 'all' ? all : all.filter((group) => group.latest.role === roleFilter)
-  }, [list, roleFilter])
+    return all
+  }, [list])
+  const groups = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    return allGroups.filter((group) =>
+      (roleFilter === 'all' || group.latest.role === roleFilter) &&
+      (!needle || `${group.name} ${group.latest.display_name}`.toLowerCase().includes(needle)),
+    )
+  }, [allGroups, roleFilter, query])
+  const retiredCount = allGroups.filter((group) => group.latest.retired).length
 
   return (
     <>
@@ -107,18 +120,21 @@ export function RunnersPage() {
           tone="primary"
           title="已注册 Runner"
           sub={
-            roleFilter !== 'all'
-              ? `${groups.length} 个 · 已按 ${roleFilter} 过滤`
-              : `${groups.filter((group) => !group.latest.retired).length} 个`
+            roleFilter !== 'all' || query
+              ? `${groups.length} 个匹配`
+              : `${allGroups.length - retiredCount} 个可用${retiredCount > 0 ? ` · ${retiredCount} 个已退役` : ''}`
           }
           actions={
-            <Segmented<'all' | RunnerRole>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input aria-label="搜索 Runner" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索名称或说明" className="w-48" />
+              <Segmented<'all' | RunnerRole>
               ariaLabel="按角色筛选"
               testId="runner-role-filter"
               value={roleFilter}
               onChange={setRoleFilter}
               options={ROLE_FILTERS}
             />
+            </div>
           }
         />
         {runners.error ? (
@@ -129,7 +145,7 @@ export function RunnersPage() {
           <TableSkeleton rows={4} cols={8} />
         ) : groups.length === 0 ? (
           <EmptyState
-            title={roleFilter === 'all' ? '目录里还没有 Runner' : `没有 ${roleFilter} 角色的 Runner`}
+            title={query ? `没有匹配「${query}」的 Runner` : roleFilter === 'all' ? '目录里还没有 Runner' : `没有${ROLE_LABEL[roleFilter]}角色的 Runner`}
             description={
               roleFilter === 'all'
                 ? '把 runner.yaml + entry 文件放进 runners/<name>/，平台重启后会自动发现。'
@@ -144,9 +160,9 @@ export function RunnersPage() {
                   <TH>Runner</TH>
                   <TH>版本</TH>
                   <TH>角色</TH>
-                  <TH>失败策略</TH>
+                  <TH>失败后</TH>
                   <TH>输入</TH>
-                  <TH>独占</TH>
+                  <TH>独占服务</TH>
                   <TH>参数</TH>
                   <TH className="w-8">
                     <span className="sr-only">打开</span>
@@ -184,7 +200,6 @@ export function RunnersPage() {
                           </span>
                           <span className="block truncate font-mono text-2xs font-normal leading-4 text-fg-3">
                             {group.name}
-                            <span className="font-sans"> · {runner.parameters.length} 个参数</span>
                           </span>
                         </button>
                       </TD>
@@ -215,7 +230,7 @@ export function RunnersPage() {
                       </TD>
                       <TD>
                         <Badge tone={ROLE_TONE[runner.role]} data-testid="runner-role">
-                          {runner.role}
+                          {ROLE_LABEL[runner.role]}
                         </Badge>
                         {runner.clean_runner ? (
                           <span className="ml-2 text-2xs text-fg-3" data-testid="runner-clean-pair">
@@ -224,7 +239,7 @@ export function RunnersPage() {
                         ) : null}
                       </TD>
                       <TD className={cn('text-xs', runner.on_failure === 'abort_task' ? 'font-medium text-warn-text' : 'text-fg-2')}>
-                        {runner.on_failure}
+                        {FAILURE_LABEL[runner.on_failure]}
                       </TD>
                       <TD className="text-xs text-fg-2">{runner.input_format}</TD>
                       <TD className="text-xs text-fg-3">{runner.exclusive ? '是' : '否'}</TD>
@@ -245,9 +260,9 @@ export function RunnersPage() {
                               {old.retired ? <span className="ml-1.5 text-2xs text-warn-text">已退役</span> : null}
                             </TD>
                             <TD>
-                              <Badge tone={ROLE_TONE[old.role]}>{old.role}</Badge>
+                              <Badge tone={ROLE_TONE[old.role]}>{ROLE_LABEL[old.role]}</Badge>
                             </TD>
-                            <TD className="text-xs text-fg-2">{old.on_failure}</TD>
+                            <TD className="text-xs text-fg-2">{FAILURE_LABEL[old.on_failure]}</TD>
                             <TD className="text-xs text-fg-2">{old.input_format}</TD>
                             <TD className="text-xs text-fg-3">{old.exclusive ? '是' : '否'}</TD>
                             <TD className="tabular-nums text-xs text-fg-3">{old.parameters.length}</TD>

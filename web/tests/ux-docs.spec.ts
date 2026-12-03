@@ -106,7 +106,7 @@ test('② /docs：五节真内容都在，目录锚点可跳', async ({ page }) 
 
   // 每节都有"在仓库里看完整设计"的外链
   const designLinks = page.getByRole('link', { name: /在仓库里看完整设计/ })
-  await expect(designLinks).toHaveCount(6)
+  await expect(designLinks).toHaveCount(7)
   await expect(designLinks.first()).toHaveAttribute('href', /github\.com\/ucm-system\/argus\/blob\/main\/design\//)
 
   await page.screenshot({ path: join(OUT_DIR, 'docs-1440.png'), fullPage: true })
