@@ -551,8 +551,18 @@ export function SubmitPage() {
   const submitBlockers: string[] = []
   if (blocked) submitBlockers.push(blocked)
   if (nameTooLong) submitBlockers.push(`Task 名称超过 ${NAME_MAX_RUNES} 字符（当前 ${nameRunes}）`)
-  const submitDisabled = submitBlockers.length > 0
-  const submitTitle = submitDisabled ? submitBlockers.join('；') : undefined
+  /**
+   * `deployRunnerName === null` = Runner 目录还没到，服务来源尚未初始化。
+   * 这时提交会把 deploy 形态误判成外接（`service.url 必填`），必须等目录初始化完再放行。
+   * 目录失败 / 为空时初始化 effect 会落 `''`（外接），不会永久禁用。
+   */
+  const catalogLoading = deployRunnerName === null
+  const submitDisabled = submitBlockers.length > 0 || catalogLoading
+  const submitTitle = submitBlockers.length > 0
+    ? submitBlockers.join('；')
+    : catalogLoading
+      ? 'Runner 目录加载中…'
+      : undefined
 
   /**
    * 字段级错误：把 `task.name` / `task.runners[0].execution.profile` 这类 path 映射到真实输入框，
@@ -790,6 +800,7 @@ export function SubmitPage() {
   }
 
   const onSubmit = async () => {
+    if (catalogLoading) return
     const manifest = buildManifest()
     setError(null)
     setIssues([])
@@ -1598,7 +1609,11 @@ export function SubmitPage() {
                 <div><p className="text-xs font-medium text-fg">{item.title}</p><p className="mt-0.5 text-2xs text-fg-3">{item.detail}</p></div>
               </div>
             ))}
-            {blocked || submitDisabled ? <p className="text-2xs text-danger-text">{blocked ?? submitTitle}</p> : null}
+            {blocked || submitBlockers.length > 0 ? (
+              <p className="text-2xs text-danger-text">{blocked ?? submitBlockers.join('；')}</p>
+            ) : catalogLoading ? (
+              <p className="text-2xs text-fg-3">Runner 目录加载中…</p>
+            ) : null}
             <div className="grid grid-cols-[1fr_1.35fr] gap-2 border-t border-line-soft pt-4">
               <Button data-testid="validate-task" variant="secondary" loading={dryRunning} disabled={submitDisabled} aria-disabled={submitDisabled} title={submitTitle} onClick={() => void onDryRun()}>校验全部配置</Button>
               <Button variant={submitDisabled ? 'secondary' : 'primary'} data-testid="submit-task" loading={submitting} disabled={submitDisabled} aria-disabled={submitDisabled} title={submitTitle} icon={<Play className="size-3.5" aria-hidden />} onClick={() => void onSubmit()}>提交 Task</Button>
