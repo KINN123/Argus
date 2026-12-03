@@ -11,9 +11,9 @@ PD 分离时从多个 metrics 端点采命中率（逐端点 + 合计）。同�
 
 | 镜像 | index digest |
 |---|---|
-| `ghcr.io/ucm-system/argus-server:0.8.0` | `TODO-SERVER-DIGEST` |
-| `ghcr.io/ucm-system/argus-web:0.8.0` | `TODO-WEB-DIGEST` |
-| `ghcr.io/ucm-system/argus-mock-llm:0.8.0` | `TODO-MOCK-DIGEST`（上游 GPT-Zero `v4.0.1`，`mock-llm-upstream.ref` 钉版，本版无变化） |
+| `ghcr.io/ucm-system/argus-server:0.8.0` | `sha256:8a8a7b7db110dfa0ba05b354fdcc0807810d41ebf146d6fb86249c3c21292ec3` |
+| `ghcr.io/ucm-system/argus-web:0.8.0` | `sha256:aec1433b1fca8f6bd76b668d1ee5ee71d1319215d6231430f751ceb77af5ec63` |
+| `ghcr.io/ucm-system/argus-mock-llm:0.8.0` | `sha256:a3253b003f18d5e5f9dac38bbb9119559471e59fe160c23b17d29dda7f3a7588`（上游 GPT-Zero `v4.0.1`，`mock-llm-upstream.ref` 钉版，本版无变化） |
 
 ### Runner 镜像（与平台版本**两套号**）
 
