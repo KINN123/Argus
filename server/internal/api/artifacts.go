@@ -68,7 +68,7 @@ func (s *Server) serveRunnerResult(w http.ResponseWriter, r *http.Request, rr *s
 			"deploy/clean 角色无 result 产物", map[string]any{"seq": rr.Seq, "role": rr.Role}, false)
 		return
 	}
-	dir := s.runnerDirFor(rr.TaskID, rr.AttemptNo, rr.Seq)
+	dir := s.runnerDirForRun(rr)
 	produced := producedResults(dir)
 	data, err := os.ReadFile(filepath.Join(dir, "result.json"))
 	if err != nil {
@@ -175,6 +175,30 @@ func (s *Server) handleTaskArtifacts(w http.ResponseWriter, r *http.Request) {
 					out.TotalSizeBytes += dto.SizeBytes
 				}
 			}
+		}
+	}
+	seen := make(map[string]bool, len(out.Items))
+	for _, item := range out.Items {
+		seen[item.Path] = true
+	}
+	// 新布局：exports/<可读执行名>.exports.env；同一路径不因归属投影重复出现。
+	if files, rerr := os.ReadDir(filepath.Join(s.cfg.StorageRoot, taskID, "exports")); rerr == nil {
+		for _, f := range files {
+			if f.IsDir() || !strings.HasSuffix(f.Name(), ".exports.env") {
+				continue
+			}
+			st, serr := f.Info()
+			if serr != nil {
+				continue
+			}
+			rel := "exports/" + f.Name()
+			if seen[rel] {
+				continue
+			}
+			dto := artifactDTO{Path: rel, Kind: "export", SizeBytes: st.Size()}
+			out.Items = append(out.Items, dto)
+			out.ByKind[dto.Kind] = append(out.ByKind[dto.Kind], dto)
+			out.TotalSizeBytes += dto.SizeBytes
 		}
 	}
 	sort.Slice(out.Items, func(i, j int) bool { return out.Items[i].Path < out.Items[j].Path })

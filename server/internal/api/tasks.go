@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/ucm-system/testplane/server/internal/artifactpath"
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/store"
 )
@@ -651,10 +652,18 @@ func (s *Server) deriveInputFile(ctx context.Context, d *runnerExecDTO, cache ma
 	return strings.TrimSuffix(d.InputRef, "/") + "/" + domain.InputFileName(format)
 }
 
-// runnerDirFor 是 runner 产物目录（attempts/<n>/runners/<seq>/；与编排层同一坐标系）。
-func (s *Server) runnerDirFor(taskID string, attemptNo, seq int) string {
+// runnerDirFor 与编排层共用可读名称布局；旧 attempt 仍读 attempts/<n>/runners/<seq>。
+func (s *Server) runnerDirFor(taskID string, attemptNo, seq int, artifactName ...string) string {
+	if attemptNo == 1 && len(artifactName) > 0 && artifactName[0] != "" {
+		return filepath.Join(s.cfg.StorageRoot, taskID, filepath.FromSlash(artifactpath.RunnerDir(artifactName[0])))
+	}
 	return filepath.Join(s.cfg.StorageRoot, taskID, "attempts", strconv.Itoa(attemptNo),
 		"runners", strconv.Itoa(seq))
+}
+
+func (s *Server) runnerDirForRun(rr *store.RunnerRun) string {
+	return s.runnerDirFor(rr.TaskID, rr.AttemptNo, rr.Seq,
+		artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name))
 }
 
 // copyAttemptInputs 把上一 attempt 的 input/<seq>/params.* 复制到新 attempt

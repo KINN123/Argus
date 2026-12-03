@@ -39,7 +39,7 @@ erDiagram
 |---|---|---|
 | `RunnerRef` | name、version、image_ref、image_digest（实际拉取，可得时） | runner 执行记录创建时冻结；后续注册表变化不影响已存在的执行记录（§5.7） |
 | `Endpoint` | url、model_name、model_path、source | 来源只有 service-deploy 的 exports 或 Manifest `service`；**Runner 不可见**，只投影成 `AG_SERVED_*` 公共参数（§5.4.1、§9.1） |
-| `InputSnapshot` | raw（输入原文）、input_format、落盘路径（`attempts/<n>/input/`） | 提交时校验后原样落盘，随 attempt 可审计可复现（§5.3、D-66） |
+| `InputSnapshot` | raw（输入原文）、input_format、落盘路径（`input/<runner>/`） | 提交时校验后原样落盘，随 attempt 可审计可复现（§5.3、D-66） |
 | `InjectSnapshot` | exports 合并清单（key、value、来源 seq） | 每次注入随 attempt 落库落盘，事后可完整还原（§5.12、D-71） |
 | `Timeout` | runner_seconds、deploy_seconds | runner 超时由平台配置 + Manifest `runners[].timeout_seconds` 覆盖；部署窗口由平台配置（默认 72h）；Runner 不声明时限（§6.6、附录 C） |
 | `EnvBundle` | plain map、secret refs | Task 级填一次注入全部 runner；明文可回显；secret 只存引用（§12.4） |
@@ -149,7 +149,7 @@ stateDiagram-v2
 attempt 是 Task 的第 N 次全量执行；runner 在每次 attempt 内按序执行**恰好一次**。
 
 - `attempt_no` 从 1 递增，上限由平台配置（默认 3，超出 `ATTEMPT_EXHAUSTED`，§12.7）；runner 执行记录由 `(task_id, attempt_no, seq)` 唯一定位，`seq` 从 1 递增（含注入的 deploy / precheck / clean）。
-- **attempt 不再是物理执行实体**（v2 取代 D-07 的 per-Attempt 状态机）：`preparing` / `running` 等物理事实全部记在 runner 执行记录上；attempt 只承载归组——输入落盘目录、exports 落档、`deploy-state.json` 副本、产物路径 `attempts/<n>/`（§7.2、§8.1、D-68）。
+- **attempt 不再是物理执行实体**（v2 取代 D-07 的 per-Attempt 状态机）：`preparing` / `running` 等物理事实全部记在 runner 执行记录上；attempt 只保留为旧 API / DB 内部定位字段。新 Task 的输入、exports、deploy-state 与产物路径不再包含 attempt，统一采用 `input/<runner>/`、`exports/`、`deploy-state.json`、`runners/<runner>/`（§7.2、§8.1、D-87）。旧 `attempts/<n>/` 只读兼容。
 - 重试 = 整 Task 新 attempt **全量重跑含 fresh deploy**；历史 attempt 不覆盖，只追加（§7.8、D-69）。
 
 **执行事实 → 状态映射**（附录 B）：

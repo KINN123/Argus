@@ -330,7 +330,7 @@ task:
 | `GET` | `/tasks/{id}/report.md` | `text/markdown` | 200 |
 | `GET` | `/tasks/{id}/manifest` | Manifest 快照（"照上次再来一次"） | 200 |
 | `GET` | `/tasks/{id}/deploy` | 部署快照（deploy-state 副本 / 排队水位 / Endpoint / Pods） | 200 |
-| `GET` | `/tasks/{id}/deploy/logs` | `?attempt=&pod=`（**可选**）`&offset=&limit=&tail_lines=`。读 `attempts/<n>/runners/<deploy_seq>/logs/<pod>.log`。`pod` 缺省：0 Pod→200+`message`、1 Pod→直接服务、≥2 Pod→**409 `pod_ambiguous`**+`available_pods[]`。游标只在**单 Pod** 内；`tail_lines` 是一次性窗口（`window="tail"`、`truncated=false`、`next_offset=0`，不可续页），且与 `offset` 互斥 | 200 / 409 |
+| `GET` | `/tasks/{id}/deploy/logs` | `?attempt=&pod=`（**可选**）`&offset=&limit=&tail_lines=`。读 `runners/<deploy_runner>/logs/<pod>.log`（旧 attempt 路径只读兼容）。`pod` 缺省：0 Pod→200+`message`、1 Pod→直接服务、≥2 Pod→**409 `pod_ambiguous`**+`available_pods[]`。游标只在**单 Pod** 内；`tail_lines` 是一次性窗口（`window="tail"`、`truncated=false`、`next_offset=0`，不可续页），且与 `offset` 互斥 | 200 / 409 |
 | `GET` | `/tasks/{id}/runners` | 最新 attempt 的 runner 列表（按 seq；`?attempt=` 切历史） | 200 |
 | `GET` | `/tasks/{id}/runners/{seq}` | runner 执行详情（默认最新 attempt） | 200 |
 | `GET` | `/tasks/{id}/runners/{seq}/result` | 该 runner 的机器可读结果 `result.json`（默认最新 attempt，`?attempt=` 切历史；产物三选一，D-74——未产出 `result.json`（仅 html/csv）或三选一全缺时 404，`detail.produced[]` 列实际产物） | 200 |
@@ -376,7 +376,7 @@ task:
   `detail.produced[]` 列出实际落档产物；`result.html` / `result.csv` 由前端经 `/artifacts` + `/files` 取用做
   通用展示（iframe / 通用表格），平台不解析其内容。`RESULT_MISSING` = 退出码 0 但三选一全部缺失；
   `RESULT_INVALID` 仅在 `result.json` 产出但不合法时适用（§3）。
-- 历史 attempt 完全只读：产物路径按 `attempts/<n>/` 分层，重试不覆盖（§7.2）；UI 可切换查看。
+- 新 Task 的产物路径为 `runners/<runner>/`、`input/<runner>/`、`exports/` 与 `deploy-state.json`，不含 attempt 或数字 seq；`<runner>` 是可读执行名 + 防碰撞短哈希。旧 `attempts/<n>/` 路径与 attempt 级端点只用于历史兼容，UI 不再提供 Attempt 切换。
 
 日志/结果响应头：
 
@@ -604,7 +604,7 @@ curl -N "$API/api/v1/tasks/t-20261110-0001/events" \
 curl -sS "$API/api/v1/tasks/t-20261110-0001/attempts/1/runners/3/result" -H "Authorization: Bearer $TOKEN"
 
 # 5) 下载原始产物
-curl -OJ "$API/api/v1/tasks/t-20261110-0001/files?path=attempts/1/runners/3/raw/perf.xlsx" \
+curl -OJ "$API/api/v1/tasks/t-20261110-0001/files?path=runners/performance-sweep-a1b2c3/raw/perf.xlsx" \
   -H "Authorization: Bearer $TOKEN"
 
 # 6) 失败后整 Task 重试（新 attempt，全量重跑含重新部署）

@@ -1,84 +1,33 @@
 import { useEffect, useMemo, useState } from 'react'
+import { Download, ExternalLink } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { ArrowUpRight, ChevronRight, Download } from 'lucide-react'
 import { api } from '@/api'
 import { toApiError } from '@/api/client'
 import type { ApiErrorBody, Artifact, RunnerExecution } from '@/api/types'
-import { MetricsTable } from '@/components/app/MetricsTable'
-import { RunnerStatusBadge } from '@/components/app/StatusBadge'
-import { Badge } from '@/components/ui/badge'
-import { buttonClassName } from '@/components/ui/button'
 import { parseCsv } from '@/components/app/ArtifactViewer'
+import { MetricsTable } from '@/components/app/MetricsTable'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Segmented } from '@/components/ui/segmented'
+import { EmptyState, ErrorState, LoadingBlock } from '@/components/ui/states'
 import { fileViewerUrl } from '@/lib/file-viewer'
-import { saveBlob } from '@/lib/download'
+import { formatBytes, saveBlob } from '@/lib/download'
 import { stripErrorCodePrefix } from '@/lib/error-format'
-import { formatDuration } from '@/lib/utils'
-import { cn } from '@/lib/utils'
 
-/**
- * 单个 runner 的结果内联渲染（结果视图的主体，用户 2026-11-11：
- * 「结果页应该渲染结论 + result.json/html/csv 的渲染 + 产物下载」）。
- *
- * 产物三选一（D-74）按 runner 各自的实际产出分发：
- *  - result.json  → 附录 A schema 2.0（status + metrics 表，复用 MetricsTable）；
- *  - result.csv   → 通用表格（RFC4180，复用 ArtifactViewer 的 parseCsv）；
- *  - result.html  → sandbox iframe（不带 allow-scripts，§11.4）；
- *  - 都没有        → 说明占位（deploy/clean 角色本来就没有 result.json）。
- *
- * 每行给「查看」（整页查看器，URL 可收藏）与「下载」；runner 失败的默认展开。
- */
+/** D-74 的三种通用结果形态；平台只按扩展名分发，不按 Runner 名定制。 */
+type ResultFormat = 'html' | 'csv' | 'json'
+type ResultArtifacts = Partial<Record<ResultFormat, Artifact>>
 
-/** 该 runner 在产物清单里的三个结果文件（三选一） */
-function resultArtifactsOf(items: Artifact[], seq: number): { json?: Artifact; csv?: Artifact; html?: Artifact } {
-  const mine = items.filter((item) => item.runner_seq === seq && /\/result\.(json|csv|html)$/i.test(item.path))
-  const pick = (ext: string) =>
-    mine.find((item) => item.path.toLowerCase().endsWith(`/result.${ext}`)) ??
-    mine.find((item) => item.path.toLowerCase().endsWith(`result.${ext}`))
-  return { json: pick('json'), csv: pick('csv'), html: pick('html') }
-}
-
-function runnerDuration(runner: RunnerExecution): string {
-  if (!runner.started_at) return '—'
-  const start = new Date(runner.started_at).getTime()
-  const end = runner.finished_at ? new Date(runner.finished_at).getTime() : Date.now()
-  return formatDuration(Math.max(0, Math.round((end - start) / 1000)))
-}
-
-/** result.json 分支（附录 A）：状态 + 指标表 + notes/error */
-function JsonResultBody({ taskId, runner, attemptNo }: { taskId: string; runner: RunnerExecution; attemptNo: number }) {
-  const result = useAsyncResult(() => api.getRunnerResult(taskId, runner.seq, { attempt: attemptNo }), [taskId, runner.seq, attemptNo])
-
-  if (result.loading && !result.data) return <p className="py-2 text-2xs text-fg-3">读取 result.json…</p>
-  if (result.error) {
-    return (
-      <p className="py-2 text-2xs text-danger-text">
-        result.json 读取失败（{result.error.code}）：{stripErrorCodePrefix(result.error.code, result.error.message)}
-      </p>
-    )
+export function resultArtifactsOf(items: Artifact[]): ResultArtifacts {
+  const found: ResultArtifacts = {}
+  for (const item of items) {
+    const match = /(?:^|\/)result\.(html|csv|json)$/i.exec(item.path)
+    const format = match?.[1]?.toLowerCase() as ResultFormat | undefined
+    if (format && !found[format]) found[format] = item
   }
-  if (!result.data) return null
-  const data = result.data
-  return (
-    <div className="flex flex-col gap-2">
-      {data.error ? (
-        <div className="flex flex-wrap items-center gap-2 rounded-md border border-danger/25 bg-danger-weak px-3 py-2 text-2xs">
-          <Badge tone="err" className="font-mono">
-            {data.error.code}
-          </Badge>
-          <span className="text-fg">{data.error.message}</span>
-        </div>
-      ) : null}
-      {data.metrics.length > 0 ? (
-        <MetricsTable result={data} />
-      ) : (
-        <p className="text-2xs text-fg-3">该 runner 没有上报指标（纯探测/登记类结果）。</p>
-      )}
-      {data.notes ? <p className="text-2xs leading-[16px] text-fg-3">notes：{data.notes}</p> : null}
-    </div>
-  )
+  return found
 }
 
-/* 极小 hook：避免本文件里重复 useAsync 样板（结果面板按需取数） */
 function useAsyncResult<T>(fn: () => Promise<T>, deps: React.DependencyList) {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState<ApiErrorBody | null>(null)
@@ -87,115 +36,115 @@ function useAsyncResult<T>(fn: () => Promise<T>, deps: React.DependencyList) {
     let alive = true
     setLoading(true)
     setError(null)
-    fn()
-      .then((d) => {
-        if (alive) setData(d)
-      })
-      .catch((e: unknown) => {
-        if (alive) setError(toApiError(e))
-      })
-      .finally(() => {
-        if (alive) setLoading(false)
-      })
-    return () => {
-      alive = false
-    }
+    fn().then(
+      (value) => { if (alive) setData(value) },
+      (reason: unknown) => { if (alive) setError(toApiError(reason)) },
+    ).finally(() => { if (alive) setLoading(false) })
+    return () => { alive = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps)
   return { data, error, loading }
 }
 
-/** result.csv 分支：通用表格（懒加载，展开才拉文件） */
-function CsvResultBody({ taskId, artifact }: { taskId: string; artifact: Artifact }) {
-  const [text, setText] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    let alive = true
-    api
-      .downloadFile(taskId, artifact.path)
-      .then((blob) => blob.text())
-      .then((t) => {
-        if (alive) setText(t)
-      })
-      .catch((e: unknown) => {
-        if (alive) setError(e instanceof Error ? e.message : String(e))
-      })
-    return () => {
-      alive = false
+function JsonResult({ taskId, seq }: { taskId: string; seq: number }) {
+  const result = useAsyncResult(() => api.getRunnerResult(taskId, seq), [taskId, seq])
+  const [query, setQuery] = useState('')
+  const filtered = useMemo(() => {
+    if (!result.data) return null
+    const needle = query.trim().toLowerCase()
+    if (!needle) return result.data
+    return {
+      ...result.data,
+      metrics: result.data.metrics.filter((metric) =>
+        `${metric.name} ${metric.statistic} ${JSON.stringify(metric.labels ?? {})}`.toLowerCase().includes(needle),
+      ),
     }
-  }, [taskId, artifact.path])
+  }, [result.data, query])
 
-  const parsed = useMemo(() => (text == null ? null : parseCsv(text, 50)), [text])
-  if (error) return <p className="py-2 text-2xs text-danger-text">result.csv 读取失败：{error}</p>
-  if (parsed == null) return <p className="py-2 text-2xs text-fg-3">读取 result.csv…</p>
-  if (parsed.headers.length === 0 && parsed.rows.length === 0) {
+  if (result.loading && !result.data) return <LoadingBlock label="读取 JSON 结果…" />
+  if (result.error) return <ErrorState error={result.error} compact />
+  if (!filtered) return null
+  return (
+    <div className="flex flex-col gap-3">
+      {result.data?.error ? (
+        <p className="border-l-[3px] border-danger pl-3 text-xs text-danger-text">
+          {result.data.error.code} · {result.data.error.message}
+        </p>
+      ) : null}
+      <Input
+        aria-label="搜索指标"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        placeholder="搜索指标名、统计口径或 labels…"
+        className="max-w-lg"
+      />
+      {filtered.metrics.length > 0 ? (
+        <>
+          <div className="max-h-[36rem] overflow-auto">
+            <MetricsTable result={filtered} />
+          </div>
+          <p className="text-xs text-fg-3">
+            显示 {filtered.metrics.length} / {result.data?.metrics.length ?? 0} 条指标；平台不聚合、不判定达标。
+          </p>
+        </>
+      ) : (
+        <EmptyState title={query ? '没有匹配的指标' : '该 Runner 没有上报指标'} />
+      )}
+      {result.data?.notes ? (
+        <details className="group">
+          <summary className="cursor-pointer text-xs text-fg-3 hover:text-fg">Runner 备注</summary>
+          <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-surface-2 p-3 font-mono text-xs text-fg-2">
+            {result.data.notes}
+          </pre>
+        </details>
+      ) : null}
+    </div>
+  )
+}
+
+function TextResult({ taskId, artifact, format }: { taskId: string; artifact: Artifact; format: 'html' | 'csv' }) {
+  const loaded = useAsyncResult(async () => (await api.downloadFile(taskId, artifact.path)).text(), [taskId, artifact.path])
+  if (loaded.loading && loaded.data == null) return <LoadingBlock label={`读取 ${format.toUpperCase()} 结果…`} />
+  if (loaded.error) return <ErrorState error={loaded.error} compact />
+  if (loaded.data == null) return null
+
+  if (format === 'html') {
     return (
-      <pre className="max-h-48 overflow-auto rounded-md border border-line-soft bg-surface-2 px-2 py-1.5 font-mono text-2xs">
-        {text}
-      </pre>
+      <iframe
+        data-testid="result-html-frame"
+        sandbox=""
+        srcDoc={loaded.data}
+        title={artifact.path}
+        className="h-[42rem] w-full rounded-md border border-line bg-white"
+      />
     )
   }
+  const parsed = parseCsv(loaded.data, 100)
   return (
-    <div className="flex flex-col gap-1.5">
-      <div className="overflow-x-auto rounded-md border border-line-soft">
-        <table className="w-full border-collapse text-2xs">
-          <thead>
-            <tr className="bg-surface-2 text-left">
-              <th className="w-8 px-2 py-1 font-medium text-fg-3">#</th>
-              {parsed.headers.map((h, i) => (
-                <th key={`${h}-${i}`} className="whitespace-nowrap px-2 py-1 font-medium text-fg-2">
-                  {h || '—'}
-                </th>
+    <div className="flex flex-col gap-2">
+      <div className="max-h-[36rem] overflow-auto rounded-md border border-line-soft">
+        <table className="w-full border-collapse text-left text-xs">
+          <thead className="sticky top-0 bg-surface-2">
+            <tr>
+              <th className="w-10 px-3 py-2 font-medium text-fg-3">#</th>
+              {parsed.headers.map((header, index) => (
+                <th key={`${header}-${index}`} className="whitespace-nowrap px-3 py-2 font-medium text-fg-2">{header || '—'}</th>
               ))}
             </tr>
           </thead>
           <tbody>
-            {parsed.rows.map((row, ri) => (
-              <tr key={ri} className="border-t border-line-soft">
-                <td className="px-2 py-1 tabular-nums text-fg-3">{ri + 1}</td>
-                {parsed.headers.map((_, ci) => (
-                  <td key={ci} className="max-w-[16rem] break-all px-2 py-1 text-fg-2">
-                    {row[ci] ?? ''}
-                  </td>
+            {parsed.rows.map((row, rowIndex) => (
+              <tr key={rowIndex} className="border-t border-line-soft">
+                <td className="px-3 py-2 tabular-nums text-fg-3">{rowIndex + 1}</td>
+                {parsed.headers.map((_, colIndex) => (
+                  <td key={colIndex} className="max-w-72 break-all px-3 py-2 text-fg-2">{row[colIndex] ?? ''}</td>
                 ))}
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      <p className="text-2xs text-fg-3">通用预览只渲染前 {parsed.rows.length} 行（完整数据下载/整页查看）。</p>
-    </div>
-  )
-}
-
-/** result.html 分支：sandbox iframe（不带 allow-scripts，runner 自述内容按不可信处理 §11.4） */
-function HtmlResultBody({ taskId, artifact }: { taskId: string; artifact: Artifact }) {
-  const [text, setText] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    let alive = true
-    api
-      .downloadFile(taskId, artifact.path)
-      .then((blob) => blob.text())
-      .then((t) => {
-        if (alive) setText(t)
-      })
-      .catch((e: unknown) => {
-        if (alive) setError(e instanceof Error ? e.message : String(e))
-      })
-    return () => {
-      alive = false
-    }
-  }, [taskId, artifact.path])
-
-  if (error) return <p className="py-2 text-2xs text-danger-text">result.html 读取失败：{error}</p>
-  if (text == null) return <p className="py-2 text-2xs text-fg-3">读取 result.html…</p>
-  return (
-    <div className="flex flex-col gap-1.5">
-      <Badge tone="info" className="w-fit">
-        sandbox 渲染（脚本已禁用）
-      </Badge>
-      <iframe sandbox="" srcDoc={text} title={artifact.path} className="h-96 w-full rounded-md border border-line bg-white" />
+      <p className="text-xs text-fg-3">通用 CSV 预览最多渲染前 100 行；完整数据请下载。</p>
     </div>
   )
 }
@@ -203,189 +152,71 @@ function HtmlResultBody({ taskId, artifact }: { taskId: string; artifact: Artifa
 export function RunnerResultPanel({
   taskId,
   runner,
-  attemptNo,
   artifacts,
 }: {
   taskId: string
   runner: RunnerExecution
-  attemptNo: number
-  /** 该 attempt 的产物清单（用于找 runner 的 result.csv / result.html） */
   artifacts: Artifact[]
 }) {
-  const [open, setOpen] = useState(runner.status === 'failed')
+  const found = useMemo(() => resultArtifactsOf(artifacts), [artifacts])
+  const available = (['html', 'csv', 'json'] as const).filter((format) => found[format])
+  const [format, setFormat] = useState<ResultFormat>('html')
   const [downloading, setDownloading] = useState(false)
 
-  const found = useMemo(() => resultArtifactsOf(artifacts, runner.seq), [artifacts, runner.seq])
-  // 三选一渲染优先级（用户 2026-11-11 裁决）：html > csv > json ——
-  // html 是 runner 自述的完整报告（最直观），csv 是明细表，json 是结构化指标（最后兜底）
-  const picked = found.html ?? found.csv ?? found.json
+  useEffect(() => {
+    setFormat(found.html ? 'html' : found.csv ? 'csv' : 'json')
+  }, [runner.seq, found.html?.path, found.csv?.path, found.json?.path])
 
+  if (runner.status === 'skipped') {
+    return <EmptyState title="该执行项未运行" description="前序失败、取消或手动跳过时，没有结果是正常状态。" />
+  }
+  if (runner.status === 'canceled') return <EmptyState title="执行被终止" description="已生成的文件仍可在「文件」中查看。" />
+  if (available.length === 0) {
+    const system = runner.role === 'deploy' || runner.role === 'clean'
+    return (
+      <EmptyState
+        title={system ? '系统步骤没有测试结果' : runner.status === 'running' ? '结果尚未生成' : '没有结果文件'}
+        description={system ? '部署与清理信息见「日志」和「执行信息」。' : '已产出的其它文件仍可在「文件」中查看。'}
+      />
+    )
+  }
+
+  const active = found[format] ? format : available[0]!
+  const artifact = found[active]!
   const download = async () => {
-    if (!picked) return
     setDownloading(true)
     try {
-      const blob = await api.downloadFile(taskId, picked.path)
-      saveBlob(blob, picked.path.split('/').pop() ?? 'result')
+      saveBlob(await api.downloadFile(taskId, artifact.path), `${runner.name}-result.${active}`)
     } finally {
       setDownloading(false)
     }
   }
 
-  // 测试类 runner（test + pre_check，§7.3）产出三选一；deploy/clean 只看日志与 exports
-  const isTestRole = runner.role === 'test' || runner.role === 'pre_check'
-  /** deploy/clean 的详情产物：本 runner 目录下非日志文件（deploy-state.json / exports.env …） */
-  const roleArtifacts = useMemo(
-    () =>
-      artifacts.filter(
-        (item) =>
-          item.runner_seq === runner.seq &&
-          !item.path.endsWith('/stdout.log') &&
-          !item.path.endsWith('/exports.env') &&
-          item.kind !== 'log',
-      ),
-    [artifacts, runner.seq],
-  )
-
   return (
-    <div data-testid={`runner-result-${runner.seq}`} className="border-t border-line-soft first:border-t-0">
-      {/* 整行可点：行尾常驻 chevron 是"能展开"的记号（不只靠 hover）；名称不用链接色——链接色留给真跳转 */}
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((prev) => !prev)}
-        className="group flex w-full items-center justify-between gap-4 py-3 pl-1 pr-0 text-left transition-colors duration-150 hover:bg-line-soft/60"
-      >
-        <span className="flex min-w-0 items-start gap-2.5">
-          <span className="min-w-0">
-            <span className="flex flex-wrap items-center gap-2.5">
-              <span className="text-sm font-medium text-fg"><span className="mr-1.5 font-mono text-2xs font-normal text-fg-3">#{runner.seq}</span>{runner.name}</span>
-              <RunnerStatusBadge status={runner.status} />
-            </span>
-            <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-fg-3">
-              <span>{runnerDuration(runner)}</span>
-              <span aria-hidden>·</span>
-              <span className="font-mono">{runner.runner_name}@{runner.runner_version}</span>
-              {found.html || found.csv || runner.result_ref ? (
-                <>
-                  <span aria-hidden>·</span>
-                  <span>{found.html ? 'result.html' : found.csv ? 'result.csv' : 'result.json'}</span>
-                </>
-              ) : roleArtifacts.length > 0 ? (
-                <>
-                  <span aria-hidden>·</span>
-                  <span>{roleArtifacts.length} 个产物文件</span>
-                </>
-              ) : null}
-            </span>
-          </span>
-        </span>
-        <span className="flex shrink-0 items-center gap-2">
-          <ChevronRight
-            className={cn('size-4 text-fg-3 transition-transform', open && 'rotate-90')}
-            aria-hidden
-          />
-        </span>
-      </button>
-      {open ? (
-        <div className="mb-2 ml-6 flex flex-col gap-3 border-l-2 border-line-soft px-4 pb-4 pt-1">
-          {runner.error ? (
-            <div className="flex flex-wrap items-center gap-2 border-l-[3px] border-danger py-0.5 pl-3 text-xs">
-              <span className="font-mono text-danger-text">{runner.error.code}</span>
-              <span className="min-w-0 flex-1 text-fg">{stripErrorCodePrefix(runner.error.code, runner.error.message)}</span>
-            </div>
-          ) : null}
-
-          {found.html ? (
-            <HtmlResultBody taskId={taskId} artifact={found.html} />
-          ) : found.csv ? (
-            <CsvResultBody taskId={taskId} artifact={found.csv} />
-          ) : runner.result_ref ? (
-            <JsonResultBody taskId={taskId} runner={runner} attemptNo={attemptNo} />
-          ) : isTestRole ? (
-            <p className="text-xs text-fg-3">无结果文件</p>
-          ) : (
-            <dl className="grid gap-x-8 gap-y-1.5 text-xs sm:grid-cols-2">
-              <div className="flex gap-2">
-                <dt className="shrink-0 text-fg-3">输入</dt>
-                <dd className="min-w-0 break-all font-mono text-fg-2">
-                  {/* input_ref 是目录（E-Q8）；有派生文件路径时指向 params.<ext>（可预览） */}
-                  {runner.input_ref ? (
-                    <Link
-                      to={fileViewerUrl(taskId, { path: runner.input_file || runner.input_ref, attempt: attemptNo, seq: runner.seq }, window.location.search)}
-                      className="text-primary-text hover:underline"
-                    >
-                      {runner.input_file || runner.input_ref}
-                    </Link>
-                  ) : (
-                    '—'
-                  )}
-                </dd>
-              </div>
-              <div className="flex gap-2">
-                <dt className="shrink-0 text-fg-3">导出</dt>
-                <dd className="min-w-0 break-all font-mono text-fg-2">
-                  {runner.exports_ref ? (
-                    <Link
-                      to={fileViewerUrl(taskId, { path: runner.exports_ref, attempt: attemptNo, seq: runner.seq }, window.location.search)}
-                      className="text-primary-text hover:underline"
-                    >
-                      {runner.exports_ref}
-                    </Link>
-                  ) : (
-                    '—'
-                  )}
-                </dd>
-              </div>
-              <div className="flex gap-2">
-                <dt className="shrink-0 text-fg-3">退出码</dt>
-                <dd className="font-mono text-fg-2">{runner.exit_code ?? '—'}</dd>
-              </div>
-              {roleArtifacts.length > 0 ? (
-                <div className="flex gap-2 sm:col-span-2">
-                  <dt className="shrink-0 text-fg-3">产物</dt>
-                  <dd className="flex min-w-0 flex-wrap items-center gap-2">
-                    {roleArtifacts.map((item) => (
-                      <Link
-                        key={item.path}
-                        to={fileViewerUrl(taskId, { path: item.path, attempt: attemptNo, seq: runner.seq }, window.location.search)}
-                        className="break-all font-mono text-primary-text hover:underline"
-                      >
-                        {item.path}
-                      </Link>
-                    ))}
-                  </dd>
-                </div>
-              ) : null}
-            </dl>
-          )}
-
-          <div className="flex flex-wrap items-center gap-2">
-            {picked ? (
-              <>
-                <Link
-                  to={fileViewerUrl(taskId, { path: picked.path, attempt: attemptNo, seq: runner.seq }, window.location.search)}
-                  className={buttonClassName({ size: 'sm', variant: 'secondary' })}
-                >
-                  查看 ↗
-                </Link>
-                <button
-                  type="button"
-                  className={buttonClassName({ size: 'sm', variant: 'secondary' })}
-                  disabled={downloading}
-                  onClick={() => void download()}
-                >
-                  <Download className="size-3" aria-hidden /> 下载
-                </button>
-              </>
-            ) : null}
-            <Link
-              to={fileViewerUrl(taskId, { path: runner.log_ref ?? `attempts/${attemptNo}/runners/${runner.seq}/logs/stdout.log`, attempt: attemptNo, seq: runner.seq }, window.location.search)}
-              className={buttonClassName({ size: 'sm', variant: 'secondary' })}
-            >
-              日志 <ArrowUpRight className="size-3" aria-hidden />
-            </Link>
-          </div>
+    <div data-testid="task-result-render" className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <Segmented
+          ariaLabel="结果格式"
+          testId="result-format"
+          value={active}
+          onChange={setFormat}
+          options={available.map((value) => ({ value, label: value.toUpperCase() }))}
+        />
+        <span className="font-mono text-xs text-fg-3">result.{active} · {formatBytes(artifact.size_bytes)}</span>
+        <div className="ml-auto flex gap-2">
+          <Link to={fileViewerUrl(taskId, { path: artifact.path, seq: runner.seq }, window.location.search)}>
+            <Button size="sm" variant="secondary" icon={<ExternalLink className="size-3.5" aria-hidden />}>打开文件</Button>
+          </Link>
+          <Button size="sm" variant="secondary" loading={downloading} icon={<Download className="size-3.5" aria-hidden />} onClick={() => void download()}>
+            下载
+          </Button>
         </div>
+      </div>
+      {active === 'json' ? <JsonResult taskId={taskId} seq={runner.seq} /> : <TextResult taskId={taskId} artifact={artifact} format={active} />}
+      {runner.error ? (
+        <p className="border-l-[3px] border-danger pl-3 text-xs text-danger-text">
+          {runner.error.code} · {stripErrorCodePrefix(runner.error.code, runner.error.message)}
+        </p>
       ) : null}
     </div>
   )

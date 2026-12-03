@@ -100,7 +100,7 @@ Argus 的定位是 **AI Agent 友好**：Agent 要在**不写代码**的前提�
 | `report <task_id> [--md]` | 报告 JSON / Markdown | JSON 原文（`--json` 单行；默认缩进） | `argus report t-20261110-0001 --md` |
 | `logs <task_id> [--attempt 1] [--runner-seq N] [--offset N] [--tail N] [--limit N] [--stream stdout\|stderr]` | runner 日志（`--runner-seq` 缺省 = 管道第一个失败 runner） | `{task_id,attempt_no,runner_seq,stream,offset,next_offset,coverage,text}` | `argus logs t-0002 --attempt 1 --runner-seq 3 --tail 200` |
 | `artifacts <task_id>` / `artifacts <task_id> [--attempt 1] [--runner-seq N]` | 产物清单 | `GET .../artifacts` 原样 | `argus artifacts t-20261110-0001 --json` |
-| `files <task_id> <path> [--out <file>] [--range <range>]` | 下载产物 | `{task_id,path,api_path,http_status,content_type,size_bytes,total_size_bytes,sha256,sha256_scope,out?,range?,content_range?}` | `argus files t-1 attempts/1/runners/3/result.json --out r.json` |
+| `files <task_id> <path> [--out <file>] [--range <range>]` | 下载产物 | `{task_id,path,api_path,http_status,content_type,size_bytes,total_size_bytes,sha256,sha256_scope,out?,range?,content_range?}` | `argus files t-1 runners/accuracy-dataset-a-a1b2c3/result.json --out r.json` |
 | `cancel <task_id>` | 取消 + 回读确认（先 clean 后终态） | `{target,id,accepted,http_status,status,confirmed}` | `argus cancel t-20261110-0001 --json` |
 | `runners [--role test\|pre_check] [--orphaned]` | Runner 目录 | `GET /runners` 原样 | `argus runners --role pre_check` |
 | `queue` | 槽位 / 等待原因 / Volcano | `GET /queue-status` 原样 | `argus queue --json` |
@@ -130,10 +130,10 @@ argus artifacts t-20261110-0001 --json                   # 原样 JSON（items +
 
 ```bash
 # 1) 落盘 + 打印 sha256（默认下载全文，≤1 GiB；超过服务端 413，需 --range）
-argus files t-20261110-0001 attempts/1/runners/3/result.json --out result.json
+argus files t-20261110-0001 runners/accuracy-dataset-a-a1b2c3/result.json --out result.json
 
 # 2) 只取前 1KiB（Range 透传；--range 可写 0-1023 或 bytes=0-1023）
-argus files t-20261110-0001 attempts/1/runners/3/logs/stdout.log --range 0-1023 --out head.txt
+argus files t-20261110-0001 runners/accuracy-dataset-a-a1b2c3/logs/stdout.log --range 0-1023 --out head.txt
 
 # 3) 不落盘：body 原样写 stdout，摘要写 stderr（可管道给 jq / 文件）
 argus files t-20261110-0001 report.json | jq .
@@ -371,8 +371,8 @@ argus logs "$task_id" --attempt 1 --runner-seq 3 --tail 200
 
 ```json
 {
-  "task_id": "t-1", "path": "t-1/attempts/1/runners/3/logs/stdout.log",
-  "api_path": "attempts/1/runners/3/logs/stdout.log",
+  "task_id": "t-1", "path": "t-1/runners/accuracy-dataset-a-a1b2c3/logs/stdout.log",
+  "api_path": "runners/accuracy-dataset-a-a1b2c3/logs/stdout.log",
   "http_status": 206, "content_type": "text/plain; charset=utf-8",
   "size_bytes": 1024, "total_size_bytes": 10485760,
   "sha256": "…", "sha256_scope": "partial",

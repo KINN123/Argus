@@ -74,15 +74,15 @@ test('① 分页栏：共 N 条 / 每页条数 / 页码 / 下一页都进 URL', 
     .toBe('1/10')
 
   // 行数 = 每页 10 条
-  await expect(page.locator('tbody tr')).toHaveCount(10)
+  await expect(page.getByTestId('data-table').locator('tbody tr')).toHaveCount(10)
 
   // 下一页：URL 带 page=2，行变化（第一行的 Run ID 不同）
-  const firstRowBefore = await page.locator('tbody tr td a').first().innerText()
+  const firstRowBefore = await page.getByTestId('data-table').locator('tbody tr td a').first().innerText()
   await page.getByTestId('page-next').click()
   await expect(page).toHaveURL(/page=2/)
   await expect(page.locator('tbody td')).not.toHaveCount(0)
   await expect
-    .poll(async () => page.locator('tbody tr td a').first().innerText(), { message: '第 2 页首行应该换人' })
+    .poll(async () => page.getByTestId('data-table').locator('tbody tr td a').first().innerText(), { message: '第 2 页首行应该换人' })
     .not.toBe(firstRowBefore)
   await expect
     .poll(
@@ -133,7 +133,7 @@ test('② 表头漏斗：勾选提交人后请求带多值参数，行数变化�
       message: '筛选请求应带 submitter',
     })
     .toContain('陈一鸣')
-  await expect(page.locator('tbody tr')).toHaveCount(count)
+  await expect(page.getByTestId('data-table').locator('tbody tr')).toHaveCount(count)
   await expect(page.getByTestId('pagination-total')).toHaveText(`共 ${count} 条`)
 
   // Esc 关面板
@@ -186,7 +186,7 @@ test('④ 空结果态：筛选到没有数据时给出空态与「清除过滤�
 
   await page.getByTestId('empty-clear-filters').click()
   await expect(page).not.toHaveURL(/submitter=/)
-  await expect(page.locator('tbody tr').first()).toBeVisible()
+  await expect(page.getByTestId('data-table').locator('tbody tr').first()).toBeVisible()
 })
 
 test('⑤ q 只在本页内查找：命中提示写明范围，且不改变 total', async ({ page }) => {
@@ -229,15 +229,15 @@ test('⑤b 搜其它页才存在的完整 Task ID：空态说明范围，不谎�
   // 未设置列筛选时,"清除页内查找"按钮直接恢复本页列表
   await page.getByTestId('empty-clear-filters').click()
   await expect(page).not.toHaveURL(/q=/)
-  await expect(page.locator('tbody tr').first()).toBeVisible()
+  await expect(page.getByTestId('data-table').locator('tbody tr').first()).toBeVisible()
   await expect(page.getByTestId('pagination-total')).toHaveText(totalBefore)
 
   // 同一个 ID 在它自己的那页能搜到（证明是分页范围问题，不是 ID 不存在）
   await page.goto('/?page_size=10&page=2')
   await expect(page.getByTestId('pagination-total')).toBeVisible({ timeout: 15_000 })
   await search.fill('t-20261104-0011')
-  await expect(page.locator('tbody tr')).toHaveCount(1)
-  await expect(page.locator('tbody tr').first()).toContainText('t-20261104-0011')
+  await expect(page.getByTestId('data-table').locator('tbody tr')).toHaveCount(1)
+  await expect(page.getByTestId('data-table').locator('tbody tr').first()).toContainText('t-20261104-0011')
 })
 
 test('⑤c 关键字 + 列筛选同时存在：空态两种条件都提到（#113）', async ({ page }) => {

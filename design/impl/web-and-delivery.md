@@ -42,17 +42,16 @@ web/
 
 ### 2 页面 ↔ 原型映射
 
-> v2 路由全面 `/tasks` 化（D-73）：`/runs` 系列并入 `/tasks`；Task 详情按 **runner 管道时间线**呈现（无 DEPLOYING / CLEANUP 阶段图，D-70）。
+> v2 路由全面 `/tasks` 化（D-73）：`/runs` 系列并入 `/tasks`；Task 详情按统一结果工作区呈现（无 DEPLOYING / CLEANUP 阶段图，D-70）。
 
 | 路由 | 页面 | 右栏 | 数据来源 | 原型截图 |
 |---|---|---|---|---|
 | `/` | **概览 = 系统状态 + 全量 Task 表**（D-62）：KPI 四卡（紧凑档：p-4 + 24px 数值）+ **完整 Task 表格**（Excel 式列筛选 + 分页 + 深链 URL）；「进度 / 结果」列把**执行进度**（已结束 E / T，运行中标注部署排队或执行中）与**执行结果**（失败 / 成功 / 跳过 / 取消分段，失败最先）分开表达（#114，口径 = `succeeded+failed+skipped+canceled` / total）；右上「新建 Task」。搜索框只做**页内查找**（`GET /tasks` 契约无名称/ID 查询参数，未知过滤字段返回 400）：输入框 placeholder、命中计数与空态都写明"在当前页 N 条内查找，不跨页"，只有关键字时空态不提示"放宽列筛选"（#113；全量搜索需后端支持，单独开 Issue）。**刷新口径**：排队摘要每 30s、KPI（`getDashboardStats` 在真实接口下是 tasks×200 + runners + queue-status 三次请求）每 60s 自动重拉，页面不可见时不打；Task 表**不自动刷新**（§2.4），页头「刷新」一键重拉三路并标出更新时间；行可点（鼠标点行内非交互区域进详情，键盘走名称链接）。右上「新建 Task」 | 无（宽表，右栏取消；排队信息并入 KPI 区） | `GET /tasks`、`GET /tasks/facets`、`GET /queue-status`（30s 轮询） | `dashboard.png` |
 | `/runs` | **仅作兼容重定向**：`/runs?<query>` → `/?<query>`（保留全部筛选与分页参数，旧链接与文档不失效）；`/runs/{id}` → `/tasks/{id}` | — | — | `runs.png` |
-| `/tasks/$taskId` | 详情：页头 = **Task 名**（与列表"名称主行 + ID 副行"同口径；未起名时只显示 ID）+ 状态徽标 + 可复制的 ID + `Attempt #N · 提交人 · 提交时间 · 耗时`；「执行细节」= 四个块：**执行概览**卡（统计条：执行进度 / 耗时 / 提交人 / Endpoint + attempt 切换 + **runner 管道时间线**：串行链路 deploy → pre_check → tests → clean，节点 = 角色标签 + 状态点 + 名称 + 「状态 · 耗时」，连接线按"已走过 / 未走到"分色）→ 部署（phase / 水位 / Pods / Pod 日志）→ 选中 runner 的详情（执行信息 / 产物引用可点进查看器 / 日志）→ 执行事件（竖向时间线） | 事件时间线（首屏 `GET /tasks/{id}/events/history`，之后由 SSE 增量） | `GET /tasks/{id}` + `events/history` + SSE | `run-detail.png` |
-| `/tasks/$taskId?tab=result\|detail` | 页签深链：`tab` **只记录用户显式的选择**——点回当前状态的缺省页签（终态 = 结果，运行中 = 执行细节）即删除参数，所以"刚打开"的详情永远是干净的 `/tasks/:id`（分享、书签、重试回跳都依赖这一点）；首次加载与"跑完自动切到结果"都不写参数。页签切换 push（后退回上一页签）。**结果视图** = 结论 + 主动作行 + runner 结果 + 产物下载（D-74；「报告」页签已取消，`/tasks/:id/report` 重定向回详情） | — | `GET /tasks/{id}/attempts/{n}/runners/{seq}/result`、`GET /tasks/{id}/artifacts`、`GET /tasks/{id}/files?path=`、`GET /tasks/{id}/bundle` | `run-detail.png` |
-| `/tasks/$taskId?attempt=N&node=runner:N` | 节点 / attempt 深链（`replace`，不堆历史）：`node` 选中管道节点（runner 详情 + 日志面板），缺省选中正在跑的节点、终态失败任务默认落在**失败的 runner**上（排障一步到日志）；`attempt` 切到历史 attempt（只读），换 attempt 时清掉 `node`；两者等于缺省值时不写。非法值（不存在的 seq / attempt、不是 `runner:N` 形态）静默回退并从 URL 删除 | — | `GET /tasks/{id}/attempts/{n}/runners/{seq}/logs`（按游标追加，运行中轮询） | `run-detail.png` |
-| `/tasks/$taskId/file?path=&attempt=&seq=` | **Task 详情上的文件弹窗**（2026-11-26）：不再切成孤立整页；桌面大弹窗承载 JSON / CSV / HTML / 文本预览与下载，背景保留当前 Task。URL 不变，刷新、收藏与分享仍可直接打开；关闭回到该 Task。所有现有 `/file` 入口共用这一形态。关闭的两种路径：站内打开 → `navigate(-1)`，**原样回到打开前的 URL**（页签 / 节点都在）；直接加载的文件链接 → 回到干净的详情地址（只保留 `tab` / `node`） | 无独立右栏 | 复用 `GET /tasks/{id}/artifacts` 与 `/files?path=` | — |
-| `/tasks/$taskId?node=deploy&pod=<pod>` | 部署 Pod 日志：按 Pod 分页签 + 重启/gap 标记 | Pod 拓扑与区间；**排队中显示 deploy-state.json 的 phase / 水位 / 已等待时长**（无位次，D-46） | `GET /tasks/{id}/deploy-state`、`GET /tasks/{id}/attempts/{n}/runners/{deploy_seq}/logs`；排队期无 Pod 时显示"尚未产生 Pod" | `deploy-logs.png` |
+| `/tasks/$taskId` | 详情：页头 = **Task 名** + 状态徽标 + 可复制的 ID + 提交人 / 时间 / 耗时。主体是唯一的 **Task 结果工作区**：结论摘要 → 左侧 Runner 导航（测试与检查 / 系统步骤）→ 右侧当前 Runner 的结果 / 日志 / 文件 / 执行信息 → 可折叠执行事件。**没有页面级「结果 / 执行细节」双 Tab，也没有 Attempt 切换**：重新提交生成新 Task，历史记录由新 Task ID 区分；API 内部的 attempt 定位字段不向用户暴露。 | 无独立右栏 | `GET /tasks/{id}` + `events/history` + SSE + 当前 Runner 的 result / logs / artifacts | `run-detail.png` |
+| `/tasks/$taskId?runner=N&view=result\|logs\|files\|info` | 当前 Runner 与工作视图深链（`replace`，不堆历史）：缺省选中正在跑的 Runner（日志）、失败 Runner（日志）或第一个有测试结果的 test / pre_check Runner（结果）。等于缺省值时不写参数，非法值静默回退并删除。旧 `tab=result\|detail` / `node=runner:N` / `attempt=N` 链接只作兼容迁移。 | — | `GET /tasks/{id}/runners/{seq}/result`、`/logs`、`/artifacts`、`GET /tasks/{id}/files?path=` | `run-detail.png` |
+| `/tasks/$taskId/file?path=&seq=` | **Task 详情上的文件弹窗**：桌面大弹窗承载 JSON / CSV / HTML / 文本预览与下载，背景保留当前 Task。URL 不变，刷新、收藏与分享仍可直接打开；关闭回到该 Task。所有现有 `/file` 入口共用这一形态。关闭的两种路径：站内打开 → `navigate(-1)`，原样回到打开前的 `runner/view`；直接加载的文件链接 → 回到干净的详情地址（只保留 `runner` / `view`） | 无独立右栏 | 复用 `GET /tasks/{id}/artifacts` 与 `/files?path=` | — |
+| `/tasks/$taskId?runner=<deploy_seq>&view=logs` | deploy Runner 日志：用分段控件区分 **Runner 日志 / 服务 Pod 日志**；后者按 Pod 与容器分页签，显示重启/gap/collection stopped 标记。Pods 拓扑与部署快照收在「执行信息」，不再独立占一个部署页面块 | 无独立右栏 | `GET /tasks/{id}/deploy`、`GET /tasks/{id}/deploy/logs?pod=`、Runner logs | `deploy-logs.png` |
 | `/submit` | 提交 Task：**单页专业表单，按主次分四块**（#111，不做成向导）：① **服务来源**卡（Segmented「平台部署 / 已有服务」显式互斥，当前 deploy runner 的版本 / input_format / clean 注入可读；YAML 状态三态——空白=中性"尚未填写"、语法错误、语法有效并注明"配置完整性以提交校验为准"，空白不显示"配置有效"）；② **测试配置**卡（Task 名称 + runner 通用输入行，示例可查看 / 填入，校验与格式化就地生效）；③ **高级配置**（env / secrets / precheck / 执行环境折叠为一组，已填内容或 off 时自动展开；能力一个不少）；④ **提交检查与动作**（sticky 页脚：服务来源 / Runner 输入 / 校验状态三枚检查 chip +「校验」secondary +「提交」primary 蓝色主按钮） | 参数说明（只读，来自 `runner.yaml.parameters`） | `GET /runners`、`POST /tasks?dry_run=true`、`POST /tasks` | `submit.png` / `submit-no-deploy.png` |
 | `/runners` | Runner 目录：名称、版本、role、失败策略、`input_format`、参数数、exports/consumes；`?open=<name>` 打开详情抽屉（参数清单、env 声明、placeholder、镜像） | 注册规则 | `GET /runners`、`GET /runners/{name}` | `testers.png` / `tester-drawer.png` |
 | `/profiles` | 执行环境：Profile / 集群 / 命名空间 / 挂载 | 边界说明 | `GET /profiles` | 无独立截图，见 `run-detail.png` 右栏 |
@@ -63,18 +62,22 @@ web/
 - **列表**：自己的令牌（`GET /api/v1/tokens`），每行显示 name、`preview`（等宽）、创建 / 到期 / 最近使用、状态徽标（已吊销 err / 已过期 warn）；**手动刷新**（ghost「刷新」按钮重拉，不自动轮询——与"列表不自动刷新"的平台行为约定一致）；
 - **吊销**：`dangerGhost` 两段确认（先「吊销」→ 3s 内点「确认吊销」，失焦复原），成功后 toast「使用它的 Agent / CLI 会立即收到 401」并重拉列表。
 
-覆盖自检（§11.2 P0）：列表 ✅（概览全量 Task 表）、详情（runner 管道时间线）✅、报告 ✅、日志 ✅、单输入框提交 ✅、Runner 目录 ✅、取消/重试 ✅（详情页头：取消；重试 = 新 attempt，二次确认"将重新部署"）、环境信息 ✅、部署状态与 Pod 日志 ✅、**访问令牌（用户下拉）✅**。看板为 P1（§11.4），路由保留、导航项按 `flags.board` 隐藏。
+覆盖自检（§11.2 P0）：列表 ✅、统一结果工作区 ✅、三格式结果 ✅、Runner / 服务 Pod 日志 ✅、单输入框提交 ✅、Runner 目录 ✅、取消与修改后重新提交（新 Task）✅、环境信息 ✅、**访问令牌（用户下拉）✅**。看板为 P1（§11.4），路由保留、导航项按 `flags.board` 隐藏。
 
-### 2.1 Task 详情：终态默认「结果视图」，执行细节二级展开
+### 2.1 Task 详情：一个结果工作区，按 Runner 组织一切
 
-人打开一个**已结束**的 Task，绝大多数只想拿到结果，不想看编排细节。所以：
+人打开 Task 后不应先判断信息属于「结果」还是「执行细节」。页面级双 Tab 取消，Runner 是唯一的浏览上下文：
 
-| Task 状态 | `/tasks/$taskId` 默认展示 | 其它内容的去处 |
+| Task 状态 | 默认 Runner / 视图 | 其它内容的去处 |
 |---|---|---|
-| 终态（`succeeded` / `failed` / `service_unavailable` / `canceled`；v1 的 `completed_with_errors` 已并入 `failed`，D-73） | **结果视图**：结论（成功/失败/为什么失败）+ **主动作行**——成功 =「查看报告 / 查看结果」（入口按真实产物能力给：有 report 产物进报告，只有 result 产物进对应预览，两者皆无时说明原因、不出死按钮，#115）；失败 =「查看失败日志」一步直达失败 runner 日志，结论按错误类型给人类可读的阶段 / 影响（跳过数注明"前序失败，未执行"）/ 下一步，原始错误码 / 退出码降级为可复制诊断信息条（#116）→ counts（runner 总数 / 已结束 E/T / 成功 / 失败 / 跳过，与列表同口径）→ 失败项列表 → **产物与下载**（`report.json` / `report.md` / `metadata.json` / `events.jsonl` / 各 attempt 的 runner 产物与日志 / 部署 Pod 日志，以及一键 `GET /tasks/{id}/bundle` 打包下载，次级动作）| runner 管道时间线 / attempt 切换 / 实时日志 → 「执行细节」二级视图（折叠不是隐藏：排障一键展开） |
-| 运行中（非终态） | 执行视图：runner 管道时间线 + 实时日志 + 等待原因 +（部署时）deploy-state 的 phase 与已等待时长 | 报告等终态后才有的区块显示占位说明 |
+| 成功 | 第一个有结果文件的 test Runner（其次 pre_check）/ 结果。HTML > CSV > JSON 是默认阅读顺序；同时存在时用轻量分段控件切换，JSON 指标支持搜索 | 日志、当前 Runner 文件、输入与镜像等执行信息都在右侧工作视图 |
+| 失败 / 服务不可用 | 第一个 failed Runner / 日志；摘要说明失败阶段、跳过影响与重新提交新 Task 的下一步 | deploy / clean 收在「系统步骤」；失败时仍可直接切换 |
+| 已取消 | 被终止或最后一个已执行 Runner / 已有结果或日志 | 已生成文件保留，不把跳过显示成 0 指标 |
+| 运行中 | 当前 running / preparing Runner / 日志，保留跟随最新与上滚暂停 | 结果占位，活动 Runner 推进时自动跟随 |
 
-右栏保持"事件流 + 边界说明"两类，不塞主内容；主内容默认不超过 4 个块。
+「文件」只列**当前 Runner** 的产物，不提供“当前 / 全部文件”切换。Task 级完整材料由页头「打包下载」承担。文件按 path 去重、搜索、类型过滤、每页 50 条；展示路径去掉 `runners/<runner>/` 存储前缀。deploy Runner 的「日志」再区分 Runner 自身与服务 Pod（PR #191），Pod 日志按 Pod / 容器分页签，保留重启、gap 与 collection stopped 标记。
+
+重新提交一律生成新 Task，UI 不提供 Attempt 切换或历史 attempt 只读概念；API 与存量存储中的 attempt 字段仅为内部兼容定位，不进入用户文件结构。
 
 ### 2.2 导航可见性（按 `07 §2.3` 的角色矩阵，不在前端另造规则）
 
@@ -198,10 +201,11 @@ const onFrame = (e: Envelope) => {
 
 #### 4.2 详情页
 
-- **runner 管道时间线**（取代 v1 的并行链路图，D-69/D-70）：HTML/CSS（`.flow` / `.flow-node` / `.flow-arrow`），横向按 `seq` 排列，不用 SVG 也不做拖拽（§11.3）。节点 = `[service-deploy]` + `[pre_check]` + `runners[]` + `[service-clean]` 的**串行链**（v2 无 DEPLOYING/CLEANUP 阶段图——deploy 与 clean 就是管道首尾两个 runner 节点）。deploy 节点 meta 显示 deploy-state 的 `phase` + 已等待时长；非终态时恰好一个节点处于运行态（串行）。节点 tone 走 `nodeTone()` 同款映射；超出宽度横向滚动，名字 `ellipsis` + `title`。
-- **attempt 切换**：`?attempt=n`，默认最后一个；`result` / `logs` / `artifacts` 三处共享该参数，历史 attempt 标"只读"。attempt 列表永远全量展示（重试是追加不是覆盖，§7.2）。
-- **参数快照**：`input` 原文（输入落档 `attempts/<n>/input/<seq>/params.<ext>`）等宽只读 + 复制；并列展示 `runner` / `version` / `image_ref`（+ 实际 `image_digest`，G-16）冻结值（§5.7）。**不提供编辑**，改参数 = 新 Task。runner 执行记录带**读时派生**的 `input_file`（`<input_ref>/params.<ext>`，ext 按冻结 `name@version` 查注册表 `input_format`；未命中为空串）——`input_ref` 是目录（E-Q8），UI 一律链接/预览 `input_file`，不给用户看"目录 404"；详情页有内联只读快照块（折叠、懒拉取、超 2MB 只给链接），整页查看器对目录引用兜底解析到目录下的文件。
-- **结果指标表**：列 `指标 / 值 / 单位 / 统计口径 / labels / sample_size`；按 `labels` 排序后的 JSON 串分组，组间用 `tbody` 分组行分隔。**不聚合、不计算、不判定达标**（§8.4）。仅当 `result.json` 存在时渲染指标表；只产出 `result.html` / `result.csv` 的 runner（D-74）以产物预览/下载为主，指标区显示"该 Runner 产出非 JSON 结果，见产物"。空态按状态分文案：`SKIPPED`"未执行"、`CANCELED`"被终止"、`FAILED`"执行失败"，绝不显示"0"。
+- **Runner 导航**（`TaskWorkspace`）：左侧按「测试与检查 / 系统步骤」分组，节点带状态、角色、耗时和是否有结果；右侧始终是当前 Runner。运行中默认活动节点，失败默认失败节点，成功默认第一个 test 结果节点。严格串行的执行事实不变，但不再要求用户通过页面级双 Tab 找日志。
+- **工作视图深链**：`?runner=N&view=result|logs|files|info`，缺省值省略，旧 `tab/node/attempt` 参数只迁移兼容。文件弹窗保留这两个参数，关闭后不丢失当前 Runner 与视图。
+- **参数快照**：`input` 原文等宽只读 + 复制；并列展示 `runner` / `version` / `image_ref` / `image_digest` 冻结值。**不提供编辑**，改参数 = 新 Task。输入与 exports 在「执行信息」有固定入口，存储路径前缀不作为用户文件层级。
+- **三种结果格式**：`result.html` → sandbox iframe；`result.csv` → 通用表格（前 100 行）；`result.json` → 通用指标表 + 指标/labels 搜索。多种格式同时存在时全部出现在同一个分段控件中，默认 HTML > CSV > JSON；只加载当前格式。平台不聚合、不计算、不判定达标。空态按 `SKIPPED` / `CANCELED` / 系统步骤分别给事实性说明。
+- **当前 Runner 文件**：只调用 `/runners/{seq}/artifacts`，按 path 去重，移除 `runners/<runner>/` 展示前缀，支持文件名搜索、类型过滤与 50 条分页；没有“全部文件”入口。Task 整包由 bundle 下载承担。
 - **`waiting_reason`**：`QUEUED` 时卡片头显示中文枚举——`slot_waiting`（外接模式端点被其他 Task 独占）、`global_limit` 平台并发、`queue_full` 队列已满、`insufficient_resources` 资源不足、`gang_pending` gang 未满足；`PENDING` 显示"等待前序 runner"（串行管道，D-69）。带"看队列（P1）"链接，不提供插队（§6.9）；部署排队不在 waiting_reason 里，在 deploy 节点的 deploy-state 卡上呈现。
 
 ```tsx
@@ -228,8 +232,9 @@ const onFrame = (e: Envelope) => {
 | 定位 | 以 `task_id + attempt_no + runner_seq` 为唯一定位（Cache key `logs(taskId, n, seq, offset)`），切换节点/attempt 时 `AbortController.abort()` 上一路请求；不走"客户端拼文件 path"的形态 |
 | 跟随 / 分页 | 首屏 `?tail=2000&follow=1`（`AG_LOG_TAIL_LINES`）；向上翻页与终态读取用 `?offset=&limit=`（单次 ≤ 64KiB 行数，C-12）；`follow` 走 `text/plain` + `ReadableStream` 逐块追加，`task.finished` 或 Tab 隐藏时停跟 |
 | 虚拟滚动 | 10k 行以上启用 `useVirtualizer`（固定行高 20px）；20k 行以上只保留"尾部跟随"，向上滚动触发向前分段加载 |
-| 高亮 | 行首模式匹配：`--- [container restarted #N` → 琥珀 + 左侧 3px 竖条；`--- [log gap:` → 红虚线框；`ERROR`/`Traceback`/`OOMKilled` → 红；其余按原型深色终端风（底 `#0b1220`） |
-| 部署 Pod 日志 | 页签来自 deploy runner 产物目录的 `pods.json`（name / role / node / restarts / 日志区间，§7.2），一个 Pod 一个页签，**不合并**；页签角标显示重启次数与 `container restarted` 段数；Pod 清单快照由 deploy-state.json 同步 |
+| 高亮与宽行 | 行首模式匹配 restart/gap/ERROR 等；正文 `white-space: pre`，长行在终端内**横向滚动**，不强制 `break-all` 把宽日志折成难以扫读的多行；终端保留独立展开大窗 |
+| TQDM / 终端控制字符 | 展示前经 `lib/log-text.ts` 归一化：CRLF 仍视为换行；单独 `\r` 视为同一逻辑行的进度刷新，**只保留最后一次刷新**；剥离 ANSI 颜色/光标序列与退格控制符。TQDM 行打 `data-log-progress=tqdm`。轮询增量按 offset 原文直接拼接，绝不在 `\r` 前臆造 `\n`。复制使用归一化文本，下载始终是原始文件 |
+| 部署 Pod 日志 | deploy Runner 的日志视图分「Runner 日志 / 服务 Pod 日志」。Pod 页签来自 deploy runner 产物目录的 `pods.json`（name / role / node / restarts / 日志区间，§7.2），一个 Pod 一个页签，**不合并**；多容器再分容器页签；角标显示重启次数，restart/gap/collection stopped 显式标记 |
 | 宣告 | 运行中页头 `.live-dot` + "追加中"；每份日志显示覆盖区间（`08:12:03 – 09:40:11`），与"测试期间仍在追加"文案（§8.1） |
 
 #### 4.4 取消 / 重试
@@ -424,7 +429,7 @@ RBAC（最小集，`Role` 限定在 `execution.namespace`）：
 | `AG_LISTEN` / `--listen` / `--role` | `:8080` / `all` | 监听地址；角色 `all`/`api`/`controller`/`collector` |
 | `AG_DB_DSN` | 必填 | Secret 注入；含 `sslmode=require` |
 | `AG_DB_MAX_OPEN_CONNS` | `20` | 状态查询 P95 300ms 的关键参数 |
-| `AG_STORAGE_ROOT` | `/storage-root` | NFS 挂载点，承载 `<task_id>/attempts/<n>/…` 产物树与报告 |
+| `AG_STORAGE_ROOT` | `/storage-root` | NFS 挂载点，承载 `<task_id>/runners/<runner>/…` 产物树与报告 |
 | `AG_OIDC_ISSUER` / `_CLIENT_ID` / `_CLIENT_SECRET` | 必填（oidc；oauth2 复用后两项） | 会话 cookie 流程；`_CLIENT_SECRET` 来自 Secret；`oauth2` 无 discovery，不使用 `_ISSUER` |
 | `AG_OIDC_SCOPES` / `AG_OIDC_ROLE_CLAIM` | `openid profile email groups` / `groups` | 需要 `groups` 才能映射 `viewer/operator/admin` 三组；oauth2 下 scopes 为空时用 `base.profile` |
 | `AG_OAUTH2_AUTHORIZE_URL` / `_TOKEN_URL` / `_USERINFO_URL` | 无（仅 oauth2 模式必填） | 无 OIDC discovery、不发 id_token 的企业 IdP（如 UniPortal）；缺失启动即失败 |

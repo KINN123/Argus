@@ -15,8 +15,8 @@ test('直接打开文件 URL：Task 详情背景 + 大弹窗，Esc 返回 Task',
   const dialog = page.getByRole('dialog')
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText(path)
-  await expect(dialog).toContainText('attempt 1')
-  await expect(dialog).toContainText('seq 1')
+  await expect(dialog).not.toContainText('attempt 1')
+  await expect(dialog).toContainText('文本')
   await expect(page.getByTestId('task-result-verdict')).toBeAttached()
   const box = await dialog.boundingBox()
   expect(box?.width).toBeGreaterThan(1000)
@@ -28,7 +28,7 @@ test('直接打开文件 URL：Task 详情背景 + 大弹窗，Esc 返回 Task',
 
 test('失败日志主动作打开弹窗；关闭按钮回到原 Task', async ({ page }) => {
   await page.goto('/tasks/t-20261105-0003')
-  await page.getByTestId('result-primary-action').click()
+  await page.getByTestId('runner-log-link').click()
 
   const dialog = page.getByRole('dialog')
   await expect(dialog).toBeVisible()
@@ -38,7 +38,7 @@ test('失败日志主动作打开弹窗；关闭按钮回到原 Task', async ({ 
   await page.getByRole('button', { name: '关闭', exact: true }).click()
   await expect(dialog).toHaveCount(0)
   await expect(page).toHaveURL(/\/tasks\/t-20261105-0003$/)
-  await expect(page.getByTestId('result-primary-action')).toBeVisible()
+  await expect(page.getByTestId('runner-log-link')).toBeVisible()
 })
 
 /**

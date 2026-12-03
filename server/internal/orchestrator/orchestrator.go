@@ -31,6 +31,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/ucm-system/testplane/server/internal/artifactpath"
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/logcollect"
 	"github.com/ucm-system/testplane/server/internal/ports"
@@ -562,7 +563,7 @@ func (s *Scheduler) JobFinished(ctx context.Context, o ports.JobOutcome) error {
 
 	// 先把 Pod 日志落盘（终态推进后异步删 Job，日志必须先落地）。
 	if o.Phase != "canceled" {
-		s.captureRunnerLogs(k, o)
+		s.captureRunnerLogs(k, o, artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name))
 	}
 
 	var exitCode *int
@@ -592,7 +593,8 @@ func (s *Scheduler) JobFinished(ctx context.Context, o ports.JobOutcome) error {
 // finishSucceeded 处理成功的 runner：产物校验（D-74）→ exports 收割（C-5.4）→ 推进。
 func (s *Scheduler) finishSucceeded(ctx context.Context, rr *store.RunnerRun, o ports.JobOutcome, exitCode *int) error {
 	k := rr.Key()
-	dir := s.runnerDir(k.TaskID, k.AttemptNo, k.Seq)
+	artifactName := artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name)
+	dir := s.runnerDir(k.TaskID, k.AttemptNo, k.Seq, artifactName)
 
 	// 1. 产物契约校验（C-7.1 / D-74 三选一）。校验器不可用或目录不可见时不判失败
 	//（平台没挂存储 ≠ runner 没写产物），只记 WARN。
@@ -603,7 +605,7 @@ func (s *Scheduler) finishSucceeded(ctx context.Context, rr *store.RunnerRun, o 
 	}
 
 	// 2. exports 收割流水线（仅 test/pre_check/deploy 成功时；C-5.4）。
-	exportsRef, keys, kvs, herr := s.harvestExports(ctx, k, rr.Role, dir)
+	exportsRef, keys, kvs, herr := s.harvestExports(ctx, k, rr.Role, dir, artifactName)
 	if herr != nil {
 		return s.finishFailed(ctx, k, *herr, exitCode)
 	}
@@ -617,8 +619,8 @@ func (s *Scheduler) finishSucceeded(ctx context.Context, rr *store.RunnerRun, o 
 		ImageDigest: o.ImageDigest,
 		FinishedAt:  s.finishAt(o),
 		ExportsRef:  exportsRef,
-		ResultRef:   s.refIfFile(k, "result.json"),
-		LogRef:      s.logRefIfFile(k),
+		ResultRef:   s.refIfFile(k, "result.json", artifactName),
+		LogRef:      s.logRefIfFile(k, artifactName),
 	})
 	if err != nil {
 		if errors.Is(err, domain.ErrConflict) {
@@ -906,7 +908,8 @@ func (s *Scheduler) archiveDeployStates(ctx context.Context) {
 }
 
 func (s *Scheduler) archiveOneDeployState(ctx context.Context, rr *store.RunnerRun) {
-	src := s.runnerDir(rr.TaskID, rr.AttemptNo, rr.Seq) + "/deploy-state.json"
+	artifactName := artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name)
+	src := s.runnerDir(rr.TaskID, rr.AttemptNo, rr.Seq, artifactName) + "/deploy-state.json"
 	raw, err := osReadFile(src)
 	if err != nil || len(raw) == 0 {
 		return // runner 还没写第一份快照：下轮再读
@@ -917,7 +920,10 @@ func (s *Scheduler) archiveOneDeployState(ctx context.Context, rr *store.RunnerR
 		s.logf("orchestrator: WARN deploy_state parse %s: %v", src, err)
 		return
 	}
-	ref := fmt.Sprintf("attempts/%d/deploy-state.json", rr.AttemptNo)
+	ref := "deploy-state.json"
+	if artifactName == "" {
+		ref = fmt.Sprintf("attempts/%d/deploy-state.json", rr.AttemptNo)
+	}
 	// 归档副本（temp + rename 原子落盘，产物直落 NFS）。
 	dst := s.taskDir(rr.TaskID) + "/" + ref
 	if err := osWriteFileAtomic(dst, raw); err != nil {

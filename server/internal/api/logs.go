@@ -70,7 +70,7 @@ func (s *Server) serveRunnerLogs(w http.ResponseWriter, r *http.Request, rr *sto
 		limit = maxLogChunk
 	}
 
-	dir := filepath.Join(s.runnerDirFor(rr.TaskID, rr.AttemptNo, rr.Seq), "logs")
+	dir := filepath.Join(s.runnerDirForRun(rr), "logs")
 	files := pickLogFiles(dir, stream)
 	if len(files) == 0 {
 		fail(w, r, http.StatusNotFound, domain.CodeNotFound, "日志尚未产出", map[string]any{

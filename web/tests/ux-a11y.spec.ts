@@ -45,38 +45,27 @@ test('④ 弹窗焦点陷阱：Tab 不进背景，Esc 关闭后焦点回到触�
   await expect(trigger).toBeFocused()
 })
 
-test('⑤ 结果 / 执行细节：role=tabpanel 且 id 与页签互相指向', async ({ page }) => {
+test('⑤ 当前 Runner 工作视图：role=tabpanel 且 id 与页签互相指向', async ({ page }) => {
   await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
   await page.goto('/tasks/t-20261105-0003')
-
-  const resultTab = page.getByRole('tab', { name: '结果' })
-  await expect(resultTab).toBeVisible({ timeout: 20_000 })
-  // v2 默认停在「报告」页签：也只有一个按需挂载的面板
+  const logTab = page.getByRole('tab', { name: '日志', exact: true })
+  await expect(logTab).toBeVisible({ timeout: 20_000 })
   await expect(page.getByRole('tabpanel')).toHaveCount(1)
-
-  // 配对断言针对活动页签：先切到「结果」
-  await resultTab.click()
   const panel = page.getByRole('tabpanel')
-  const tabId = await resultTab.getAttribute('id')
+  const tabId = await logTab.getAttribute('id')
   const panelId = await panel.getAttribute('id')
-  expect(tabId, '页签要有 id').toBeTruthy()
-  expect(panelId, '面板要有 id').toBeTruthy()
-  await expect(resultTab).toHaveAttribute('aria-controls', panelId!)
+  expect(tabId).toBeTruthy()
+  expect(panelId).toBeTruthy()
+  await expect(logTab).toHaveAttribute('aria-controls', panelId!)
   await expect(panel).toHaveAttribute('aria-labelledby', tabId!)
 
-  // P2：面板按需挂载，非活动页签不能留悬空的 aria-controls
-  const detailTab = page.getByRole('tab', { name: '执行细节' })
-  expect(await detailTab.getAttribute('aria-controls'), '非活动页签不应指向不存在的面板').toBeNull()
-
-  // 切到「执行细节」后仍是配对的一组面板
-  await page.getByRole('tab', { name: '执行细节' }).click()
+  const resultTab = page.getByRole('tab', { name: '结果', exact: true })
+  expect(await resultTab.getAttribute('aria-controls')).toBeNull()
+  await resultTab.click()
   await expect(page.getByRole('tabpanel')).toHaveCount(1)
-  await expect(page.getByRole('tabpanel')).toContainText('runner 管道时间线')
-  await expect(detailTab).toHaveAttribute(
-    'aria-controls',
-    (await page.getByRole('tabpanel').getAttribute('id'))!,
-  )
-  expect(await resultTab.getAttribute('aria-controls'), '切走后「结果」页签也不该悬空').toBeNull()
+  await expect(page.getByRole('tabpanel')).toContainText('没有结果文件')
+  await expect(resultTab).toHaveAttribute('aria-controls', (await page.getByRole('tabpanel').getAttribute('id'))!)
+  expect(await logTab.getAttribute('aria-controls')).toBeNull()
 })
 
 test('⑥ /runs?q= 只在本页内查找，改关键字会写回 URL', async ({ page }) => {
@@ -87,7 +76,7 @@ test('⑥ /runs?q= 只在本页内查找，改关键字会写回 URL', async ({ 
   const search = page.getByLabel('搜索名称 / ID')
   await expect(search).toHaveValue('qwen3-8b-nightly')
 
-  const rows = page.locator('tbody tr')
+  const rows = page.getByTestId('data-table').locator('tbody tr')
   await expect(rows).toHaveCount(1)
   await expect(rows.first()).toContainText('qwen3-8b-nightly')
   // 明确标注"页内查找，不跨页"
@@ -120,8 +109,6 @@ test('⑧ 900px 宽：没有右栏了，事件流在「执行细节」页签里�
   // 右栏只在概览页存在：Run 详情页压根没有 aside[aria-label="辅助信息"]
   await expect(page.locator('aside[aria-label="辅助信息"]')).toHaveCount(0)
 
-  // 事件流并入「执行细节」页签（折叠 ≠ 隐藏，用户 2026-11-11）
-  await page.getByRole('tab', { name: '执行细节' }).click()
   const panel = page.getByTestId('task-events-panel')
   await expect(panel).toBeVisible({ timeout: 20_000 })
   await expect(panel).toContainText(/共 \d+ 条/)
@@ -130,13 +117,12 @@ test('⑧ 900px 宽：没有右栏了，事件流在「执行细节」页签里�
 test('C3 runner 时间线节点可聚焦并用键盘打开 runner 日志面板', async ({ page }) => {
   await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
   await page.goto('/tasks/t-20261105-0003')
-  await page.getByRole('tab', { name: '执行细节' }).click()
-
-  // v2：runner 管道时间线的节点就是键盘入口（button，aria-label=名称（状态））
-  const node = page.locator('[data-chain-node] button').first()
+  const node = page.getByTestId('runner-nav-2')
   await expect(node).toBeVisible({ timeout: 20_000 })
   await node.focus()
   expect(await node.evaluate((el) => el === document.activeElement)).toBe(true)
   await page.keyboard.press('Enter')
+  await expect(node).toHaveAttribute('aria-current', 'true')
+  await page.getByRole('tab', { name: '日志', exact: true }).click()
   await expect(page.getByRole('log').first()).toBeVisible()
 })

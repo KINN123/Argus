@@ -12,9 +12,7 @@ import { expect, test } from '@playwright/test'
  * （页签随 detail 数据异步渲染，先等它出现再点）。
  */
 async function ensureExecutionView(page: import('@playwright/test').Page): Promise<void> {
-  const detailTab = page.getByRole('tab', { name: '执行细节' })
-  await detailTab.waitFor({ state: 'visible', timeout: 15_000 }).catch(() => {})
-  if ((await detailTab.count()) > 0) await detailTab.click()
+  await expect(page.getByTestId('task-result-panel')).toBeVisible({ timeout: 20_000 })
 }
 
 test('runs list -> detail task table -> submit dry-run error', async ({ page }) => {
@@ -29,8 +27,7 @@ test('runs list -> detail task table -> submit dry-run error', async ({ page }) 
   await firstRun.click()
   await expect(page).toHaveURL(new RegExp(href!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
   await ensureExecutionView(page)
-  await expect(page.getByText('runner 管道时间线')).toBeVisible()
-  await expect(page.locator('table').first()).toBeVisible()
+  await expect(page.getByTestId('runner-workspace-panel')).toBeVisible()
 
   await page.goto('/submit')
   // 页面就绪的标志：提交/校验按钮可见（页脚说明文案已按「界面去噪音」删掉）
@@ -66,7 +63,7 @@ test('viewer：Task 取消按钮不可点', async ({ page }) => {
   // v2 默认停在「报告」页签：管道时间线在「执行细节」里，先切过去
   await page.goto('/tasks/t-20261105-0005')
   await ensureExecutionView(page)
-  await expect(page.getByText('runner 管道时间线')).toBeVisible()
+  await expect(page.getByTestId('runner-workspace-panel')).toBeVisible()
 
   const cancel = page.locator('[data-testid="cancel-task"]').first()
   await expect(cancel).toBeVisible()
@@ -96,7 +93,7 @@ test('operator：Task 取消按钮可点并走二次确认', async ({ page }) =>
 
   await page.goto('/tasks/t-20261105-0005')
   await ensureExecutionView(page)
-  await expect(page.getByText('runner 管道时间线')).toBeVisible()
+  await expect(page.getByTestId('runner-workspace-panel')).toBeVisible()
 
   const cancel = page.locator('[data-testid="cancel-task"]').first()
   await expect(cancel).toBeEnabled()

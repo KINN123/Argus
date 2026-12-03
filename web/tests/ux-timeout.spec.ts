@@ -14,14 +14,11 @@ const TIMEOUT_TASK = 't-20261105-0009'
  *  在同一页面里切到「执行细节」、等管道出 3 个节点、点第 3 个（测试 runner）。 */
 async function openSubmittedTestRunner(page: Page): Promise<ReturnType<Page['getByTestId']>> {
   await expect(page).toHaveURL(/\/tasks\/t-\d+/, { timeout: 20_000 })
-  await page.getByRole('tab', { name: '执行细节' }).click()
-  const chain = page.locator('ol[aria-label="runner 管道时间线"]')
-  await expect(chain.locator('[data-chain-node]')).toHaveCount(4, { timeout: 20_000 })
-  // 管道：deploy(1) → precheck(2) → 测试 runner(3) → clean(4)；注入行用平台上限，只有用户 runner 用提交值
-  await chain.locator('[data-chain-node]').nth(2).locator('button').first().click()
-  const detail = page.getByTestId('runner-detail')
+  await expect(page.locator('[data-chain-node]')).toHaveCount(4, { timeout: 20_000 })
+  await page.getByTestId('runner-nav-3').click()
+  await page.getByRole('tab', { name: '执行信息' }).click()
+  const detail = page.getByTestId('runner-info')
   await expect(detail).toBeVisible({ timeout: 20_000 })
-  await detail.locator('summary', { hasText: '更多信息' }).click()
   return detail
 }
 

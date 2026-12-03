@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/ucm-system/testplane/server/internal/artifactpath"
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/ports"
 	"github.com/ucm-system/testplane/server/internal/report"
@@ -49,30 +50,36 @@ func (s *Scheduler) taskDir(taskID string) string {
 	return root + "/" + taskID
 }
 
-// runnerDir 返回某执行记录的输出目录（宿主视角；$AG_OUTPUT_DIR 同值，§6.8）。
-func (s *Scheduler) runnerDir(taskID string, attemptNo, seq int) string {
+// runnerDir 返回执行记录的输出目录。首个（也是当前唯一）Task 用可读名称；旧 attempt 保留兼容布局。
+func (s *Scheduler) runnerDir(taskID string, attemptNo, seq int, artifactName ...string) string {
+	if attemptNo == 1 && len(artifactName) > 0 && artifactName[0] != "" {
+		return s.taskDir(taskID) + "/" + artifactpath.RunnerDir(artifactName[0])
+	}
 	return fmt.Sprintf("%s/attempts/%d/runners/%d", s.taskDir(taskID), attemptNo, seq)
 }
 
 // relRunnerDir 返回相对 Task 目录的执行记录输出目录（引用落库用）。
-func relRunnerDir(attemptNo, seq int) string {
+func relRunnerDir(attemptNo, seq int, artifactName ...string) string {
+	if attemptNo == 1 && len(artifactName) > 0 && artifactName[0] != "" {
+		return artifactpath.RunnerDir(artifactName[0])
+	}
 	return fmt.Sprintf("attempts/%d/runners/%d", attemptNo, seq)
 }
 
 // refIfFile 报告 <runnerDir>/<name> 真实存在时的落库引用；缺失返回空串（落库 NULL，不造死链）。
-func (s *Scheduler) refIfFile(k domain.RunnerKey, name string) string {
+func (s *Scheduler) refIfFile(k domain.RunnerKey, name string, artifactName ...string) string {
 	if s.cfg.StorageRoot == "" {
 		return ""
 	}
-	p := s.runnerDir(k.TaskID, k.AttemptNo, k.Seq) + "/" + name
+	p := s.runnerDir(k.TaskID, k.AttemptNo, k.Seq, artifactName...) + "/" + name
 	if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
-		return relRunnerDir(k.AttemptNo, k.Seq) + "/" + name
+		return relRunnerDir(k.AttemptNo, k.Seq, artifactName...) + "/" + name
 	}
 	return ""
 }
 
-func (s *Scheduler) logRefIfFile(k domain.RunnerKey) string {
-	return s.refIfFile(k, "logs/"+AttemptLogFileName)
+func (s *Scheduler) logRefIfFile(k domain.RunnerKey, artifactName ...string) string {
+	return s.refIfFile(k, "logs/"+AttemptLogFileName, artifactName...)
 }
 
 // runnerDef 是执行记录的冻结渲染输入（tasks.resolved 的 rows[seq] 子集）。
@@ -139,7 +146,8 @@ func (s *Scheduler) buildJobSpec(ctx context.Context, rr *store.RunnerRun, jobID
 		return ports.JobSpec{}, err
 	}
 
-	outputDir := s.runnerDir(k.TaskID, k.AttemptNo, k.Seq)
+	artifactName := artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name)
+	outputDir := s.runnerDir(k.TaskID, k.AttemptNo, k.Seq, artifactName)
 
 	labels := map[string]string{
 		"argus.io/task":       k.TaskID,
@@ -154,6 +162,7 @@ func (s *Scheduler) buildJobSpec(ctx context.Context, rr *store.RunnerRun, jobID
 		AttemptNo:            k.AttemptNo,
 		Seq:                  k.Seq,
 		RunnerName:           rr.RunnerName,
+		ArtifactName:         artifactName,
 		RunnerVersion:        rr.RunnerVersion,
 		Role:                 rr.Role,
 		Image:                rr.ImageRef,

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/ucm-system/testplane/server/internal/artifactpath"
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/orchestrator"
 	"github.com/ucm-system/testplane/server/internal/store"
@@ -79,14 +80,14 @@ func (s *Server) handleSubmitTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 输入原文落盘（attempts/1/input/<seq>/params.<ext>；只读挂载源，§6.8）。
+	// 输入原文落盘（input/<runner>/params.<ext>；只读挂载源，§6.8、D-87）。
 	// 失败不撤销提交：Task 已受理，对账收口（缺输入的 runner 由 Job 启动失败兜底）。
 	if serr := s.persistInputs(pipeline); serr != nil {
 		s.logger.Warn("submit: 输入落盘失败（Task 已受理）", "err", serr, "task_id", created.ID)
 	}
 	// 部署模式：冻结部署描述合并进 tasks.deploy（release_name/provider/spec_digest 只写一次）。
 	if pipeline.DeployDoc != nil {
-		if derr := s.st.RecordDeployState(ctx, created.ID, 1, "attempts/1/deploy-state.json", *pipeline.DeployDoc); derr != nil {
+		if derr := s.st.RecordDeployState(ctx, created.ID, 1, "deploy-state.json", *pipeline.DeployDoc); derr != nil {
 			s.logger.Warn("submit: 部署描述冻结失败", "err", derr, "task_id", created.ID)
 		}
 	}
@@ -147,13 +148,13 @@ func acceptedRunners(rows []*store.RunnerRun) []map[string]any {
 	return out
 }
 
-// persistInputs 把输入原文写进 <storage-root>/<task_id>/attempts/1/input/<seq>/params.<ext>。
+// persistInputs 把输入原文写进 <storage-root>/<task_id>/input/<runner>/params.<ext>。
 func (s *Server) persistInputs(p *orchestrator.Pipeline) error {
 	if s.cfg.StorageRoot == "" {
 		return nil
 	}
 	for _, in := range p.Inputs {
-		dir := filepath.Join(s.cfg.StorageRoot, p.Task.ID, "attempts", "1", "input", itoa(in.Seq))
+		dir := filepath.Join(s.cfg.StorageRoot, p.Task.ID, filepath.FromSlash(artifactpath.InputDir(in.Name)))
 		if err := os.MkdirAll(dir, 0o770); err != nil {
 			return err
 		}

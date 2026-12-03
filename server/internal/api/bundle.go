@@ -18,6 +18,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/ucm-system/testplane/server/internal/artifactpath"
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/orchestrator"
 	"github.com/ucm-system/testplane/server/internal/store"
@@ -40,7 +41,7 @@ import (
 // 其余条目边读边写、单条按上限截断。Task 非终态仍返回 200（MANIFEST.terminal=false）。
 
 const (
-	bundleFormatVersion = "2"
+	bundleFormatVersion = "3"
 	bundleDeployTail    = 2000 // 每个 Pod 取最后 N 行
 	bundleMaxDeployPods = 20
 )
@@ -189,17 +190,29 @@ func (s *Server) handleTaskBundle(w http.ResponseWriter, r *http.Request) {
 		idx, _ := json.Marshal(groupArtifacts(rows))
 		files = append(files, bundleFile{name: "artifacts/index.json", bytes: idx, size: int64(len(idx))})
 		for _, a := range rows {
+			// 专属入口已有的 exports / collector stdout 不再重复塞一份 artifacts。
+			if strings.HasPrefix(a.Path, "exports/") || strings.HasSuffix(a.Path, "/logs/stdout.log") {
+				continue
+			}
 			full, ok := safeJoin(s.cfg.StorageRoot, task.ID, a.Path)
 			if !ok {
 				addMissing("artifacts/"+a.Path, "unsafe_path")
 				continue
 			}
 			man.Counts["artifacts"]++
-			addDisk("artifacts/"+a.Path, full, s.cfg.ResultMaxBytes)
+			addDisk(bundleArtifactName(a.Path), full, s.cfg.ResultMaxBytes)
 		}
 	}
 
-	// exports 落档（attempts/<n>/exports/<seq>.exports.env）。
+	// 新布局 exports/<可读执行名>.exports.env。
+	if files, rerr := os.ReadDir(filepath.Join(s.cfg.StorageRoot, task.ID, "exports")); rerr == nil {
+		for _, f := range files {
+			if !f.IsDir() && strings.HasSuffix(f.Name(), ".exports.env") {
+				addDisk("exports/"+f.Name(), filepath.Join(s.cfg.StorageRoot, task.ID, "exports", f.Name()), 0)
+			}
+		}
+	}
+	// 旧布局 exports 落档（attempts/<n>/exports/<seq>.exports.env）。
 	if s.cfg.StorageRoot != "" {
 		if entries, rerr := os.ReadDir(filepath.Join(s.cfg.StorageRoot, task.ID, "attempts")); rerr == nil {
 			for _, e := range entries {
@@ -227,8 +240,11 @@ func (s *Server) handleTaskBundle(w http.ResponseWriter, r *http.Request) {
 	runs, rerr := s.st.RunnerRuns.ListByTask(ctx, nil, task.ID)
 	if rerr == nil {
 		for _, rr := range runs {
-			logPath := filepath.Join(s.runnerDirFor(task.ID, rr.AttemptNo, rr.Seq), "logs", orchestrator.AttemptLogFileName)
+			logPath := filepath.Join(s.runnerDirForRun(&rr), "logs", orchestrator.AttemptLogFileName)
 			name := fmt.Sprintf("logs/attempts/%d/runners/%d.log", rr.AttemptNo, rr.Seq)
+			if artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name) != "" {
+				name = "logs/runners/" + artifactpath.RunnerSegment(rr.Name) + ".log"
+			}
 			if _, err := os.Stat(logPath); err != nil {
 				addMissing(name, "log_not_captured")
 				continue
@@ -262,6 +278,29 @@ func (s *Server) handleTaskBundle(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_ = zw.Close()
+}
+
+// bundleArtifactName 把用户最关心的结果提升到包顶 result/，日志与输入也按用途分顶层目录。
+// 新路径本身已含可读 Runner 名；旧 attempts 路径保留，保证历史 Task 可下载。
+func bundleArtifactName(rel string) string {
+	base := pathBase(rel)
+	if base == "result.json" || base == "result.html" || base == "result.csv" {
+		return "result/" + strings.TrimPrefix(rel, "runners/")
+	}
+	if strings.Contains(rel, "/logs/") {
+		return "logs/artifacts/" + strings.TrimPrefix(rel, "runners/")
+	}
+	if strings.HasPrefix(rel, "input/") {
+		return rel
+	}
+	return "artifacts/" + rel
+}
+
+func pathBase(rel string) string {
+	if i := strings.LastIndexByte(rel, '/'); i >= 0 {
+		return rel[i+1:]
+	}
+	return rel
 }
 
 // writeBundleEntry 把一个条目写进 zip（disk 截断 / concat / bytes 三种来源）。
@@ -310,17 +349,17 @@ func (s *Server) appendDeployLogs(ctx context.Context, task *store.Task, files *
 	if err != nil {
 		return
 	}
-	var deploySeq int
-	for _, rr := range runs {
-		if rr.Role == domain.RoleDeploy {
-			deploySeq = rr.Seq
+	var deploy *store.RunnerRun
+	for i := range runs {
+		if runs[i].Role == domain.RoleDeploy {
+			deploy = &runs[i]
 			break
 		}
 	}
-	if deploySeq == 0 {
+	if deploy == nil {
 		return
 	}
-	logsDir := filepath.Join(s.runnerDirFor(task.ID, attemptNo, deploySeq), "logs")
+	logsDir := filepath.Join(s.runnerDirForRun(deploy), "logs")
 	pods := listDeployPods(logsDir)
 	count := 0
 	for _, pod := range pods {

@@ -10,7 +10,7 @@ import (
 )
 
 // ArtifactRepo 是 artifacts 表（派生索引，可重建；03 §3.2、C-7.5）。
-// 产物路径相对 <storage-root>/<task_id>/（如 attempts/1/runners/3/result.json）。
+// 产物路径相对 <storage-root>/<task_id>/（如 runners/accuracy-dataset-a-a1b2c3/result.json）。
 type ArtifactRepo struct{ s *Store }
 
 // Artifact 是 artifacts 表的一行；path 相对 <storage-root>/<task_id>/。

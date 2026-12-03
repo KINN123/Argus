@@ -66,7 +66,7 @@ func (s *Server) handleTaskDeployLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	logsDir := filepath.Join(s.runnerDirFor(taskID, attemptNo, deployRow.Seq), "logs")
+	logsDir := filepath.Join(s.runnerDirForRun(deployRow), "logs")
 	pods := listDeployPods(logsDir)
 
 	q := r.URL.Query()

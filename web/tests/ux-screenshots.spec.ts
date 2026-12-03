@@ -36,23 +36,22 @@ const PAGES: Array<{ key: string; path: string; ready: (page: Page) => Promise<v
     key: 'detail-success',
     path: '/tasks/t-20261105-0006',
     ready: async (page) => {
-      await expect(page.getByTestId('result-primary-action')).toBeVisible({ timeout: 20_000 })
+      await expect(page.getByTestId('task-result-render')).toBeVisible({ timeout: 20_000 })
     },
   },
   {
     key: 'detail-failed',
     path: '/tasks/t-20261105-0003',
     ready: async (page) => {
-      await expect(page.getByTestId('result-primary-action')).toBeVisible({ timeout: 20_000 })
+      await expect(page.getByTestId('runner-log-scroller')).toBeVisible({ timeout: 20_000 })
     },
   },
   {
     // 执行细节（深链直达；失败任务默认选中失败的 runner → 日志面板在图里）
     key: 'detail-exec',
-    path: '/tasks/t-20261105-0003?tab=detail',
+    path: '/tasks/t-20261105-0003?runner=accuracy-dataset-a&view=info',
     ready: async (page) => {
-      await expect(page.getByTestId('detail-overview')).toBeVisible({ timeout: 20_000 })
-      await expect(page.getByRole('log').first()).toBeVisible({ timeout: 20_000 })
+      await expect(page.getByTestId('runner-info')).toBeVisible({ timeout: 20_000 })
     },
   },
   {
@@ -84,7 +83,9 @@ for (const width of WIDTHS) {
       page.on('pageerror', (error) => consoleErrors.push(String(error)))
 
       await page.setViewportSize({ width, height: 1000 })
-      await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+      await page.addInitScript(() => {
+        if (window === window.top) window.localStorage.setItem('argus:mock-role', 'operator')
+      })
       await page.goto(target.path)
       await target.ready(page)
       await page.waitForTimeout(500)

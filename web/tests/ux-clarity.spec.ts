@@ -111,7 +111,7 @@ test('⑤ 状态两形态：普通态色点+文字（无底），注意态染底
   expect(bg, '失败徽标应有染底').not.toBe('rgba(0, 0, 0, 0)')
 
   // runner 结果行内成功态 = 色点 + 文字（无底）：检查行内状态徽标没有染底
-  const okBadge = page.locator('[data-testid^="runner-result-"] [data-tone="ok"]').first()
+  const okBadge = page.locator('[data-testid^="runner-nav-"] [data-tone="ok"]').first()
   await expect(okBadge).toBeVisible()
   const okBg = await okBadge.evaluate((el) => getComputedStyle(el).backgroundColor)
   expect(okBg, '成功徽标不应染底（色点 + 文字）').toBe('rgba(0, 0, 0, 0)')
@@ -121,8 +121,9 @@ test('⑥ 事件圆点按结果着色（失败红）+ 过程事件默认折叠',
   await asRole(page)
   await page.setViewportSize({ width: 1440, height: 1000 })
   await page.goto(`/tasks/${FAILED}?tab=detail`)
-  await expect(page.getByTestId('detail-overview')).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByTestId('task-result-panel')).toBeVisible({ timeout: 20_000 })
 
+  await page.getByTestId('task-events-panel').locator('summary').click()
   // 失败 runner_finished 事件：红点
   const failedLine = page.getByTestId('task-events-panel').locator('li', { hasText: 'accuracy-dataset-a：失败' })
   await expect(failedLine.first()).toBeVisible()
@@ -173,11 +174,11 @@ test('⑨ 详情页元信息只出现一次：Attempt / 耗时 / 提交人 / 提
   await asRole(page)
   await page.setViewportSize({ width: 1440, height: 1000 })
   await page.goto(`/tasks/${FAILED}?tab=detail`)
-  await expect(page.getByTestId('detail-overview')).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByTestId('task-result-panel')).toBeVisible({ timeout: 20_000 })
 
   // 整个执行细节页签里：Attempt（页头副行不含，概览切换器不含时）最多出现一次
   const body = await page.locator('#main').innerText()
-  expect(body.match(/Attempt #1/g)?.length ?? 0, 'Attempt #1 应只出现一次').toBeLessThanOrEqual(1)
+  expect(body.match(/Attempt #1/g)?.length ?? 0, 'UI 不再暴露 Attempt').toBe(0)
   expect(body.match(/17m \d+s/g)?.length ?? 0, '耗时 17m NNs 应只出现一次').toBeLessThanOrEqual(1)
   expect(body.match(/陈一鸣/g)?.length ?? 0, '提交人应只出现一次').toBeLessThanOrEqual(1)
   // 「Task 已结束，日志不再更新」每个日志面板一处：runner 日志 + 部署日志 = 2

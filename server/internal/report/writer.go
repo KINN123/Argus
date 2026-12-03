@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/ucm-system/testplane/server/internal/artifactpath"
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/store"
 )
@@ -125,8 +126,14 @@ func (w *Writer) WriteTaskReport(ctx context.Context, taskID string) (string, er
 		attemptNo = bundle.Attempt.AttemptNo
 	}
 	if attemptNo > 0 {
-		attemptDir := filepath.Join(dir, "attempts", fmt.Sprintf("%d", attemptNo))
-		if err := w.indexArtifacts(ctx, taskID, attemptDir); err != nil {
+		artifactDir := filepath.Join(dir, "attempts", fmt.Sprintf("%d", attemptNo))
+		for _, rr := range bundle.Runners {
+			if artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name) != "" {
+				artifactDir = dir
+				break
+			}
+		}
+		if err := w.indexArtifacts(ctx, taskID, artifactDir, bundle.Runners); err != nil {
 			lg.Warn("report: 产物索引重建失败（可重建，不回滚终态）", "task_id", taskID, "err", err)
 		}
 	}
@@ -352,7 +359,7 @@ func eventLine(e store.Event) map[string]any {
 
 // ---- 产物索引重建（派生数据；路径相对 <storage-root>/<task_id>/，C-7.5）---------
 
-func (w *Writer) indexArtifacts(ctx context.Context, taskID, dir string) error {
+func (w *Writer) indexArtifacts(ctx context.Context, taskID, dir string, runners []store.RunnerRun) error {
 	var rows []store.Artifact
 	root := filepath.Join(w.Root, taskID)
 	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
@@ -371,7 +378,7 @@ func (w *Writer) indexArtifacts(ctx context.Context, taskID, dir string) error {
 			return nil
 		}
 		rel = filepath.ToSlash(rel)
-		att, seq := artifactOwners(rel)
+		att, seq := artifactOwners(rel, runners)
 		rows = append(rows, store.Artifact{
 			TaskID:    taskID,
 			AttemptNo: att,
@@ -411,9 +418,8 @@ func classifyArtifact(rel string) string {
 	}
 }
 
-// artifactOwners 从相对路径解析 (attempt_no, runner_seq)：attempts/<n>/... 与
-// attempts/<n>/runners/<seq>/...（§8.1）。
-func artifactOwners(rel string) (*int, *int) {
+// artifactOwners 同时识别新可读路径与旧 attempts/<n>/...，DB 内部关联仍保留 attempt/seq。
+func artifactOwners(rel string, runners []store.RunnerRun) (*int, *int) {
 	var att, seq *int
 	parts := strings.Split(rel, "/")
 	if len(parts) >= 2 && parts[0] == "attempts" {
@@ -425,6 +431,29 @@ func artifactOwners(rel string) (*int, *int) {
 				if n, err := strconvAtoi(parts[i+1]); err == nil {
 					seq = &n
 				}
+			}
+		}
+		return att, seq
+	}
+	if parts[0] == "runners" || parts[0] == "input" || parts[0] == "exports" || rel == "deploy-state.json" {
+		n := 1
+		att = &n
+	}
+	if len(parts) >= 2 && (parts[0] == "runners" || parts[0] == "input") {
+		for _, rr := range runners {
+			if artifactpath.RunnerSegment(rr.Name) == parts[1] {
+				n := rr.Seq
+				seq = &n
+				break
+			}
+		}
+	} else if parts[0] == "exports" {
+		base := strings.TrimSuffix(parts[len(parts)-1], ".exports.env")
+		for _, rr := range runners {
+			if artifactpath.RunnerSegment(rr.Name) == base {
+				n := rr.Seq
+				seq = &n
+				break
 			}
 		}
 	}

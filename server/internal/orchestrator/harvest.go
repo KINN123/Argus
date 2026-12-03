@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/ucm-system/testplane/server/internal/artifactpath"
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/ports"
 	"github.com/ucm-system/testplane/server/internal/report"
@@ -32,7 +33,7 @@ import (
 
 // harvestExports 执行一次收割：返回落档引用（相对 Task 目录）与 keys 列表。
 // 词法不合格返回 EXPORT_INVALID 的 Failure（调用方据此判 runner 失败）。
-func (s *Scheduler) harvestExports(ctx context.Context, k domain.RunnerKey, role, runnerOutDir string) (string, []string, []report.ExportKV, *domain.Failure) {
+func (s *Scheduler) harvestExports(ctx context.Context, k domain.RunnerKey, role, runnerOutDir string, artifactName ...string) (string, []string, []report.ExportKV, *domain.Failure) {
 	path := filepath.Join(runnerOutDir, "exports.env")
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -63,8 +64,11 @@ func (s *Scheduler) harvestExports(ctx context.Context, k domain.RunnerKey, role
 		return "", nil, nil, f
 	}
 
-	// 落档：attempts/<n>/exports/<seq>.exports.env（落档后只读）。
+	// 落档：exports/<可读执行名>.exports.env；旧 attempt 保留原布局。
 	ref := fmt.Sprintf("attempts/%d/exports/%d.exports.env", k.AttemptNo, k.Seq)
+	if k.AttemptNo == 1 && len(artifactName) > 0 && artifactName[0] != "" {
+		ref = artifactpath.ExportRef(artifactName[0])
+	}
 	dst := s.taskDir(k.TaskID) + "/" + ref
 	var b strings.Builder
 	for _, kv := range kvs {
@@ -171,7 +175,7 @@ func (s *Scheduler) backfillDeployEndpoint(ctx context.Context, k domain.RunnerK
 // captureRunnerLogs 把容器 stdout/stderr 流写到 <task>/attempts/<n>/runners/<seq>/logs/stdout.log
 // （temp + rename 原子落盘）。全程 best effort：失败只 WARN，绝不改状态（多留一个 Job 比丢
 // 一份日志便宜）。
-func (s *Scheduler) captureRunnerLogs(k domain.RunnerKey, o ports.JobOutcome) {
+func (s *Scheduler) captureRunnerLogs(k domain.RunnerKey, o ports.JobOutcome, artifactName ...string) {
 	if s.cfg.StorageRoot == "" {
 		return
 	}
@@ -192,7 +196,7 @@ func (s *Scheduler) captureRunnerLogs(k domain.RunnerKey, o ports.JobOutcome) {
 		}
 		defer rc.Close()
 
-		logsDir := filepath.Join(s.runnerDir(k.TaskID, k.AttemptNo, k.Seq), "logs")
+		logsDir := filepath.Join(s.runnerDir(k.TaskID, k.AttemptNo, k.Seq, artifactName...), "logs")
 		if err := os.MkdirAll(logsDir, 0o770); err != nil {
 			s.logf("orchestrator: WARN runner_logs_failed: %s: %v", k.ID(), err)
 			return
@@ -222,7 +226,7 @@ func (s *Scheduler) captureRunnerLogs(k domain.RunnerKey, o ports.JobOutcome) {
 		}
 		// log_ref 回填（终态已落库，引用事后补；空值不覆盖）。
 		if err := s.st.RunnerRuns.SetPhysicalFacts(ctx, nil, k, store.PhysicalFacts{
-			LogRef: ptr(relRunnerDir(k.AttemptNo, k.Seq) + "/logs/" + AttemptLogFileName),
+			LogRef: ptr(relRunnerDir(k.AttemptNo, k.Seq, artifactName...) + "/logs/" + AttemptLogFileName),
 		}); err != nil {
 			s.logf("orchestrator: WARN log_ref_backfill %s: %v", k.ID(), err)
 		}

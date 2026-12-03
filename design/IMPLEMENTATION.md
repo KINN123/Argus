@@ -93,7 +93,7 @@
 三条贯穿全局的约束，后面每个模块都受它约束：
 
 1. **状态只能经状态机写**：只有 `store.Transition*` 能改状态，且与业务写在同一事务（§12.5 No Hidden State）；`FAILED` 是 runner 终态，没有 runner 级重试回路（D-69），重试 = 整 Task 新 attempt 全量重跑（§7.8）。
-2. **产物不搬运**：容器 `/workspace/output` 直接是最终存储路径 `<storage-root>/<task_id>/attempts/<n>/runners/<seq>/`（§6.8），平台只校验、收割 exports 与索引。
+2. **产物不搬运**：容器 `/workspace/output` 直接是最终存储路径 `<storage-root>/<task_id>/runners/<runner>/`（§6.8），平台只校验、收割 exports 与索引。
 3. **平台不做判断**：不解析输入语义、不聚合指标、不判定达标、不解释 exports 键含义（§13.1）；与 Genet 的交互全部由内置 deploy/clean runner 执行，平台只读 `deploy-state.json` 与 exports（D-70）。
 
 三条贯穿全局的约束，后面每个模块都受它约束：
@@ -276,7 +276,7 @@ domain 不依赖任何包；api 不得直接调 executor；executor 不写 tasks
 | 报告与产物 | NFS `<storage-root>/` | 文件为准，DB 只存索引 | 容器直写最终路径（§6.8） |
 | `events.jsonl` | NFS，Task 目录 | **派生**：库为准，文件可重建 | 单个 writer 追加 |
 | Secret 明文 | 只在 Secret Store | 平台只存引用 | **平台不读明文**（K-5：日志不脱敏，无需反查替换） |
-| exports 收割落档 | PostgreSQL + NFS | 库 + 文件（`attempts/<n>/exports/`） | 每次注入可还原（§5.12） |
+| exports 收割落档 | PostgreSQL + NFS | 库 + 文件（`exports/`） | 每次注入可还原（§5.12） |
 | 指标（result.json metrics） | 文件 | P0 不落库 | P1 若需跨 Task 查询再加索引表（§13） |
 
 **一致性边界：** 一切都以 PG 事务为原子单位。事务提交后允许"文件还没写完"（report、jsonl），由 writer 幂等补齐并写 `state_events` 标记；反之不允许"文件有了、库里没有"。

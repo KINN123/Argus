@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Task 结果工作区 · 原型草稿</title>
+  <link rel="icon" href="../assets/testplane-icon.svg" />
+  <link rel="stylesheet" href="../assets/fonts.css" />
+  <style>
+    :root {
+      --bg:#f7f8fa; --surface:#fff; --surface-2:#f5f6f8; --line:#e7e9ed; --line-strong:#d8dce3;
+      --fg:#17191d; --fg-2:#515866; --fg-3:#697386; --blue:#245fda; --blue-weak:#edf3ff;
+      --green:#14966f; --green-weak:#eaf8f2; --red:#c83e4d; --red-weak:#fff0f1; --amber:#a36109;
+      --terminal:#111a2c; --shadow:0 1px 2px rgb(16 24 40 / .04); --radius:10px;
+    }
+    *{box-sizing:border-box} html{background:var(--bg);color:var(--fg);font-family:"Albert Sans","Noto Sans SC","Segoe UI","Microsoft YaHei UI",sans-serif;font-size:14px}
+    body{margin:0;min-width:360px} button,input,select{font:inherit} button,a,input,select{outline-offset:2px} button{cursor:pointer}
+    a{color:inherit;text-decoration:none} h1,h2,h3,p{margin:0} svg{display:block} .mono{font-family:"Cascadia Mono",Consolas,monospace}
+    .shell{display:grid;grid-template-columns:248px minmax(0,1fr);min-height:100vh}.sidebar{position:sticky;top:0;height:100vh;background:#fff;border-right:1px solid var(--line);padding:20px 14px;display:flex;flex-direction:column}
+    .brand{display:flex;align-items:center;gap:10px;padding:0 10px 28px;font-size:18px;font-weight:700;letter-spacing:-.03em}.brand img{width:28px;height:28px}.brand small{font-size:11px;color:var(--fg-3);font-weight:500;margin-left:auto;letter-spacing:0}
+    .nav-label{padding:12px 12px 7px;color:var(--fg-3);font-size:12px}.nav-item{display:flex;align-items:center;gap:11px;height:40px;padding:0 12px;border-radius:7px;color:var(--fg-2);margin:2px 0}.nav-item.active{color:var(--blue);background:var(--blue-weak);font-weight:600;box-shadow:inset 2px 0 var(--blue)}
+    .nav-icon{width:17px;height:17px;opacity:.85}.side-bottom{margin-top:auto;border-top:1px solid var(--line);padding-top:12px;color:var(--fg-2)}
+    .main{min-width:0}.site-header{height:58px;background:#fff;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 28px;gap:12px;color:var(--fg-3);font-size:13px}.site-header .user{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--fg-2)}
+    .avatar{width:26px;height:26px;border-radius:50%;background:#20242b;color:white;display:grid;place-items:center;font-size:11px}.role{background:#fff6dc;color:#865b0b;padding:2px 7px;border-radius:5px;font-size:12px}
+    .content{max-width:1380px;margin:auto;padding:22px 28px 56px}.task-head{display:flex;align-items:center;gap:14px;min-width:0}.back{color:var(--fg-3);font-size:13px}.title-row{display:flex;align-items:center;gap:10px;min-width:0;flex:1}.title-row h1{font-size:19px;letter-spacing:-.025em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.task-id{font-size:12px;color:var(--fg-3)}
+    .status{display:inline-flex;align-items:center;gap:5px;font-size:12px;white-space:nowrap}.status:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}.status.ok{color:var(--green)}.status.err{color:var(--red);background:var(--red-weak);padding:3px 8px;border-radius:99px}.status.live{color:var(--blue)}
+    .task-meta{margin:7px 0 20px 59px;color:var(--fg-3);font-size:12.5px}.actions{display:flex;gap:8px;align-items:center}.btn{height:34px;padding:0 12px;border-radius:7px;border:1px solid var(--line-strong);background:white;color:var(--fg-2);display:inline-flex;align-items:center;justify-content:center;gap:7px;font-size:13px;white-space:nowrap}.btn:hover{border-color:#b8bfca;color:var(--fg)}.btn.primary{background:var(--blue);border-color:var(--blue);color:white}.btn.small{height:30px;font-size:12.5px;padding:0 10px}.btn.text{border-color:transparent;background:transparent;color:var(--blue);padding:0 5px}
+    .verdict{border:1px solid var(--line);border-left:3px solid var(--green);background:#fff;border-radius:var(--radius);padding:17px 19px;display:flex;align-items:flex-start;gap:13px;box-shadow:var(--shadow);margin-bottom:16px}.verdict.err{border-left-color:var(--red)}.verdict.live{border-left-color:var(--blue)}
+    .verdict-icon{width:28px;height:28px;border-radius:50%;background:var(--green-weak);color:var(--green);display:grid;place-items:center;flex:none}.verdict.err .verdict-icon{background:var(--red-weak);color:var(--red)}.verdict.live .verdict-icon{background:var(--blue-weak);color:var(--blue)}
+    .verdict h2{font-size:16px;line-height:1.5}.verdict p{font-size:13px;color:var(--fg-2);margin-top:3px}.verdict .hint{font-size:12.5px;color:var(--fg-3);margin-top:5px}.verdict .attempt{margin-left:auto;flex:none}
+    select{height:32px;border:1px solid var(--line-strong);border-radius:6px;background:#fff;color:var(--fg-2);padding:0 28px 0 9px;font-size:12.5px}
+    .workspace{display:grid;grid-template-columns:260px minmax(0,1fr);background:#fff;border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);min-height:650px;overflow:hidden}
+    .runner-nav{border-right:1px solid var(--line);background:#fcfcfd;padding:17px 12px}.panel-title{display:flex;align-items:center;justify-content:space-between;padding:0 5px 12px}.panel-title h2{font-size:14px}.count{font-size:12px;color:var(--fg-3)}
+    .search{position:relative;margin:0 3px 14px}.search input{width:100%;height:34px;border:1px solid var(--line);border-radius:7px;padding:0 10px 0 31px;background:white;color:var(--fg);font-size:12.5px}.search:before{content:"⌕";position:absolute;left:10px;top:5px;color:var(--fg-3);font-size:18px}
+    .nav-section{font-size:12px;color:var(--fg-3);padding:8px 7px 6px;display:flex;justify-content:space-between}.runner-item{width:100%;border:0;background:transparent;text-align:left;padding:11px 10px;border-radius:7px;margin:2px 0;color:var(--fg);position:relative}.runner-item:hover{background:#f1f3f6}.runner-item.active{background:var(--blue-weak);box-shadow:inset 2px 0 var(--blue)}
+    .runner-name{display:flex;align-items:center;gap:7px;font-weight:600;font-size:13px}.runner-name .seq{font-weight:400;color:var(--fg-3);font-size:11px}.dot{width:6px;height:6px;border-radius:50%;background:var(--green);flex:none}.dot.err{background:var(--red)}.dot.muted{background:#a4abb6}.dot.live{background:var(--blue);box-shadow:0 0 0 3px #dce8ff}
+    .runner-sub{display:flex;gap:6px;color:var(--fg-3);font-size:11.5px;margin:5px 0 0 25px;white-space:nowrap}.runner-item.active .runner-sub{color:#4b6798}.system-group{margin-top:13px;border-top:1px solid var(--line);padding-top:5px}
+    .workspace-main{min-width:0;display:flex;flex-direction:column}.runner-head{padding:19px 22px 0}.runner-title{display:flex;align-items:center;gap:9px}.runner-title h2{font-size:17px}.runner-meta{margin-top:5px;color:var(--fg-3);font-size:12.5px;display:flex;gap:8px;flex-wrap:wrap}.runner-actions{margin-left:auto;display:flex;gap:7px}
+    .view-tabs{display:flex;gap:23px;border-bottom:1px solid var(--line);margin-top:17px;padding:0 22px}.view-tab{height:39px;padding:0 1px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--fg-3);font-size:13px}.view-tab.active{border-bottom-color:var(--blue);color:var(--blue);font-weight:600}.view-tab .num{font-size:11px;margin-left:4px;color:var(--fg-3)}
+    .view-body{padding:20px 22px 24px;min-width:0;flex:1}.format-bar{display:flex;align-items:center;gap:8px;margin-bottom:15px}.segment{display:inline-flex;background:var(--surface-2);border-radius:7px;padding:3px;gap:2px}.segment button{height:28px;border:0;background:transparent;border-radius:5px;color:var(--fg-3);padding:0 11px;font-size:12.5px}.segment button.active{background:white;color:var(--fg);box-shadow:0 1px 3px rgb(16 24 40 / .1);font-weight:600}.source{margin-left:auto;color:var(--fg-3);font-size:11.5px}
+    .notice{border-left:3px solid var(--blue);padding:3px 0 3px 11px;color:var(--fg-2);font-size:12.5px;margin-bottom:14px}.notice.warn{border-color:var(--amber)}.notice.err{border-color:var(--red)}
+    .report{border:1px solid var(--line);border-radius:8px;overflow:hidden}.report-head{background:#fbfcfe;border-bottom:1px solid var(--line);padding:17px 18px}.report-head h3{font-size:16px}.report-head p{color:var(--fg-3);font-size:12px;margin-top:4px}.report-body{padding:17px 18px}.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:20px}.kpi{background:var(--surface-2);padding:12px;border-radius:7px}.kpi span{display:block;color:var(--fg-3);font-size:11.5px}.kpi strong{display:block;font-size:20px;margin-top:3px;letter-spacing:-.03em}.kpi small{color:var(--fg-3);font-size:11px}
+    .report-section{display:flex;align-items:center;justify-content:space-between;margin:4px 0 10px}.report-section h3{font-size:13.5px}.legend{display:flex;gap:12px;color:var(--fg-3);font-size:11px}.legend i{display:inline-block;width:8px;height:8px;border-radius:2px;background:#7ca4ef;margin-right:4px}.legend i.alt{background:#24a57e}
+    table{width:100%;border-collapse:collapse;font-size:12.5px}th{text-align:left;color:var(--fg-3);font-weight:500;background:#fafbfc;padding:9px 11px;border-bottom:1px solid var(--line);white-space:nowrap}td{padding:10px 11px;border-bottom:1px solid #eef0f3;color:var(--fg-2)}tbody tr:last-child td{border-bottom:0}td.num,td.metric-value{text-align:right;font-variant-numeric:tabular-nums}.bar{height:7px;background:#e9edf3;border-radius:9px;width:110px;display:inline-block;margin-right:7px;vertical-align:middle;overflow:hidden}.bar i{display:block;height:100%;background:#7ca4ef}.bar.alt i{background:#24a57e}
+    .report-foot{padding:11px 18px;border-top:1px solid var(--line);font-size:11.5px;color:var(--fg-3);background:#fcfcfd}.inline-filter{display:flex;gap:8px;margin-bottom:13px}.inline-filter input{flex:1;min-width:120px;height:34px;border:1px solid var(--line-strong);border-radius:7px;padding:0 11px}.table-wrap{border:1px solid var(--line);border-radius:7px;overflow:auto}.table-note{font-size:11.5px;color:var(--fg-3);margin-top:8px}
+    .terminal{background:var(--terminal);color:#b8c5da;border-radius:8px;padding:15px 17px;font:12px/1.85 "Cascadia Mono",Consolas,monospace;min-height:390px;white-space:pre;overflow:auto}.terminal .time{color:#71819b}.terminal .error{color:#ff939e}.terminal .success{color:#7fd7b4}.terminal .warn{color:#f1c778}.terminal-toolbar{display:flex;align-items:center;gap:8px;margin-bottom:11px;color:var(--fg-3);font-size:12px}.terminal-toolbar .right{margin-left:auto;display:flex;gap:8px}.live-pill{display:inline-flex;align-items:center;gap:6px;color:var(--blue)}
+    .file-row{display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid #eef0f3;font-size:12px}.file-row:last-child{border:0}.file-icon{color:var(--fg-3)}.file-name{min-width:0;flex:1}.file-name strong{display:block;font-weight:500;color:var(--fg-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.file-name small{color:var(--fg-3)}.file-size{color:var(--fg-3);font-size:11.5px}.empty{padding:44px 20px;text-align:center;color:var(--fg-3)}
+    .info-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 30px}.info-item{padding:12px 0;border-bottom:1px solid #eef0f3}.info-item dt{font-size:11.5px;color:var(--fg-3);margin-bottom:4px}.info-item dd{margin:0;color:var(--fg-2);font-size:12.5px;word-break:break-all}.code{background:#f3f5f8;border-radius:6px;padding:9px 11px;font:11.5px/1.7 "Cascadia Mono",monospace;color:var(--fg-2);margin-top:8px;white-space:pre-wrap}
+    .prototype-switch{position:fixed;right:20px;bottom:18px;z-index:20;background:#172033;color:white;border-radius:9px;padding:8px;box-shadow:0 8px 30px rgb(15 23 42 / .25);display:flex;align-items:center;gap:5px}.prototype-switch span{font-size:11px;color:#abb7ca;padding:0 6px}.prototype-switch button{border:0;background:transparent;color:#c9d2e0;border-radius:5px;height:28px;padding:0 9px;font-size:11.5px}.prototype-switch button.active{background:#38557f;color:white}
+    @media(max-width:1000px){.shell{grid-template-columns:200px minmax(0,1fr)}.content{padding:18px}.workspace{grid-template-columns:220px minmax(0,1fr)}.kpis{grid-template-columns:repeat(2,1fr)}.task-id{display:none}}
+    @media(max-width:760px){.shell{display:block}.sidebar{display:none}.site-header{padding:0 16px}.content{padding:14px}.task-head{flex-wrap:wrap}.task-head .title-row{order:3;flex-basis:100%}.task-head .actions{margin-left:auto}.title-row h1{white-space:normal}.task-meta{margin-left:0}.verdict{flex-wrap:wrap}.verdict .attempt{margin-left:41px}.workspace{display:block}.runner-nav{border-right:0;border-bottom:1px solid var(--line);padding:10px}.runner-nav .search,.runner-nav .nav-section,.system-group{display:none}.runner-list{display:flex;overflow:auto;gap:5px}.runner-item{min-width:180px;margin:0}.workspace-main{min-height:520px}.runner-head,.view-body{padding-left:15px;padding-right:15px}.view-tabs{padding:0 15px;gap:17px;overflow:auto}.source{display:none}.info-grid{grid-template-columns:1fr}.prototype-switch{position:static;margin:10px;width:calc(100% - 20px);justify-content:center}.prototype-switch span{display:none}}
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand"><img src="../assets/testplane-icon.svg" alt="" />TestPlane <small>UX DRAFT</small></div>
+      <div class="nav-label">Task</div>
+      <a class="nav-item active" href="#"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 6h16M4 12h16M4 18h16"/></svg>概览</a>
+      <a class="nav-item" href="#"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="8"/><path d="M12 8v8M8 12h8"/></svg>提交 Task</a>
+      <div class="nav-label">能力</div>
+      <a class="nav-item" href="#"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="6" cy="6" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><path d="M8 7l3 9M16 7l-3 9M8 6h8"/></svg>Runner 目录</a>
+      <a class="nav-item" href="#"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 17V7l8-4 8 4v10l-8 4-8-4Z"/><path d="M4 7l8 4 8-4M12 11v10"/></svg>集群与队列</a>
+      <div class="nav-label">管理</div>
+      <a class="nav-item" href="#"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>管理台</a>
+      <div class="side-bottom"><a class="nav-item" href="#">文档</a><a class="nav-item" href="#">API</a></div>
+    </aside>
+    <div class="main">
+      <header class="site-header"><span>☰</span><span>Argus</span><span>›</span><span>Task 详情</span><div class="user"><div class="avatar">dev</div><span class="role">admin</span></div></header>
+      <main class="content" id="app"></main>
+    </div>
+  </div>
+  <div class="prototype-switch" aria-label="原型场景"><span>原型场景</span><button data-scenario="success" class="active">成功 · 多结果</button><button data-scenario="failed">失败 · 部署失败</button><button data-scenario="running">运行中 · 日志跟随</button></div>
+  <script>
+    const metrics = [
+      ['g1c8','prefix','ttft','mean','251.0','ms'],['g1c8','prefix','ttft','p90','251.0','ms'],
+      ['g1c8','prefix','e2el','mean','259.4','ms'],['g1c8','prefix','output_throughput','mean','3.855','tokens/s'],
+      ['g1c8','full','input_token_throughput','mean','4,838.384','tokens/s'],['g1c8','full','request_throughput','mean','3.855','req/s'],
+      ['g2c16','prefix','ttft','mean','243.8','ms'],['g2c16','full','output_throughput','mean','42.16','tokens/s'],
+    ]
+    const fileSamples = [
+      ['result.html','29.2 KB','HTML 报告'],['result.json','158.7 KB','JSON 结果'],
+      ['logs/stdout.log','46.8 KB','Runner 日志'],['prefix_out/points/g1c8/aisbench_result.csv','1.2 KB','原始结果'],
+      ['prefix_out/points/g1c8/aisbench.log','52.1 KB','执行日志'],['prefix_out/points/g2c16/work/…/gsm8k_details.jsonl','4.8 MB','明细数据'],
+      ['prefix_out/points/g4c32/work/…/gsm8k_plot.html','66.5 KB','原始图表'],['prefix_out/points/g4c32/temp_api.py','1.0 KB','执行脚本'],
+    ]
+    const scenarios = {
+      success: {
+        title:'prefix-多组输入长度对比-020验证', id:'t-20261130-7CZ3', status:'成功', tone:'ok', meta:'user:dev 提交于 2026-11-30 15:57 · 耗时 14m 55s',
+        verdict:'2 项执行完成，测试结果已生成', explain:'12 / 12 个并发点完成 · 4 组输入 · 主结果由 aisbench-prefix 生成', hint:'默认展示 Runner 报告；指标、日志与原始文件都在当前执行项下。',
+        runners:[
+          {seq:1,name:'precheck',sub:'成功 · 2s',kind:'检查',result:'result.json',tone:'ok',version:'endpoint-probe@1.0.3'},
+          {seq:2,name:'aisbench-prefix',sub:'成功 · 14m 52s',kind:'测试',result:'HTML + 371 指标',tone:'ok',version:'aisbench-prefix@0.2.0'},
+        ], selected:2, view:'result'
+      },
+      failed: {
+        title:'collector-e2e-multi', id:'t-20261202-QGTC', status:'失败', tone:'err', meta:'user:dev 提交于 2026-12-02 15:55 · 耗时 3m 18s',
+        verdict:'服务部署失败，后续检查未执行', explain:'genet-deploy 退出码 1 · precheck 因前序失败跳过 · 资源清理已完成', hint:'已定位到失败步骤和日志；可复制诊断后修改配置并重新提交。',
+        runners:[
+          {seq:1,name:'genet-deploy',sub:'失败 · 3m 16s',kind:'系统步骤',result:'失败日志',tone:'err',version:'genet-deploy@1.0.2'},
+          {seq:2,name:'precheck',sub:'跳过 · 前序失败',kind:'检查',result:'未执行',tone:'muted',version:'endpoint-probe@1.0.4'},
+          {seq:3,name:'genet-clean',sub:'成功 · 2s',kind:'系统步骤',result:'执行日志',tone:'ok',version:'genet-clean@1.0.2'},
+        ], selected:1, view:'logs'
+      },
+      running: {
+        title:'prefix-多组输入长度对比-020验证', id:'t-20261202-RUN2', status:'运行中', tone:'live', meta:'user:dev 提交于 2026-12-02 20:32 · 已运行 6m 41s',
+        verdict:'正在执行 aisbench-prefix', explain:'服务部署与就绪检查已完成 · 当前 8 / 12 个并发点', hint:'沿用现有行为：进入页面自动跟随活动 Runner 的日志，切走即停止自动跟随。',
+        runners:[
+          {seq:1,name:'service-deploy',sub:'成功 · 1m 48s',kind:'系统步骤',result:'部署信息',tone:'ok',version:'service-deploy@1.0.2'},
+          {seq:2,name:'precheck',sub:'成功 · 2s',kind:'检查',result:'result.json',tone:'ok',version:'endpoint-probe@1.0.5'},
+          {seq:3,name:'aisbench-prefix',sub:'运行中 · 6m 35s',kind:'测试',result:'8 / 12 点',tone:'live',version:'aisbench-prefix@0.2.0'},
+        ], selected:3, view:'logs'
+      }
+    }
+    let state = {scenario:'success', selected:2, view:'result', format:'html', metricQuery:'', fileQuery:'', runnerQuery:''}
+    const app = document.querySelector('#app')
+    const esc = (s) => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+    const current = () => scenarios[state.scenario]
+    const runner = () => current().runners.find(r => r.seq === state.selected) || current().runners[0]
+
+    function render() {
+      const s=current(), r=runner(), failed=s.tone==='err', running=s.tone==='live'
+      app.innerHTML = `
+        <section class="task-head">
+          <a class="back" href="#">← 概览</a>
+          <div class="title-row"><h1>${s.title}</h1><span class="status ${s.tone}">${s.status}</span><span class="task-id mono">${s.id} ⧉</span></div>
+          <div class="actions"><button class="btn">⇩ 打包下载</button><button class="btn">${running?'取消 Task':'修改并重新提交'}</button></div>
+        </section>
+        <p class="task-meta">${s.meta}</p>
+        <section class="verdict ${s.tone}">
+          <div class="verdict-icon">${failed?'!':running?'↻':'✓'}</div>
+          <div><h2>${s.verdict}</h2><p>${s.explain}</p><p class="hint">${s.hint}</p></div>
+        </section>
+        <section class="workspace">
+          <aside class="runner-nav">
+            <div class="panel-title"><h2>执行项</h2><span class="count">${s.runners.length} 项</span></div>
+            <div class="search"><input aria-label="筛选执行项" placeholder="筛选名称或状态" value="${esc(state.runnerQuery)}" data-input="runner" /></div>
+            <div class="nav-section"><span>测试与检查</span><span>${s.runners.filter(x=>x.kind!=='系统步骤').length}</span></div>
+            <div class="runner-list">${s.runners.filter(x=>x.kind!=='系统步骤').map(runnerButton).join('')}</div>
+            <div class="system-group"><div class="nav-section"><span>系统步骤</span><span>${s.runners.filter(x=>x.kind==='系统步骤').length}</span></div><div class="runner-list">${s.runners.filter(x=>x.kind==='系统步骤').map(runnerButton).join('')}</div></div>
+          </aside>
+          <div class="workspace-main">
+            <div class="runner-head"><div class="runner-title"><span class="dot ${r.tone}"></span><h2>${r.name}</h2><span class="status ${r.tone}">${r.tone==='err'?'失败':r.tone==='muted'?'跳过':r.tone==='live'?'运行中':'成功'}</span><div class="runner-actions">${r.tone==='ok'&&/result|HTML/.test(r.result)?'<button class="btn small">下载结果</button>':''}</div></div><p class="runner-meta"><span>${r.kind}</span><span>·</span><span class="mono">${r.version}</span><span>·</span><span>${r.sub}</span></p></div>
+            <div class="view-tabs" role="tablist" aria-label="当前执行项工作视图">
+              ${viewTab('result','结果',r.result)}${viewTab('logs','日志',running&&r.tone==='live'?'跟随中':'')}${viewTab('files','文件',r.seq===2&&s.tone!=='err'?'262':'12')}${viewTab('info','执行信息','')}
+            </div>
+            <div class="view-body">${renderBody(r)}</div>
+          </div>
+        </section>`
+      document.querySelectorAll('[data-scenario]').forEach(b=>b.classList.toggle('active',b.dataset.scenario===state.scenario))
+    }
+    function runnerButton(r){
+      if(state.runnerQuery && !(r.name+r.sub).toLowerCase().includes(state.runnerQuery.toLowerCase())) return ''
+      return `<button class="runner-item ${r.seq===state.selected?'active':''}" data-runner="${r.seq}"><span class="runner-name"><span class="dot ${r.tone}"></span>${r.name}</span><span class="runner-sub"><span>${r.sub}</span><span>·</span><span>${r.result}</span></span></button>`
+    }
+    function viewTab(key,label,num){return `<button role="tab" aria-selected="${state.view===key}" class="view-tab ${state.view===key?'active':''}" data-view="${key}">${label}${num?`<span class="num">${num}</span>`:''}</button>`}
+
+    function renderBody(r){
+      if(state.view==='logs') return logsView(r)
+      if(state.view==='files') return filesView(r)
+      if(state.view==='info') return infoView(r)
+      if(r.tone==='err') return `<div class="notice err">该步骤执行失败，已为你打开诊断摘要。完整输出见「日志」。</div><div class="empty">这个系统步骤没有测试结果文件<br><button class="btn primary" style="margin-top:14px" data-view="logs">查看失败日志</button></div>`
+      if(r.tone==='muted') return `<div class="empty">前序步骤失败，此执行项未运行<br><span style="font-size:12px">没有结果、日志或产物是预期状态。</span></div>`
+      if(r.tone==='live') return `<div class="notice">测试仍在执行，结果尚未生成。当前日志持续可用。</div><div class="empty">已执行 8 / 12 个并发点<br><button class="btn primary" style="margin-top:14px" data-view="logs">返回实时日志</button></div>`
+      if(r.kind==='系统步骤') return `<div class="notice">该系统步骤已执行完成。部署 / 清理类 Runner 不产生测试结果。</div><div class="empty">没有测试结果文件<br><button class="btn" style="margin-top:14px" data-view="logs">查看执行日志</button></div>`
+      if(r.name==='precheck') return precheckView()
+      return `<div class="format-bar"><div class="segment"><button class="${state.format==='html'?'active':''}" data-format="html">HTML</button><button class="${state.format==='csv'?'active':''}" data-format="csv">CSV</button><button class="${state.format==='json'?'active':''}" data-format="json">JSON <span class="count">371</span></button></div><span class="source mono">result.${state.format} · 当前 Runner</span></div>${state.format==='html'?reportView():state.format==='csv'?csvView():metricsView()}`
+    }
+    function reportView(){return `<article class="report"><div class="report-head"><h3>Prefix Cache 多组输入长度对比</h3><p>Runner 自述报告 · target mock-llm.argus.svc:18080 · model gptzero</p></div><div class="report-body"><div class="kpis"><div class="kpi"><span>完成并发点</span><strong>12 / 12</strong><small>4 组输入</small></div><div class="kpi"><span>Input / Output</span><strong>2048 / 512</strong><small>tokens</small></div><div class="kpi"><span>Repeat rate</span><strong>0.9</strong><small>prefix_num = 1</small></div><div class="kpi"><span>Sample / point</span><strong>128</strong><small>data_num</small></div></div><div class="report-section"><h3>并发点概览</h3><div class="legend"><span><i></i>prefix</span><span><i class="alt"></i>full</span></div></div><div class="table-wrap"><table><thead><tr><th>测试点</th><th>阶段</th><th>并发</th><th>TTFT mean</th><th>吞吐</th></tr></thead><tbody><tr><td class="mono">g1c8</td><td>prefix</td><td>1</td><td>251.0 ms</td><td><span class="bar"><i style="width:18%"></i></span>3.855</td></tr><tr><td class="mono">g1c8</td><td>full</td><td>8</td><td>268.1 ms</td><td><span class="bar alt"><i style="width:54%"></i></span>26.42</td></tr><tr><td class="mono">g2c16</td><td>prefix</td><td>1</td><td>243.8 ms</td><td><span class="bar"><i style="width:20%"></i></span>4.02</td></tr><tr><td class="mono">g2c16</td><td>full</td><td>16</td><td>302.7 ms</td><td><span class="bar alt"><i style="width:78%"></i></span>42.16</td></tr></tbody></table></div></div><div class="report-foot">示意内容取自真实 result.html / result.json；正式页面在 sandbox 中渲染 Runner 原始报告。</div></article>`}
+    function csvView(){return `<div class="table-wrap"><table><thead><tr><th>point</th><th>phase</th><th>ttft_mean_ms</th><th>output_throughput</th></tr></thead><tbody><tr><td class="mono">g1c8</td><td>prefix</td><td>251.0</td><td>3.855</td></tr><tr><td class="mono">g1c8</td><td>full</td><td>268.1</td><td>26.42</td></tr><tr><td class="mono">g2c16</td><td>prefix</td><td>243.8</td><td>4.02</td></tr><tr><td class="mono">g2c16</td><td>full</td><td>302.7</td><td>42.16</td></tr></tbody></table></div><p class="table-note">result.csv · 通用表格预览，完整数据可下载。</p>`}
+    function metricsView(){
+      const rows=metrics.filter(m=>m.join(' ').toLowerCase().includes(state.metricQuery.toLowerCase()))
+      return `<div class="inline-filter"><input aria-label="搜索指标" placeholder="搜索指标名、point、phase…" value="${esc(state.metricQuery)}" data-input="metric" /><select><option>全部 labels</option><option>phase = prefix</option><option>phase = full</option></select></div><div class="table-wrap"><table><thead><tr><th>point</th><th>phase</th><th>指标</th><th>统计口径</th><th style="text-align:right">值</th><th>单位</th></tr></thead><tbody>${rows.map(m=>`<tr><td class="mono">${m[0]}</td><td>${m[1]}</td><td class="mono">${m[2]}</td><td>${m[3]}</td><td class="metric-value">${m[4]}</td><td>${m[5]}</td></tr>`).join('')}</tbody></table></div><p class="table-note">示意 ${rows.length} 行 · 真实结果 371 行；正式实现支持 labels 过滤与虚拟滚动，不做指标聚合或达标判断。</p>`
+    }
+    function precheckView(){return `<div class="notice">服务就绪检查通过。探测类结果只展示真实上报字段，不生成测试指标。</div><div class="table-wrap"><table><thead><tr><th>指标</th><th>统计口径</th><th>值</th><th>单位</th></tr></thead><tbody><tr><td class="mono">precheck_attempts</td><td>count</td><td>1</td><td>count</td></tr><tr><td class="mono">precheck_wait_seconds</td><td>max</td><td>0</td><td>s</td></tr><tr><td class="mono">precheck_last_http_status</td><td>max</td><td>200</td><td>code</td></tr></tbody></table></div><p class="table-note mono">result.json · 926 B</p>`}
+    function logsView(r){
+      const failed=r.tone==='err', live=r.tone==='live'
+      const text=failed?`<span class="time">15:55:48</span>  deploy requested: arg-d0fda501645c\n<span class="time">15:56:12</span>  waiting for release to become visible\n<span class="time">15:58:59</span>  <span class="warn">release not ready after grace period</span>\n<span class="time">15:59:03</span>  <span class="error">ERROR: deployment failed (exit code 1)</span>\n<span class="time">15:59:03</span>  <span class="error">RUNNER_NONZERO_EXIT</span>`:live?`<span class="time">20:32:14</span>  target service is ready\n<span class="time">20:34:02</span>  point g1c8 completed\n<span class="time">20:36:18</span>  point g2c16 completed\n<span class="time">20:38:41</span>  running g4c32 · batch=32\n<span class="time">20:38:55</span>  <span class="success">8 / 12 points completed</span>\n<span class="time">20:39:02</span>  collecting metrics…`:`<span class="time">15:57:44</span>  runner input loaded\n<span class="time">15:58:02</span>  point g1c8 started\n<span class="time">16:01:28</span>  point g2c16 completed\n<span class="time">16:12:35</span>  <span class="success">12 / 12 points completed</span>\n<span class="time">16:12:36</span>  result.html and result.json harvested`
+      return `${r.name.includes('deploy')?'<div class="format-bar"><div class="segment"><button class="active">Runner 日志</button><button>服务 Pod 日志</button></div><span class="source">Pod / 容器分页签 · 重启与 gap 标记</span></div>':''}<div class="terminal-toolbar"><span class="mono">stdout.log</span>${live?'<span class="live-pill"><span class="dot live"></span>追加中 · 自动跟随</span>':'<span>执行已结束</span>'}<div class="right"><button class="btn small">复制</button><button class="btn small">下载</button></div></div><div class="terminal">${text}</div><p class="table-note">日志属于 ${r.name}；宽行横向滚动，TQDM 仅保留最后一次刷新。${live?' 向上滚动后暂停跟随，回到底部可恢复。':''}</p>`
+    }
+    function filesView(r){
+      const files=fileSamples.filter(f=>f.join(' ').toLowerCase().includes(state.fileQuery.toLowerCase()))
+      return `<div class="format-bar"><strong>当前 Runner 文件</strong><span class="source">按 path 去重 · 大文件不自动预览</span></div><div class="inline-filter"><input aria-label="搜索文件" placeholder="在当前 Runner 的 262 个文件中搜索…" value="${esc(state.fileQuery)}" data-input="file" /><select><option>全部类型</option><option>结果</option><option>日志</option><option>原始数据</option></select></div><div class="table-wrap">${files.map(f=>`<div class="file-row"><span class="file-icon">▤</span><div class="file-name"><strong class="mono">${f[0]}</strong><small>${f[2]}</small></div><span class="file-size">${f[1]}</span><button class="btn text">查看</button><button class="btn text">下载</button></div>`).join('')}</div><p class="table-note">示意 ${files.length} 行；正式实现默认只加载一页。输入参数与 exports 在「执行信息」中有固定入口。</p>`
+    }
+    function infoView(r){return `<dl class="info-grid"><div class="info-item"><dt>Runner</dt><dd class="mono">${r.version}</dd></div><div class="info-item"><dt>执行序</dt><dd>Attempt #1 · seq ${r.seq}</dd></div><div class="info-item"><dt>执行环境</dt><dd>kind-local / argus</dd></div><div class="info-item"><dt>退出码</dt><dd>${r.tone==='err'?'1':r.tone==='muted'?'—':'0'}</dd></div><div class="info-item"><dt>输入原文</dt><dd class="mono">params.jsonl ↗</dd></div><div class="info-item"><dt>exports</dt><dd class="mono">${r.name.includes('deploy')?'1.exports.env ↗':'—'}</dd></div></dl><div class="code">${r.name==='aisbench-prefix'?'{"input_len":2048,"output_len":512,"data_num":128,"repeat_rate":0.9}\n{"group":1,"concurrency":8}\n{"group":2,"concurrency":16}':'{"probe":"/v1/models","timeout_seconds":30}'}</div><p class="table-note">镜像 digest、失败策略、超时等低频字段折叠在下方，不与结果争夺首屏。</p>`}
+
+    document.addEventListener('click', e=>{
+      const b=e.target.closest('button'); if(!b) return
+      if(b.dataset.scenario){const s=scenarios[b.dataset.scenario];state={...state,scenario:b.dataset.scenario,selected:s.selected,view:s.view,format:'html',metricQuery:'',fileQuery:'',runnerQuery:''};render()}
+      else if(b.dataset.runner){state.selected=Number(b.dataset.runner);state.view=runner().tone==='err'||runner().tone==='live'?'logs':'result';render()}
+      else if(b.dataset.view){state.view=b.dataset.view;render()}
+      else if(b.dataset.format){state.format=b.dataset.format;render()}
+    })
+    document.addEventListener('input', e=>{
+      if(e.target.dataset.input==='metric'){state.metricQuery=e.target.value;render();focusInput('metric',state.metricQuery)}
+      if(e.target.dataset.input==='file'){state.fileQuery=e.target.value;render();focusInput('file',state.fileQuery)}
+      if(e.target.dataset.input==='runner'){state.runnerQuery=e.target.value;render();focusInput('runner',state.runnerQuery)}
+    })
+    function focusInput(kind,value){const el=document.querySelector(`[data-input="${kind}"]`);if(el){el.focus();el.setSelectionRange(value.length,value.length)}}
+    render()
+  </script>
+</body>
+</html>

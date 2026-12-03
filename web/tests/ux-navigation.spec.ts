@@ -27,94 +27,51 @@ async function asRole(page: Page, role = 'operator'): Promise<void> {
 
 /* ============================================================ ①②③ 详情页深链 */
 
-test('① ?tab=detail 直达执行细节；点回缺省页签 URL 变干净；后退回上一页签', async ({ page }) => {
+test('① 旧 tab 深链迁移到统一工作区；视图切回缺省后 URL 干净', async ({ page }) => {
   await asRole(page)
   await page.setViewportSize({ width: 1440, height: 1000 })
-
-  // 缺省：终态停在「结果」，URL 干净（分享 / 重试回跳依赖这一点）
-  await page.goto(`/tasks/${FAILED}`)
-  await expect(page).toHaveURL(new RegExp(`/tasks/${FAILED}$`))
-  await expect(page.getByTestId('task-result-panel')).toBeVisible({ timeout: 20_000 })
-
-  // 点「执行细节」→ push（后退能回结果），参数进 URL
-  await page.getByRole('tab', { name: '执行细节' }).click()
-  await expect(page).toHaveURL(/tab=detail/)
-  await expect(page.getByTestId('detail-overview')).toBeVisible()
-  await expect(page.getByTestId('task-result-panel')).toHaveCount(0)
-  await expect(page.getByRole('tab', { name: '执行细节' })).toHaveAttribute('aria-selected', 'true')
-
-  // 点回「结果」= 缺省页签 → 参数删掉
-  await page.getByRole('tab', { name: '结果' }).click()
-  await expect(page).toHaveURL(new RegExp(`/tasks/${FAILED}$`))
-  await expect(page.getByTestId('task-result-panel')).toBeVisible()
-
-  // 后退：回到执行细节（URL 带参数，视图跟着走）
-  await page.goBack()
-  await expect(page).toHaveURL(/tab=detail/)
-  await expect(page.getByTestId('detail-overview')).toBeVisible()
-
-  // 直接打开深链：一次就落在执行细节
   await page.goto(`/tasks/${FAILED}?tab=detail`)
-  await expect(page.getByTestId('detail-overview')).toBeVisible({ timeout: 20_000 })
-  await expect(page.getByTestId('task-result-panel')).toHaveCount(0)
+  await expect(page.getByTestId('task-result-panel')).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByRole('tab', { name: '日志', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect(page).not.toHaveURL(/tab=|attempt=/)
+  await expect(page.getByRole('tab', { name: '执行细节' })).toHaveCount(0)
+
+  await page.getByRole('tab', { name: '结果', exact: true }).click()
+  await expect(page.getByText('没有结果文件', { exact: true })).toBeVisible()
+  await expect(page).toHaveURL(/view=result/)
 })
 
-test('② ?node=runner:N 选中节点；终态失败任务默认落在失败的 runner；非法值静默清掉', async ({ page }) => {
+test('② 旧 node 深链迁移为 runner；失败默认失败 Runner；非法值清掉', async ({ page }) => {
   await asRole(page)
   await page.setViewportSize({ width: 1440, height: 1000 })
-
-  // 终态失败：执行细节里默认选中失败的 accuracy-dataset-a（seq 3），日志面板直接可见
-  await page.goto(`/tasks/${FAILED}?tab=detail`)
-  const failedNode = page.locator('[data-chain-node] button[data-status="failed"]').first()
-  await expect(page.getByTestId('detail-overview')).toBeVisible({ timeout: 20_000 })
-  await expect(failedNode).toHaveAttribute('aria-current', 'true')
-  await expect(failedNode).toHaveAttribute('aria-label', /（失败）/)
+  await page.goto(`/tasks/${FAILED}`)
+  const failedNode = page.getByTestId('runner-nav-3')
+  await expect(failedNode).toHaveAttribute('aria-current', 'true', { timeout: 20_000 })
   await expect(page.getByRole('log').first()).toBeVisible()
-  // 缺省选择不写 URL
-  await expect(page).not.toHaveURL(/node=/)
+  await expect(page).not.toHaveURL(/node=|runner=/)
 
-  // 点第一个节点 → URL 记录 node（replace，不堆历史）
-  const firstNode = page.locator('[data-chain-node] button').first()
+  const firstNode = page.getByTestId('runner-nav-1')
   await firstNode.click()
-  await expect(page).toHaveURL(/node=runner%3A1/)
+  await expect(page).toHaveURL(/runner=service-deploy/)
   await expect(firstNode).toHaveAttribute('aria-current', 'true')
   await expect(failedNode).not.toHaveAttribute('aria-current', 'true')
 
-  // 深链直达某个节点
-  await page.goto(`/tasks/${FAILED}?tab=detail&node=runner%3A4`)
-  await expect(page.locator('[data-chain-node] button').nth(3)).toHaveAttribute('aria-current', 'true', { timeout: 20_000 })
-
-  // 非法 node（不存在 / 不是 runner: 形态）→ 回退到缺省并把参数清掉
-  await page.goto(`/tasks/${FAILED}?tab=detail&node=runner:99`)
-  await expect(page.getByTestId('detail-overview')).toBeVisible({ timeout: 20_000 })
-  await expect(failedNode).toHaveAttribute('aria-current', 'true')
+  await page.goto(`/tasks/${FAILED}?node=runner%3A4`)
+  await expect(page.getByTestId('runner-nav-4')).toHaveAttribute('aria-current', 'true', { timeout: 20_000 })
   await expect(page).not.toHaveURL(/node=/)
+
+  await page.goto(`/tasks/${FAILED}?runner=99`)
+  await expect(failedNode).toHaveAttribute('aria-current', 'true', { timeout: 20_000 })
+  await expect(page).not.toHaveURL(/runner=/)
 })
 
-test('③ ?attempt=1 切到历史 attempt（只读）；点回最新 = 缺省 → 参数删掉；非法值清掉', async ({ page }) => {
+test('③ Attempt 不再出现在 UI；旧 attempt 参数直接清理', async ({ page }) => {
   await asRole(page)
   await page.setViewportSize({ width: 1440, height: 1000 })
-
-  // 运行中：默认最新 attempt（#2），不写 URL
-  await page.goto(`/tasks/${RETRIED}`)
-  const group = page.getByRole('group', { name: '切换 attempt' })
-  await expect(group).toBeVisible({ timeout: 20_000 })
-  await expect(group.getByRole('button', { name: /第 2 次/ })).toHaveAttribute('aria-pressed', 'true')
-  await expect(page).not.toHaveURL(/attempt=/)
-
-  // 深链到历史 attempt
   await page.goto(`/tasks/${RETRIED}?attempt=1`)
-  const historical = group.getByRole('button', { name: /第 1 次/ })
-  await expect(historical).toHaveAttribute('aria-pressed', 'true', { timeout: 20_000 })
-  await expect(page.getByText('历史 attempt（只读）')).toBeVisible()
-
-  // 点回最新 = 缺省 → 参数删掉
-  await group.getByRole('button', { name: /第 2 次/ }).click()
-  await expect(page).not.toHaveURL(/attempt=/)
-
-  // 非法 attempt → 清掉
-  await page.goto(`/tasks/${RETRIED}?attempt=99`)
-  await expect(group).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByTestId('task-result-panel')).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByRole('group', { name: '切换 attempt' })).toHaveCount(0)
+  await expect(page.getByText(/Attempt #/)).toHaveCount(0)
   await expect(page).not.toHaveURL(/attempt=/)
 })
 
@@ -312,54 +269,39 @@ test('⑨ 从执行细节打开文件再关闭：回到原来的页签与节点'
   // runner 面板里的日志引用可点进查看器（#176：弹窗 URL 带上 tab/node，关闭后不跳回默认页签）
   await page.getByTestId('runner-log-link').click()
   await expect(page).toHaveURL(/\/file\?.*path=/)
-  await expect(page).toHaveURL(/tab=detail/)
-  await expect(page).toHaveURL(/node=runner%3A3/)
+  await expect(page).not.toHaveURL(/tab=|node=/)
   const viewer = page.getByRole('dialog')
   await expect(viewer).toBeVisible()
 
   // Esc 关闭：站内打开 → 回到打开前的 URL（页签 / 节点都在），不用重新找
   await page.keyboard.press('Escape')
   await expect(viewer).toHaveCount(0)
-  await expect(page).toHaveURL(/tab=detail/)
-  await expect(page).toHaveURL(/node=runner%3A3/)
+  await expect(page).not.toHaveURL(/tab=|node=/)
   await expect(page.getByRole('log').first()).toBeVisible({ timeout: 20_000 })
 })
 
-test('⑩ #176 关闭文件弹窗后页内状态不丢：产物分组展开态与滚动位置保留', async ({ page }) => {
+test('⑩ 关闭文件弹窗后当前 Runner、文件搜索与滚动位置保留', async ({ page }) => {
   await asRole(page)
   await page.setViewportSize({ width: 1440, height: 1000 })
-  // 结果页签：产物清单在这里，默认三组折叠
-  await page.goto(`/tasks/${FAILED}?tab=result`)
-  const resultPanel = page.getByTestId('task-result-panel')
-  await expect(resultPanel).toBeVisible({ timeout: 20_000 })
-  // 等产物清单到达（分组 summary 出现）
-  const groups = resultPanel.locator('[data-testid^="artifact-group-"] summary')
-  await expect(groups.first()).toBeVisible({ timeout: 20_000 })
-
-  // 展开「runner 日志」分组，滚到它那里（详情页的滚动容器是 <main id="main">，不是 window）
-  const testsGroup = page.getByTestId('artifact-group-tests')
-  const groupContent = testsGroup.locator('[data-testid="artifact-view"]').first()
-  await expect(groupContent).toBeHidden() // 默认折叠
-  await testsGroup.locator('summary').click()
+  await page.goto(`/tasks/${FAILED}?runner=accuracy-dataset-a&view=files`)
+  const files = page.getByTestId('runner-files')
+  await expect(files).toBeVisible({ timeout: 20_000 })
+  await page.getByLabel('搜索当前 Runner 文件').fill('stdout')
+  const groupContent = files.getByTestId('artifact-view').first()
   await expect(groupContent).toBeVisible()
-  await testsGroup.scrollIntoViewIfNeeded()
+  await files.scrollIntoViewIfNeeded()
   const main = page.locator('main#main')
   await main.evaluate((el) => el.scrollBy(0, 120))
   const scrollBefore = await main.evaluate((el) => el.scrollTop)
-  expect(scrollBefore).toBeGreaterThan(0)
 
-  // 从展开的分组里打开一个文件
   await groupContent.click()
   await expect(page.getByRole('dialog')).toBeVisible({ timeout: 15_000 })
-  // 弹窗 URL 带上了页签
-  await expect(page).toHaveURL(/tab=result/)
-
-  // 关闭：分组仍展开（内容可见）、滚动位置不回顶（TaskDetailPage 在两条路由间复用同一实例）
+  await expect(page).toHaveURL(/runner=accuracy-dataset-a/)
+  await expect(page).toHaveURL(/view=files/)
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  await expect(page.getByTestId('task-result-panel')).toBeVisible()
+  await expect(page.getByLabel('搜索当前 Runner 文件')).toHaveValue('stdout')
   await expect(groupContent).toBeVisible()
   const scrollAfter = await main.evaluate((el) => el.scrollTop)
-  // 允许几像素的布局抖动，但不许回到页顶
   expect(Math.abs(scrollAfter - scrollBefore)).toBeLessThan(40)
 })

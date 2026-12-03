@@ -20,7 +20,7 @@ async function openRetry(page: Page, taskId: string): Promise<void> {
   await expect(page.getByLabel('runner 1 Runner')).toContainText('aisbench', { timeout: 15_000 })
 }
 
-test('① 详情页终态的「重试」跳提交页并回填提交原文（名字加 -retry 后缀）', async ({ page }) => {
+test('① 详情页终态的「修改并重新提交」回填原文（名字加 -copy 后缀）', async ({ page }) => {
   await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
   await page.goto('/tasks/t-20261105-0003')
   const retry = page.getByTestId('retry-task')
@@ -31,7 +31,7 @@ test('① 详情页终态的「重试」跳提交页并回填提交原文（名�
   await openRetry(page, 't-20261105-0003')
 
   // 名字回填 + 后缀（D-58：不超 200 rune）
-  await expect(page.getByLabel('Task 名称')).toHaveValue(/-retry$/)
+  await expect(page.getByLabel('Task 名称')).toHaveValue(/-copy$/)
   // 原 Task 名字在横幅里可见，可跳回原 Task
   await expect(page.getByTestId('retry-banner')).toContainText('t-20261105-0003')
 })
@@ -48,7 +48,7 @@ test('② 回填的表单可修改；提交生成新 Task（新 ID），原 Task
   // toast：新 Task（重试自原 Task）
   const toast = page.locator('[data-sonner-toaster]')
   await expect(toast).toContainText('已生成新 Task', { timeout: 15_000 })
-  await expect(toast).toContainText('重试自 t-20261105-0003')
+  await expect(toast).toContainText('基于 t-20261105-0003')
 
   // 跳到新 Task 详情（URL 里的 id ≠ 原 id）
   await page.getByTestId('toast-open-task').click()

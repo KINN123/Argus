@@ -31,9 +31,9 @@ export interface LogTailState {
 function joinChunk(previous: string, delta: string): string {
   if (!previous) return delta
   if (!delta) return previous
-  // 服务端游标是行边界：增量可能以换行开头，两边都别重复插
-  if (previous.endsWith('\n') || delta.startsWith('\n')) return `${previous}${delta}`
-  return `${previous}\n${delta}`
+  // offset 是原文游标：增量必须按原字节拼接，不能臆造换行。
+  // 尤其是 TQDM：下一块常以 \r 开头，插 \n 会把一次进度刷新拆成两行。
+  return `${previous}${delta}`
 }
 
 function countLines(chunk: string): number {

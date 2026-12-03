@@ -444,8 +444,7 @@ export function ArtifactViewerDialog({
           <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-3">
             <span>{kindLabel(kind)}</span>
             <span className="font-mono">{humanSize(artifact.size_bytes)}</span>
-            {artifact.attempt_no != null ? <span>attempt {artifact.attempt_no}</span> : null}
-            {artifact.runner_seq != null ? <span>seq {artifact.runner_seq}</span> : null}
+
           </div>
         ) : null
       }

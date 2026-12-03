@@ -43,7 +43,7 @@
 | `controller.consistency.check` | ticker | 每小时（不变量扫描）+ 每夜（全量） | 只读 + 只告警；**不自动改终态**（02 §5） | 失败下一轮；悬挂 Task 清单交 admin | `(task_id, check_name)` |
 | `collector.leader` | ticker | TTL 15s / 续约 5s | 无（Lease） | 丢租约 → 停写快照归档，重新竞选 | `argus-collector-leader` |
 | `collector.discover` | ticker | 30s（按 service-deploy 导出的 `label_selector` LIST，读 `deploy-state.json` 归档） | 无 | 失败沿用上次清单；Pod 消失写 `terminated` 标记 | `pod_name` |
-| `collector.follower` | runner 进 `running` / 部署服务 Pod 出现 | 流式 `follow=true`，EOF 关闭 | 无（只写 NFS `runners/<seq>/logs/`） | 断线 `sinceTime=lastTS` 重连 + `log resumed` 标记；丢租约即停写 | Lease `argus-log-<jobhash>`；游标 = 服务端时间戳 + 200 行去重窗 |
+| `collector.follower` | runner 进 `running` / 部署服务 Pod 出现 | 流式 `follow=true`，EOF 关闭 | 无（只写 NFS `runners/<runner>/logs/`） | 断线 `sinceTime=lastTS` 重连 + `log resumed` 标记；丢租约即停写 | Lease `argus-log-<jobhash>`；游标 = 服务端时间戳 + 200 行去重窗 |
 | `collector.quota.walker` | ticker | 60s/attempt（单次 <50ms 量级） | 无（只读文件系统） | walk 失败 → `quota_check_skipped`，不判失败 | `(task_id, attempt_no)` + 目录路径 |
 | `collector.deploy_state.archive` | ticker | 30s（temp + rename 原子写，归档 service-deploy 周期改写的 `deploy-state.json` 及其 Pod 清单快照，§9.2） | 无 | 写失败下轮重写，旧文件保留 | `(task_id, attempt_no)` 覆盖写 |
 
@@ -352,6 +352,6 @@ sequenceDiagram
 | `api.schedview.poll` | 每 api 副本各自 15s 缓存 | 只读、可短暂 stale，不共享 |
 | 探针 | api `/readyz` = DB ping + NFS 可写 + 迁移版本匹配（**不含 K8s**）；controller `/readyz` **不因"非 leader"失败**，leader 状态走 `controller_is_leader` 指标 | K8s 抖动不该摘掉能读历史报告的 api；待命副本被摘流会导致真 leader 挂掉时无人接班 |
 | 升级顺序 | controller（Recreate，在跑 Job 不删，由对账接管）→ collector（≤30s 租约接管并写 gap）→ api（滚动） | 每步都有可解释的短暂降级，不需要"同时重启" |
-| 存储前提 | RWX PVC 必须全节点可见；`subPath` 只到 `attempts/<n>` / `attempts/<n>/runners/<seq>` | 产物直落最终路径（§6.8、D-68），单写者只依赖 `O_APPEND` + Lease |
+| 存储前提 | RWX PVC 必须全节点可见；新 Task 的 `subPath` 只到 `input/<runner>` / `runners/<runner>`，旧 attempt 路径只读兼容 | 产物直落最终路径（§6.8、D-87），单写者只依赖 `O_APPEND` + Lease |
 
 **分片容量线**：队列深度 >200 个 `queued` runner，或调度事务 P95 >50ms 时，才考虑按 `task_id` 分片 controller（执行记录已按 `task_id` 聚集，DB 层预留）。P0 的量级（每日百级 Task、20 并发 runner）单活足够，不提前拆。

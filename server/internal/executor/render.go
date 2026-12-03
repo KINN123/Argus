@@ -30,6 +30,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 
+	"github.com/ucm-system/testplane/server/internal/artifactpath"
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/ports"
 )
@@ -166,7 +167,7 @@ func renderWithWarnings(spec ports.JobSpec, tmpOverride string) (*batchv1.Job, [
 	if namespace == "" {
 		namespace = DefaultNamespace
 	}
-	outputSub, err := OutputSubPath(spec.TaskID, spec.AttemptNo, spec.Seq)
+	outputSub, err := OutputSubPath(spec.TaskID, spec.AttemptNo, spec.Seq, spec.ArtifactName)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -175,7 +176,7 @@ func renderWithWarnings(spec ports.JobSpec, tmpOverride string) (*batchv1.Job, [
 	}
 	inputSub := ""
 	if spec.InputDir != "" {
-		inputSub, err = InputSubPath(spec.TaskID, spec.AttemptNo, spec.Seq)
+		inputSub, err = InputSubPath(spec.TaskID, spec.AttemptNo, spec.Seq, spec.ArtifactName)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -365,19 +366,21 @@ func runnerKey(taskID string, attemptNo, seq int) string {
 	return taskID + ":" + strconv.Itoa(attemptNo) + ":" + strconv.Itoa(seq)
 }
 
-// OutputSubPath 由三元组直接推导 output subPath（§3.1）：
-// attempts/<n>/runners/<seq>。不解析宿主路径，避免"尽力纠正"出跨 Task 目录。
-func OutputSubPath(taskID string, attemptNo, seq int) (string, error) {
-	return subPathFor(taskID, attemptNo, seq, "runners")
+// OutputSubPath：新 Task 使用 runners/<可读执行名>；旧 attempt 保持 attempts/<n>/runners/<seq>。
+func OutputSubPath(taskID string, attemptNo, seq int, artifactName ...string) (string, error) {
+	return subPathFor(taskID, attemptNo, seq, "runners", artifactName...)
 }
 
-// InputSubPath 推导 input subPath：attempts/<n>/input/<seq>（E-Q8：每 runner 一个子目录）。
-func InputSubPath(taskID string, attemptNo, seq int) (string, error) {
-	return subPathFor(taskID, attemptNo, seq, "input")
+// InputSubPath 与输出目录使用同一个可读执行名，避免输入与输出无法对应。
+func InputSubPath(taskID string, attemptNo, seq int, artifactName ...string) (string, error) {
+	return subPathFor(taskID, attemptNo, seq, "input", artifactName...)
 }
 
-func subPathFor(taskID string, attemptNo, seq int, kind string) (string, error) {
+func subPathFor(taskID string, attemptNo, seq int, kind string, artifactName ...string) (string, error) {
 	parts := []string{"attempts", strconv.Itoa(attemptNo), kind, strconv.Itoa(seq)}
+	if attemptNo == 1 && len(artifactName) > 0 && artifactName[0] != "" {
+		parts = []string{kind, artifactpath.RunnerSegment(artifactName[0])}
+	}
 	for _, p := range parts {
 		if !segmentPattern.MatchString(p) || strings.Contains(p, "..") {
 			return "", fmt.Errorf("%w: bad segment %q", ErrBadPath, p)

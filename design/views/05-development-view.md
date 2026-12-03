@@ -13,7 +13,7 @@
 | 交付形态 | 单二进制 `cmd/argusd`（`--role=api\|controller\|collector\|all`）；**Go 模块根 = `server/`**（仓库唯一 `go.mod`）；CLI `cmd/argus` 属 P1 | I-4.1、W-7、D-66 |
 | 前端 | React 19 + TS + Vite 7 + Tailwind v4 + shadcn/ui，产物 `go:embed` 到 `server/internal/webui/dist` | K-2、W-1 |
 | 状态存储 | **PostgreSQL 外部实例**；`pgx/v5` + `sqlc` + `golang-migrate` | K-9、I-3.1 |
-| 产物存储 | NFS **RWX** 挂 `/storage-root`，容器 `subPath` 直挂最终路径 `<task_id>/attempts/<n>/runners/<seq>/` | §6.8、D-16、D-68 |
+| 产物存储 | NFS **RWX** 挂 `/storage-root`，容器 `subPath` 直挂最终路径 `<task_id>/runners/<runner>/`；旧 attempt 路径只读兼容 | §6.8、D-16、D-87 |
 | Runner 来源 | 仓库 `runners/` 白名单目录（`runner.yaml` + entry，文件名由 yaml 决定），启动扫描一次，**无运行时上传**；`role: deploy/clean` 仅内置 | K-3、E-10、§5.1 |
 | 日志 | **明文，不脱敏**（平台不读 Secret 做替换） | K-5、D-30 |
 | 部署窗口 / P0 副本 | 部署窗口由平台配置（默认 **72h**，Manifest 不覆盖）；P0 **单副本**；Genet 轮询在 service-deploy runner 进程内 | K-6、D-31、K-7、§9.1 |

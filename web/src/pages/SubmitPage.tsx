@@ -88,7 +88,7 @@ function runeLength(value: string): number {
 
 /** 重试回填的名字后缀截断：保住 200 rune 上限（D-58）。 */
 function retryName(name: string): string {
-  const suffix = '-retry'
+  const suffix = '-copy'
   const budget = NAME_MAX_RUNES - [...suffix].length
   const base = [...name].slice(0, Math.max(0, budget)).join('')
   return `${base}${suffix}`
@@ -818,7 +818,7 @@ export function SubmitPage() {
        */
       const taskId = result.task.id
       toast({
-        title: retrySource ? `已生成新 Task ${taskId}（重试自 ${retrySource.id}）` : `已受理 ${taskId}`,
+        title: retrySource ? `已生成新 Task ${taskId}（基于 ${retrySource.id}）` : `已受理 ${taskId}`,
         description: (
           <span className="flex flex-wrap items-center gap-2">
             <button
@@ -858,7 +858,7 @@ export function SubmitPage() {
         <div data-testid="retry-banner">
           <Banner
             tone="info"
-            title={`重试 ${retrySource.id}：参数已回填，可修改`}
+            title={`基于 ${retrySource.id} 重新提交：参数已回填，可修改`}
             actions={
               <Link to={`/tasks/${encodeURIComponent(retrySource.id)}`} data-testid="retry-open-source">
                 <Button size="sm" variant="secondary">
@@ -873,7 +873,7 @@ export function SubmitPage() {
       ) : null}
       {retryError ? (
         <div data-testid="retry-banner-error">
-          <Banner tone="err" title="重试回填失败">
+          <Banner tone="err" title="读取原 Task 配置失败">
             {retryError}（原 Task 可能已被清理）；也可以直接
             <Link to={`/tasks/${encodeURIComponent(retryId ?? '')}`} className="ml-1 underline">
               打开原 Task

@@ -151,7 +151,7 @@ Argus 由五个职责层构成：
                             ▼
                    runner entry（runner.yaml.entry）
                             │  产物直接写入 /workspace/output
-                            │  = <storage-root>/<task_id>/attempts/<n>/runners/<seq>/
+                            │  = <storage-root>/<task_id>/runners/<runner>/
                             ▼
                        Report（JSON / MD）
 ```
@@ -665,16 +665,16 @@ Executor 渲染任务时，必须把输入与输出目录挂到固定容器路�
 
 | 容器路径 | 挂载源 | 权限 | 说明 |
 |---|---|---|---|
-| `/workspace/input` | `<storage-root>/<task_id>/attempts/<n>/input/<seq>/` | **只读** | 平台把**该 runner** 的输入原文写入 `params.jsonl` / `params.yaml`；每 runner 一个子目录，互不可见 |
-| `/workspace/output` | `<storage-root>/<task_id>/attempts/<n>/runners/<seq>/` | 读写 | **就是最终落盘位置**，平台不搬运任何字节（`exports.env` 由平台在成功后读取） |
+| `/workspace/input` | `<storage-root>/<task_id>/input/<runner>/` | **只读** | 平台把**该 runner** 的输入原文写入 `params.jsonl` / `params.yaml`；每 runner 一个子目录，互不可见 |
+| `/workspace/output` | `<storage-root>/<task_id>/runners/<runner>/` | 读写 | **就是最终落盘位置**，平台不搬运任何字节（`exports.env` 由平台在成功后读取） |
 | Profile 挂载点 | Execution Profile 提供的共享存储（数据集、模型） | 只读 | 由 `runner.yaml.mounts` 声明（§10.4） |
 
 约束：
 
-1. **路径由平台生成**：`task_id` / `attempt` / `seq` 全部由平台生成并做路径安全校验（禁止 `/`、`..`、空白、控制字符）。
+1. **路径由平台生成**：`task_id` 与 `<runner>` 由平台生成并做路径安全校验（禁止 `/`、`..`、空白、控制字符）；`<runner>` = 可读执行名 + 防碰撞短哈希，不使用 attempt / seq 目录。
 2. **必须用 subPath 挂载**：K8s 用 PVC `subPath`。**不得**把 `<storage-root>` 整体挂进容器——否则 Runner 可以读写其他 Task 的产物。
 3. **目录由平台预创建**（属主 = 运行 UID，权限 `0770`）；Runner 仍应容忍目录缺失并自行 `mkdir -p`。
-4. **attempt 之间互不可见**：重试写入新的 `attempts/<n>/`，历史 attempt 的产物不得被覆盖。
+4. **Task 之间互不可见**：重新提交生成新 Task 与新目录；旧 Task 的 `attempts/<n>/` 仅作历史只读兼容，新 Task 不再生成 attempt 层。
 5. **失败保留现场**：runner 失败不得删除该目录；归档或清理由平台配置的保留期决定（§8.6）。
 6. **"收集"退化为校验**：产物已直接落在最终位置，收集环节只剩四件事：校验产物契约（三选一，`result.json` 存在时须合法）、收割 `exports.env`、补齐 runner / Task 报告、生成索引。
 7. **存储前提**：K8s 所有节点都能访问同一份 NFS（现网已具备）。不提供"先写 emptyDir、跑完再打包上传"的退化模式。
@@ -855,23 +855,21 @@ SUBMITTED → QUEUED → RUNNING ──► SUCCEEDED / FAILED / SERVICE_UNAVAILA
     ├── report.md                # 人可读摘要（平台生成）
     ├── metadata.json            # Task 元信息与提交快照
     ├── events.jsonl             # 状态与错误事件流
-    └── attempts/
-        └── <n>/
-            ├── input/                  # 每 runner 一个子目录（input/<seq>/params.jsonl|yaml）
-            ├── exports/                  # 平台收割落档：runners/<seq>.exports.env + 注入清单
-            ├── deploy-state.json         # service-deploy 产出的最新部署状态副本（平台同步归档）
-            └── runners/
-                └── <seq>/
-                    ├── result.json       # Runner 产出（test / pre_check）
-                    ├── exports.env       # Runner 产出的导出（平台收割源）
-                    ├── deploy-state.json # service-deploy 产出（其余 runner 无此文件）
-                    ├── logs/
-                    │   ├── stdout.log    # 平台采集容器输出
-                    │   └── <pod_name>.log # service-deploy 部署的 Pod 日志（按 Pod，§8.6）
-                    └── raw/              # 原始测试工具产物（自由区）
+    ├── deploy-state.json         # service-deploy 产出的最新部署状态副本（平台同步归档）
+    ├── input/                    # 每 runner 一个子目录（input/<runner>/params.jsonl|yaml）
+    ├── exports/                  # 平台收割落档：<runner>.exports.env + 注入清单
+    └── runners/
+        └── <runner>/             # 可读执行名 + 防碰撞短哈希，不使用 attempt / seq
+            ├── result.json       # Runner 产出（test / pre_check；html/csv 同层）
+            ├── exports.env       # Runner 产出的导出（平台收割源）
+            ├── deploy-state.json # service-deploy 产出（其余 runner 无此文件）
+            ├── logs/
+            │   ├── stdout.log    # 平台采集容器输出
+            │   └── <pod_name>.log # service-deploy 部署的 Pod 日志（按 Pod，§8.6）
+            └── raw/              # 原始测试工具产物（自由区）
 ```
 
-独立提交的 runner（无 Task 上下文的调试形态）不进入此结构；平台内一切执行都有 Task 归属。
+独立提交的 runner（无 Task 上下文的调试形态）不进入此结构；平台内一切执行都有 Task 归属。旧 Task 的 `attempts/<n>/...` 仅保留只读兼容，新 Task 不生成该层。打包下载时 `result.*` 进一步映射到包顶 `result/<runner>/`，便于直接定位。
 
 **deploy 的 Pod 日志不是"部署完就冻结"的一次性产物**（D-26/D-59 沿用）：一个部署可能对应多个 Pod（多节点、PD 分离），日志在测试期间持续产生。按 Pod 一份文件、边跑边写、记录区间、不随 Pod 回收——落盘位置从 v1 的 `deploy/logs/` 移到 deploy runner 的产物目录 `runners/<deploy_seq>/logs/`，语义不变。
 
@@ -912,10 +910,10 @@ Task 报告只做**组织与索引**，不对不同 runner 的指标做加减乘
   "counts": { "total": 4, "succeeded": 2, "failed": 1, "skipped": 1, "canceled": 0 },
   "runners": [
     { "seq": 1, "name": "service-deploy", "role": "deploy", "status": "succeeded",
-      "exports_ref": "attempts/1/exports/1.exports.env", "duration_ms": 5400000 },
+      "exports_ref": "exports/service-deploy-a1b2c3.exports.env", "duration_ms": 5400000 },
     { "seq": 2, "name": "endpoint-probe", "role": "pre_check", "status": "succeeded", "duration_ms": 4200 },
     { "seq": 3, "name": "accuracy-dataset-a", "role": "test", "status": "failed",
-      "result_ref": "attempts/1/runners/3/result.json", "duration_ms": 812000 }
+      "result_ref": "runners/accuracy-dataset-a-a1b2c3/result.json", "duration_ms": 812000 }
   ],
   "failures": [
     { "seq": 3, "name": "accuracy-dataset-a", "error_code": "RUNNER_NONZERO_EXIT" }
@@ -942,9 +940,9 @@ Task 报告只做**组织与索引**，不对不同 runner 的指标做加减乘
 
 | 类别 | 落盘位置 | 写的人 |
 |---|---|---|
-| runner 执行日志（stdout / stderr） | `attempts/<n>/runners/<seq>/logs/stdout.log` | 平台采集容器输出 |
-| Runner 自己写的结构化日志 | `attempts/<n>/runners/<seq>/logs/`（Runner 自定） | Runner |
-| 部署 Pod 日志（Genet 渲染的服务 Pod） | `attempts/<n>/runners/<deploy_seq>/logs/<pod_name>.log` | 平台 collector（§9.2） |
+| runner 执行日志（stdout / stderr） | `runners/<runner>/logs/stdout.log` | 平台采集容器输出 |
+| Runner 自己写的结构化日志 | `runners/<runner>/logs/`（Runner 自定） | Runner |
+| 部署 Pod 日志（Genet 渲染的服务 Pod） | `runners/<deploy_runner>/logs/<pod_name>.log` | 平台 collector（§9.2） |
 
 **采集方式：平台侧 collector，不是 sidecar**（D-29 沿用）。服务 Pod 由 Genet 渲染，平台没有权限往里加 sidecar。collector 按 deploy 导出的 label selector 发现 Pod，`follow` 流式读取并追加写入共享存储；Pod 重启续写并插入标记行、分段落盘、允许 gap 但不伪造连续、日志体积不影响 runner 结果——规则全部沿用 v1 §8.6。**采集范围**：从 deploy runner 成功（服务 ready）起，到 clean 完成或 Task 终态为止；clean 完成后 collector 停止。
 
@@ -1240,7 +1238,7 @@ Argus 是对内工具，但**对内部网络与生产主机拥有执行能力**�
 | Runner 注册信息 | 关系库 | 与 `runners/` 目录扫描结果同步，以库为准 |
 | exports 落档 | 库 + 文件 | 每次收割的 KV 与来源（§5.12） |
 | Execution Profile / Secret / 共享挂载 | 关系库 | 由 `admin` 维护 |
-| 报告与产物 | NFS（所有 K8s 节点可见） | 按 `<task_id>/attempts/<n>/runners/<seq>/` 组织（§6.8） |
+| 报告与产物 | NFS（所有 K8s 节点可见） | 按 `<task_id>/runners/<runner>/` 组织（§6.8）；旧 attempt 路径只读兼容 |
 
 约束：
 
@@ -1466,9 +1464,9 @@ Argus 是对内工具，但**对内部网络与生产主机拥有执行能力**�
   "timeout_seconds": 7200,
   "mounts": [
     { "name": "input", "type": "input", "mount_path": "/workspace/input", "read_only": true,
-      "storage_path": "<storage-root>/t-20261110-0001/attempts/1/input/3", "sub_path": true },
+      "storage_path": "<storage-root>/t-20261110-0001/input/accuracy-dataset-a-a1b2c3", "sub_path": true },
     { "name": "output", "type": "output", "mount_path": "/workspace/output", "read_only": false,
-      "storage_path": "<storage-root>/t-20261110-0001/attempts/1/runners/3", "sub_path": true },
+      "storage_path": "<storage-root>/t-20261110-0001/runners/accuracy-dataset-a-a1b2c3", "sub_path": true },
     { "name": "dataset", "type": "profile_mount", "profile_mount": "dataset-nfs", "mount_path": "/data", "read_only": true }
   ],
   "network": { "egress_allow": ["registry.dev.huawei.com", "10.0.0.0/8"] },
@@ -1497,7 +1495,7 @@ Argus 是对内工具，但**对内部网络与生产主机拥有执行能力**�
 | `secret_env` | 否 | 敏感变量，引用 Secret Store 键，**不传明文** |
 | `resources` | 是 | `gpu.count: 0` 表示不需要加速卡；`shm`（可选）渲染为 memory-backed `/dev/shm` 卷——是卷不是算力，不进 requests/limits（docker `--shm-size` 语义，缺省 K8s 默认 64Mi） |
 | `timeout_seconds` | 是 | Executor 必须据此强制终止 |
-| `mounts` | 是 | `input`（只读，该 runner 的输入子目录 `attempts/<n>/input/<seq>/`）+ `output`（读写，必须给 `storage_path`，subPath 挂载）+ `profile_mount`（只读）三种 |
+| `mounts` | 是 | `input`（只读，该 runner 的输入子目录 `input/<runner>/`）+ `output`（读写，必须给 `storage_path`，subPath 挂载）+ `profile_mount`（只读）三种 |
 | `network.egress_allow` | 否 | 缺省时使用 Executor 默认策略（须含镜像仓库与服务网段；deploy/clean 另含 Genet API） |
 | `security_context` | 否 | 缺省为 `run_as_non_root: true` |
 
@@ -1736,7 +1734,7 @@ placeholder: |
 |---|---|---|
 | **D-66** | **平台更名 Argus，术语全面对调**（§0.2 映射表）：Run→Task、Task→runner、Tester→Runner、`TP_*`→`AG_*`、`tpctl`→`argus`、`testplaned`→`argusd`、`testplane-storage`→`argus-storage`、registry namespace→`argus`、K8s 标签 `argus.io/*`、Genet releaseName 前缀 `arg-`。取代 D-20 / D-14 的 argv 通道：**业务输入走输入文件**（`/workspace/input/params.jsonl|yaml`，只读挂载）+ `AG_PARAMS_FILE`，entry argv 恒空；公共参数以 `AG_SERVED_*` 环境变量注入 | 全文 |
 | **D-67** | **平台对 jsonl 输入做结构级校验**（类型匹配 + required 存在性，报错带行号+字段名），部分取代 D-21；`input_format: jsonl|yaml|text` 声明校验深度，yaml/text 仅语法校验、语义归 Runner；`placeholder` 必须与 `input_format` 同格式 | §5.4、附录 C |
-| **D-68** | **attempt 上移为 Task 级计数，runner 无独立 attempt**：runner 执行记录由 `(task_id, attempt_no, seq)` 定位；产物路径 `attempts/<n>/runners/<seq>/`；取代 D-07 的 per-runner Attempt 模型 | §7.2、§8.1、附录 A/B |
+| **D-68** | **attempt 上移为 Task 级计数，runner 无独立 attempt**：runner 执行记录由 `(task_id, attempt_no, seq)` 定位；取代 D-07 的 per-runner Attempt 模型。**D-87 起该三元组仅用于内部 API / DB，不再进入新 Task 的用户产物路径** | §7.2、§8.1、附录 A/B |
 | **D-69** | **runner 级平台重试取消；Task 内 runner 严格串行（线性管道）**：v1 `retry.max_attempts`/`retry_on` 取消；重试 = 整 Task 新 attempt 全量重跑**含 fresh deploy**（不得复用上次服务，warm cache 污染测量）；取代 D-32 的门控+并发模型；`endpoint_exclusive` 收窄为仅外接模式有效；`on_failure` 枚举 `abort_run`→`abort_task`，传播到 clean 为止 | §6.7、§7.1、§7.3、§7.8 |
 | **D-70** | **deploy/clean 以内置 runner 承载**：service-deploy（role: deploy）与 service-clean（role: clean）由平台按 `deploy` 字段自动配对注入（用户不手动添加，不可注册）；平台 Deploy/Cleanup 阶段与 `cleanup.policy` 取消；clean 为 finally 语义（成功/失败/取消/超时全路径执行，幂等，失败只打 `cleanup_failed`）；平台不再直连 Genet，只读 runner 产出的 `deploy-state.json` 与 exports；部署排队可见性由 deploy-state.json 承载（D-31/D-46/D-47 的语义保留、载体变更）；卸载动作移入 service-clean（D-54 语义保留） | §7.4、§7.6、§9.1、§10.1 |
 | **D-71** | **exports 机制**：runner 向 `$AG_OUTPUT_DIR/exports.env` 写 KV，平台词法收割（失败→`EXPORT_INVALID`）、随 attempt 落库落档、按管道序合并注入下游、组合期禁止重复 key 并校验 `consumes` 闭合；静态 service 值视为"序号 0 的导出"；凭据禁止入 exports | §5.12、§10.1 |
@@ -1757,4 +1755,5 @@ placeholder: |
 | **D-84** | **手动跳过单个 runner（含 `preparing` / `running`）**：此前一个 runner 卡住（等不到的 metrics 上报、死循环、被测服务抖动）只能取消整个 Task（C-6.1），前面跑完的结果全部作废。新增 `POST /api/v1/tasks/{id}/runners/{seq}/skip`（operator+；viewer 403）：① runner 状态机加两条边 `preparing → skipped` / `running → skipped`（Command `Skip`，与既有 `pending|queued → skipped` 同终态：释放租约、不收割 exports、写 `runner_finished` 事件）；② `status_reason` 加第三个取值 `manual_skip`（`task_runners_skipped_reason_ck` expand 阶段放宽，旧行不受影响）；③ Task 结局判定（`DecideTaskOutcome`）里 `skipped` 本就不计入 `executed`，被跳过的 runner 不影响 Task 成败；管道照常推进 `seq+1`——**即使跳过的是 `abort_task` 的 pre_check**（用户显式决定继续，是比策略更高的裁决）；④ `role: clean` 不可跳（收口动作，409 `CONFLICT detail.reason=clean_not_skippable`）；⑤ `running` / `preparing` 的先 foreground 删 Job 再落终态（与 watchdog 超时路径同款），随后到达的 Watch 回调 CAS 失败按幂等忽略；⑥ 审计 `runner.skip`（actor / task / attempt / seq / 原状态）。**不做"跳过后重跑"**：`skipped` 是终态，要重跑走整 Task retry（D-69，与 `failed` 同口径）。UI：runner 详情卡「跳过」按钮（二次确认），与「取消 Task」并列 | §7.3、views/02 §2.2（T11/T12）、views/03 §3.1（CHECK）、views/07 §5.2（skip 端点）、impl/control-plane C-5（编排）、openapi.yaml（`SkippedReason` + `skipTaskRunner`） |
 | **D-85** | **常驻 mock 换代 GPT-Zero；平台契约只留 Service 名+端口，模型名彻底解耦**：内网 0.5.0 部署两条链一起断——`mockLlm.enabled: false` 时 namespace 里没有 mock-llm 服务（runner Job `curl: (6) Could not resolve host`），部署侧只能用 `extraObjects` 手搭 gpt-zero 旁路；而 mock-deploy 预设钉死 `AG_ENDPOINT_MODEL`（旧 Go mock 的模型名 `mock-llm`、#187 换成 gpt-zero 的 `deepseek-r1`，两头都断），对端 `/models` 一对上就 `DEPLOY_FAILED: model_not_found`。裁决：① 常驻 mock 实现换代 **GPT-Zero**（上游 `Potterluo/GPT-Zero`，Apache-2.0；**镜像 `argus-mock-llm` 由 release.yml 发版期从上游仓直链构建**，ref 钉在 `deploy/docker/mock-llm-upstream.ref`——上游本就同队维护，不 fork 不 vendor、无漂移风险，参数/环境变量保持上游 `GPTZERO_*` 口径；三协议 + 真实 TTFT/TPOT/并发排队/prefix-cache/vLLM 风格 `/metrics`，SLA/压测离线可跑；镜像非 root UID 10001 与既有 securityContext 对齐；只读根文件系统补 /tmp、/data emptyDir）；② **平台契约 = Service 名 `mock-llm` + 端口 `18080`**，容器端口/探活路径（8090 + `/health`）是实现细节，走 `mockLlm.port` / `mockLlm.healthPath`，NetworkPolicy 放行跟随 Pod 端口；③ mock-deploy **不预填模型名**（1.2.3：留空 = 取 `/models` 首项，exist-deploy 镜像 1.0.1 已有该行为）——模型列表属于 mock 实现，钉任何默认值都会在换实现时断；**已填的模型名也不校验 /models**（exist-deploy 1.0.2 用户裁决 2026-12-02：不是所有服务都实现 `/models`，校验会把「服务正常、只是没这个端点」误判成 `DEPLOY_FAILED`——内网 t-20261202-7D41 即此；探测 404 按分支处置：已填 = 视为就绪 + WARN（可用性归 pre_check），未填 = 快速失败并提示填名，不白等窗口）；④ tools/mock-llm（Go）不删，职责收窄为**故障注入 fixture**（e2e `mock-llm-*` 变体 + 被测服务 chart `deploy/charts/mock-llm`），gpt-zero 无故障注入、不承接该职责；⑤ **mock-deploy 恢复独立镜像独立版本线**（`argus-runner-mock-deploy`，1.2.5 起解除 D-80「同镜像」约束）：mock 仅仅只是预填，共享镜像让两边版本互相绑架——exist-deploy 每次内容变更都牵动 mock 重发 + 内网重建 ConfigMap（1.2.3→1.2.4→1.2.5 连锁即痛点），且 mock 的预设语义（AG_MODEL_PATH 缺省）会漏进通用 runner 契约。逻辑拷贝自 exist-deploy 按预设裁剪（无 `--list-models`——那是目录服务 D-81 的职责）；行为矩阵以 exist-deploy README 为权威对齐，`registry_test` 断言镜像必须独立（防回退）。**⑤ 附带**：mock-deploy 预填 `AG_MODEL_PATH=/models/Qwen3-32B`（env 缺省 + placeholder 示例）——下游 aisbench-*/aiperf 靠它找 tokenizer 数 token，缺了会去连 HuggingFace（内网 t-20261202-13QR 的 TokenizerError 即此）；exist-deploy 同步支持 Task env `AG_MODEL_PATH` 兜底（参数优先，无声明缺省）。**不做**：把常驻 mock 的 Service 端口迁到 8090（全链引用面改动大、零收益）；给 mockLlm 块加故障注入（那是 fixture 的职责，混进来两头不讨好）；把上游代码 fork/vendor 进仓（同队维护的上游，直链钉 ref 足够，fork 只会制造第二份真相）。**配套版本闸**：runner.yaml 内容变更（含 description）必须同步升 version——Task 钉 `name@version`、retry 不重解析、同版本不同内容撞注册闸（#187 反例） | §9.1、views/06、impl/execution、deploy/docker（release.yml / build-push.ps1 / mock-llm-upstream.ref）、deploy/charts/argus `mockLlm`、skills/argus-local-dev |
 | **D-86** | **Runner /tmp emptyDir 上限可配，默认从 256Mi 放宽到 20Gi**：上限原是执行器编译期常量（`render.go` 的 `tmpSizeLimit`），chart values 的 `tmpSizeLimit` 只作用于控制面 Pod 自己的 `/tmp`，运维无法在不换二进制的情况下调整 Runner 侧。2026-12-02 SHW5：agentx runner 解 2.1GB 语料在 `/tmp` 落中间文件，9 分钟写满 256Mi，kubelet 以 `Evicted` 驱逐 Pod（`Usage of EmptyDir volume "tmp" exceeds the limit`），Task 失败。现改为 `AG_RUNNER_TMP_SIZE_LIMIT`（`internal/config` 唯一入口 → `executor.Options` → 渲染；空值回退环境变量再回默认；非法 quantity 渲染期拒绝，§3.4 口径），默认 20Gi。emptyDir 上限是写满才占用的护栏而非预留，放宽不常驻耗资源；控制面 chart 的 `tmpSizeLimit` 语义不变 | execution §2.1、views/06 §3.3、impl/control-plane.md C-11 |
+| **D-87** | **产物目录去 Attempt 化、去数字序号化**：重新提交已经是新 Task，新 Task 不再生成 `attempts/<n>/` 与 `runners/<seq>/` 用户目录。落盘统一为 `input/<runner>/`、`runners/<runner>/`、`exports/<runner>.exports.env`、`deploy-state.json`；`<runner>` 为可读执行名 + 防碰撞短哈希，`seq` 仅保留作内部 API / DB 定位。zip 将 `result.*` 提升至包顶 `result/<runner>/`。旧 `attempts/<n>/...` 与 attempt 级端点只读兼容，UI 不显示 Attempt 或 `#seq` 标识 | §6.8、§8.1、views/02/03/04/05/06/07、impl/execution.md、impl/web-and-delivery.md、openapi.yaml |
 

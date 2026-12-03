@@ -20,11 +20,8 @@ const LIVE_RUN = 't-20261105-0007'
 async function openStreamingAttempt(page: import('@playwright/test').Page): Promise<void> {
   await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
   await page.goto(`/tasks/${LIVE_RUN}`)
-  // v2：详情页默认「报告」页签，管道时间线在「执行细节」里
-  await page.getByRole('tab', { name: '执行细节' }).click()
-  await expect(page.getByText('runner 管道时间线')).toBeVisible({ timeout: 20_000 })
-  // v2：执行视图直接给当前 runner 的日志（默认选中 running/preparing 的节点）
-  await page.locator('[data-chain-node] button').nth(1).click()
+  await expect(page.getByTestId('task-result-panel')).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByTestId('runner-nav-2')).toHaveAttribute('aria-current', 'true')
   await expect(page.getByRole('log').first()).toBeVisible({ timeout: 20_000 })
 }
 
@@ -78,8 +75,6 @@ test('② 手动上滚暂停跟随：出现「已暂停跟随 · 回到底部」
 test('③ 结果视图：打包下载 .zip 存在且点击触发下载，按文件下载保留', async ({ page }) => {
   await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
   await page.goto('/tasks/t-20261105-0006')
-  // v2：结果块在「结果」页签（默认停在「报告」）
-  await page.getByRole('tab', { name: '结果' }).click()
   await expect(page.getByTestId('task-result-verdict')).toBeVisible({ timeout: 20_000 })
 
   const bundle = page.getByTestId('download-bundle')
@@ -89,19 +84,17 @@ test('③ 结果视图：打包下载 .zip 存在且点击触发下载，按文�
   const [download] = await Promise.all([page.waitForEvent('download'), bundle.click()])
   expect(download.suggestedFilename()).toMatch(/\.zip$/)
 
-  // 按文件下载仍在（不是把单文件入口换掉了）；分组默认折叠，先点开再断言
-  for (const key of ['deploy', 'tests', 'reports']) {
-    await page.getByTestId(`artifact-group-${key}`).locator('summary').click()
-  }
+  await page.getByRole('tab', { name: /文件/ }).click()
   await expect(page.getByTestId('artifact-download').first()).toBeVisible()
 })
 
 test('④ 运行中 Task：Deploy 日志面板也按游标追加', async ({ page }) => {
   await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
   await page.goto(`/tasks/${LIVE_RUN}`)
-  // v2：Deploy 日志面板在「执行细节」页签里
-  await page.getByRole('tab', { name: '执行细节' }).click()
-  await expect(page.getByText('部署 Pod 日志', { exact: false })).toBeVisible({ timeout: 20_000 })
+  await page.getByTestId('runner-nav-1').click()
+  await page.getByRole('tab', { name: '日志', exact: true }).click()
+  await page.getByTestId('deploy-log-source').getByRole('button', { name: '服务 Pod 日志' }).click()
+  await expect(page.getByTestId('deploy-log-scroller')).toBeVisible({ timeout: 20_000 })
 
   const lines = page.getByTestId('deploy-log-line')
   // 先等首批行真的渲染出来再取基线：`goto` 之后立刻 count 偶尔是 0（面板还在拉首屏），
@@ -117,11 +110,6 @@ test('④ 运行中 Task：Deploy 日志面板也按游标追加', async ({ page
 test('⑤ 终态 Task：停止轮询并在面板标注「Run 已结束，日志不再更新」', async ({ page }) => {
   await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
   await page.goto('/tasks/t-20261105-0003')
-  await page.getByRole('tab', { name: '执行细节' }).click()
-
-  await expect(page.getByTestId('deploy-log-ended')).toHaveText('Task 已结束，日志不再更新', { timeout: 20_000 })
-
-  await page.locator('[data-chain-node] button').first().click()
   await expect(page.getByTestId('runner-log-ended')).toHaveText('Task 已结束，日志不再更新', { timeout: 20_000 })
   // 终态不会再追加：等一轮轮询间隔后计数仍不出现
   await page.waitForTimeout(3_400)

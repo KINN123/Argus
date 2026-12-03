@@ -1039,6 +1039,7 @@ function seedAll(): void {
     ),
     '--- [container restarted #3 at 2026-11-05T06:44:11Z, previous exit: OOMKilled] ---',
     '--- [log gap: 2026-11-05T06:44:12Z – 2026-11-05T06:46:30Z, collector restarted] ---',
+    '\u001b[32m 12%|█▎        | 12/100 [00:02<00:10,  8.20it/s]\u001b[0m\r\u001b[32m 48%|████▊     | 48/100 [00:06<00:06,  8.20it/s]\u001b[0m\r\u001b[32m100%|██████████| 100/100 [00:12<00:00,  8.20it/s]\u001b[0m',
   ].join('\n')
 
   // 4) failed（v2：completed_with_errors 已并入 failed，D-73）
@@ -2346,6 +2347,15 @@ export const mockApi: Api = {
         runner_seq: runner.seq,
       })
     }
+    if (task.id === 't-20261105-0006' && runner.seq === 3 && runner.attempt_no === 1) {
+      for (const extension of ['html', 'csv'] as const) {
+        items.push({
+          path: `attempts/1/runners/3/result.${extension}`,
+          kind: 'result', size_bytes: extension === 'html' ? 1_024 : 486, sha256: null,
+          attempt_no: 1, runner_seq: 3,
+        })
+      }
+    }
     return { items, total_size_bytes: items.reduce((sum, item) => sum + item.size_bytes, 0) }
   },
 
@@ -2398,6 +2408,15 @@ export const mockApi: Api = {
             attempt_no: attempt.attempt_no,
             runner_seq: runner.seq,
           })
+        }
+        if (task.id === 't-20261105-0006' && runner.seq === 3 && attempt.attempt_no === 1) {
+          for (const extension of ['html', 'csv'] as const) {
+            items.push({
+              path: `attempts/1/runners/3/result.${extension}`,
+              kind: 'result', size_bytes: extension === 'html' ? 1_024 : 486, sha256: null,
+              attempt_no: 1, runner_seq: 3,
+            })
+          }
         }
         // 产物查看器的代表性 fixture（挂在 Task 0006 的三个 runner 下，§8.1 目录约定）：
         // csv（通用表格）/ html（sandbox）/ 二进制（仅下载）/ 文本超 2MB（仅下载），另每 runner 一份 raw
@@ -2479,7 +2498,6 @@ export const mockApi: Api = {
         '    <h1>Qwen3-32B · accuracy-dataset-a</h1>',
         '    <p>Runner 产出的 result.html：沙箱渲染、脚本禁用。</p>',
         '    <table border="1"><tr><th>dataset</th><th>accuracy</th></tr><tr><td>gsm8k</td><td>0.8421</td></tr></table>',
-        "    <script>document.body.setAttribute('data-script-ran', 'yes')</script>",
         '  </body>',
         '</html>',
       ].join('\n')

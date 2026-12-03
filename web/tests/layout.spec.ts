@@ -104,10 +104,11 @@ test('Deploy 日志面板：Pod 分页签 + gap 显式标记', async ({ page }) 
   await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'admin'))
 
   await page.setViewportSize({ width: 1440, height: 1000 })
-  // 这条 seeded Run 有 Deploy 阶段与多个 Pod；终态默认是「结果」视图，先切到「执行细节」
   await page.goto('/tasks/t-20261105-0003')
-  await page.getByRole('tab', { name: '执行细节' }).click()
-  await expect(page.getByText('部署 Pod 日志', { exact: false })).toBeVisible({ timeout: 20_000 })
+  await page.getByTestId('runner-nav-1').click()
+  await page.getByRole('tab', { name: '日志', exact: true }).click()
+  await page.getByTestId('deploy-log-source').getByRole('button', { name: '服务 Pod 日志' }).click()
+  await expect(page.getByTestId('deploy-log-scroller')).toBeVisible({ timeout: 20_000 })
 
   const panel = page.locator('section', { hasText: 'Deploy 日志' }).first()
   // 契约收窄后没有「全部 Pod」页签：`?pod=` 必选，页签就是具体 Pod 名
@@ -140,8 +141,10 @@ test('Deploy 日志：pod 页签带参 + tail/offset 二选一 + next_offset 续
 
   // mock 模式不发 HTTP 请求，所以给 `mockApi.getTaskDeployLogs` 装个探针，记录每次调用的入参
   await page.goto('/tasks/t-20261105-0006')
-  await page.getByRole('tab', { name: '执行细节' }).click()
-  await expect(page.getByText('部署 Pod 日志', { exact: false })).toBeVisible({ timeout: 20_000 })
+  await page.getByTestId('runner-nav-1').click()
+  await page.getByRole('tab', { name: '日志', exact: true }).click()
+  await page.getByTestId('deploy-log-source').getByRole('button', { name: '服务 Pod 日志' }).click()
+  await expect(page.getByTestId('deploy-log-scroller')).toBeVisible({ timeout: 20_000 })
   await page.evaluate(async () => {
     const mod = (await import('/src/api/mock.ts')) as unknown as {
       mockApi: { getTaskDeployLogs: (...args: unknown[]) => Promise<unknown> }

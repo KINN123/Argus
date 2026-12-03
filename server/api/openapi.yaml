@@ -733,7 +733,7 @@ paths:
         - 按 `tasks.resolved` 重新生成全部 runner 执行记录（含注入的 service-deploy / precheck / service-clean）；
         - **不得复用上一次 attempt 的已部署服务**（warm cache 污染测量，§7.8）；
           release 名按 `(task_id, attempt_no)` 重新派生（03 §4.4，天然 fresh）；
-        - 输入快照原样重用（落档 `attempts/<n>/input/`，下按 `input/<seq>/` 分 runner 子目录，E-Q8），Runner/镜像引用按 resolved 冻结；
+        - 输入快照原样重用（落档 `input/`，下按 `input/<seq>/` 分 runner 子目录，E-Q8），Runner/镜像引用按 resolved 冻结；
         - 写审计 `action=retry`。
       tags: [tasks]
       parameters:
@@ -1103,7 +1103,7 @@ paths:
       summary: Deploy Pod 日志（按 Pod 分页签 + 重启/gap 标记）
       description: |
         07 §5.1：部署 Pod 日志在 deploy runner 的产物目录
-        `attempts/<n>/runners/<deploy_seq>/logs/<pod>.log`（按 Pod 一份、持续追加，§8.6、D-26/D-59），
+        `runners/<deploy_runner>/logs/<pod>.log`（按 Pod 一份、持续追加，§8.6、D-26/D-59），
         本端点是它的读取口，并对"断过"的地方显式标 gap。
         盘上缺失才降级实时读 `pods/log`（只读，不授予 `pods/exec`），并在响应里标注实时窗口。
 
@@ -1437,7 +1437,7 @@ paths:
       summary: runner 级产物清单（缺省最新 attempt）
       description: |
         07 §5.2：该 runner 的产物清单（形状同 Task 级）。`seq` 对应产物目录
-        `attempts/<n>/runners/<seq>/`。
+        `runners/<runner>/`。
       tags: [artifacts]
       parameters:
         - $ref: '#/components/parameters/TaskId'
@@ -1661,7 +1661,7 @@ paths:
       operationId: listAttemptRunnerArtifacts
       summary: 指定 attempt 的 runner 产物清单
       description: |
-        07 §5.2：该 runner 在该 attempt 的产物清单（`attempts/<n>/runners/<seq>/` 下）。
+        07 §5.2：该 runner 在该 attempt 的产物清单（`runners/<runner>/` 下）。
       tags: [artifacts]
       parameters:
         - $ref: '#/components/parameters/TaskId'
@@ -1733,9 +1733,10 @@ paths:
         | `report.json` / `report.md` / `metadata.json` | Task 报告产物（未生成 → 进 `missing`，**不静默省略**） |
         | `events.jsonl` | 全量 `state_events`，按 `seq` 升序（库是权威；**敏感键已打码**） |
         | `artifacts/index.json` | 产物索引（与 `GET /tasks/{id}/artifacts` 同源） |
-        | `artifacts/<path>` | 逐条产物；单条超过 `AG_RESULT_MAX_BYTES` 时截断并在 MANIFEST 标 `truncated` |
-        | `exports/` | 各 attempt 的 exports 落档（逐 runner `<seq>.exports.env` + 合并注入清单，§5.12） |
-        | `logs/attempts/<n>/runners/<seq>.log` | runner 执行日志（该 runner 的 `*.log` 拼接） |
+        | `result/<runner>/result.*` | 用户最关心的三选一结果提升至包顶；单条超过 `AG_RESULT_MAX_BYTES` 时截断并在 MANIFEST 标 `truncated` |
+        | `artifacts/<path>` | 其余原始产物；新路径为可读 Runner 名，旧 attempt 路径保留兼容 |
+        | `exports/` | exports 落档（新布局逐 runner `<runner>.exports.env` + 合并注入清单，§5.12） |
+        | `logs/runners/<runner>.log` | 新 Task 的 runner 执行日志；旧 attempt 日志路径保留兼容 |
         | `logs/deploy/<pod>.log` | 部署 Pod 日志（只取当前实时窗口可得部分） |
 
         `MANIFEST.json` 永远是第一个条目，也是唯一可信的"缺了什么"来源：文件缺失、K8s 取不到
@@ -1779,7 +1780,7 @@ paths:
       summary: 产物下载（支持 HTTP Range）
       description: |
         07 §5.1：`?path=` 下载 `<storage-root>/<task_id>/` 下的产物。`path` 是 **task 目录相对路径**
-        （如 `attempts/1/runners/3/result.json`），与 `/tasks/{id}/artifacts` 返回的 `path` 同一坐标系
+        （如 `runners/accuracy-dataset-a-a1b2c3/result.json`），与 `/tasks/{id}/artifacts` 返回的 `path` 同一坐标系
         （服务端会做穿越校验）。绝对路径、Windows 盘符、`..`、空段一律 400。
         支持 `Range`（206，越界 416）；单文件超过 1 GiB 且未带 `Range` 时返回 413，请分段下载。
       tags: [files]
@@ -1789,7 +1790,7 @@ paths:
           in: query
           required: true
           description: |
-            task 目录相对路径（如 `attempts/1/runners/3/raw/perf.xlsx`）。
+            task 目录相对路径（如 `runners/accuracy-dataset-a-a1b2c3/raw/perf.xlsx`）。
             **仍然做穿越校验**：绝对路径、Windows 盘符、`..`、空段一律 400。
           schema:
             type: string
@@ -3805,10 +3806,10 @@ components:
           $ref: '#/components/schemas/AttemptTrigger'
         input_ref:
           type: [string, 'null']
-          description: 该 attempt 输入落档目录引用（`attempts/<n>/input/`，下按 `input/<seq>/` 分 runner 子目录、互不可见，E-Q8）
+          description: 该 attempt 输入落档目录引用（`input/`，下按 `input/<seq>/` 分 runner 子目录、互不可见，E-Q8）
         exports_ref:
           type: [string, 'null']
-          description: exports 汇总引用（`attempts/<n>/exports/`，含合并注入清单，§5.12）
+          description: exports 汇总引用（`exports/`，含合并注入清单，§5.12）
         deploy_state_ref:
           type: [string, 'null']
           description: 该 attempt 的 `deploy-state.json` 副本引用（§9.1）
@@ -3875,7 +3876,7 @@ components:
           description: 引用的 Execution Profile，之后只读
         input_ref:
           type: string
-          description: 输入落档引用（`attempts/<n>/input/<seq>/`——**每 runner 一个子目录**、互不可见，E-Q8/§6.8；只读挂载源）
+          description: 输入落档引用（`input/<runner>/`——**每 runner 一个子目录**、互不可见，E-Q8/§6.8；只读挂载源）
         input_file:
           type: string
           description: |
@@ -3922,13 +3923,13 @@ components:
             - type: 'null'
         exports_ref:
           type: [string, 'null']
-          description: 收割落档引用（`attempts/<n>/exports/<seq>.exports.env`）；失败/SKIPPED 不收割，为 null（§5.12）
+          description: 收割落档引用（`exports/<runner>.exports.env`）；失败/SKIPPED 不收割，为 null（§5.12）
         result_ref:
           type: [string, 'null']
-          description: 相对 Task 目录的引用（`attempts/<n>/runners/<seq>/result.json`）；产物三选一（D-74），产出 `result.json` 时指向之，仅产出 html/csv 或 deploy/clean 角色为 null
+          description: 相对 Task 目录的引用（`runners/<runner>/result.json`）；产物三选一（D-74），产出 `result.json` 时指向之，仅产出 html/csv 或 deploy/clean 角色为 null
         log_ref:
           type: [string, 'null']
-          description: '`attempts/<n>/runners/<seq>/logs/stdout.log`'
+          description: '`runners/<runner>/logs/stdout.log`'
         started_at:
           $ref: '#/components/schemas/NullDateTime'
         finished_at:
@@ -4201,7 +4202,7 @@ components:
       description: |
         `tasks.deploy`（03 §4.4，D-70）：提交冻结的部署描述 + `deploy-state.json` 副本摘要的合成。
         `phase` / 排队水位 / Pod 拓扑都来自 service-deploy runner 周期写入、平台按 attempt 归档的
-        `deploy-state.json`（`attempts/<n>/deploy-state.json`）；平台不直连 Genet。
+        `deploy-state.json`（`deploy-state.json`）；平台不直连 Genet。
       required: [runner]
       additionalProperties: true
       properties:
@@ -4215,7 +4216,7 @@ components:
           example: 1.0.0
         input:
           type: [string, 'null']
-          description: 提交冻结的输入原文（`deploy.input`，平台不解析语义；落档 `attempts/<n>/input/1/`）
+          description: 提交冻结的输入原文（`deploy.input`，平台不解析语义；落档 `input/<deploy_runner>/`）
         spec_digest:
           type: [string, 'null']
           description: 输入原文的摘要（`sha256`），用于事后比对
@@ -4231,7 +4232,7 @@ components:
           example: arg-3f9c1a2b7d40
         deploy_state_ref:
           type: [string, 'null']
-          description: '`deploy-state.json` 副本引用（`attempts/<n>/deploy-state.json`，§9.1）'
+          description: '`deploy-state.json` 副本引用（`deploy-state.json`，§9.1）'
         phase:
           description: 部署阶段（deploy-state.json 原值）；runner 未启动时为 null
           anyOf:
@@ -4340,7 +4341,7 @@ components:
       properties:
         name:
           type: string
-          description: Pod 名（同时是 `attempts/<n>/runners/<deploy_seq>/logs/<pod_name>.log` 的文件名）
+          description: Pod 名（同时是 `runners/<deploy_runner>/logs/<pod_name>.log` 的文件名）
           example: genet-qwen3-32b-0
         role:
           type: [string, 'null']
@@ -4375,7 +4376,7 @@ components:
       properties:
         file:
           type: string
-          description: 相对 `attempts/<n>/runners/<deploy_seq>/` 的日志文件路径
+          description: 相对 `runners/<deploy_runner>/` 的日志文件路径
           example: logs/genet-qwen3-32b-0.1.log
         start:
           $ref: '#/components/schemas/NullDateTime'
@@ -4654,7 +4655,7 @@ components:
           type: string
           description: |
             **输入原文**（该 runner 输入框的内容，JSONL / YAML 按 Runner 的 `input_format`；单条 ≤64 KiB）。
-            平台做词法/结构校验后落盘为输入文件（`attempts/<n>/input/<seq>/params.jsonl|yaml`——
+            平台做词法/结构校验后落盘为输入文件（`input/<runner>/params.jsonl|yaml`——
             **每 runner 一个子目录**、互不可见，E-Q8/§6.8）并注入
             `AG_PARAMS_FILE`；entry 运行时 argv 恒空（D-66）。缺省按空文件处理。
         on_failure:
@@ -4808,7 +4809,7 @@ components:
             $ref: '#/components/schemas/ResolvedRunner'
         input_snapshot_sha:
           type: string
-          description: 输入快照摘要（`attempts/<n>/input/<seq>/` 落档原文的索引，§5.7 可追溯性）
+          description: 输入快照摘要（`input/<runner>/` 落档原文的索引，§5.7 可追溯性）
         schema_version:
           type: string
           example: '2.0'
@@ -5174,10 +5175,10 @@ components:
           $ref: '#/components/schemas/RunnerStatus'
         exports_ref:
           type: [string, 'null']
-          description: 收割落档引用（如 `attempts/1/exports/1.exports.env`，§8.4 示例）
+          description: 收割落档引用（如 `exports/service-deploy-a1b2c3.exports.env`，§8.4 示例）
         result_ref:
           type: [string, 'null']
-          description: 该 runner 的 `result.json` 相对引用（如 `attempts/1/runners/3/result.json`）；产物三选一（D-74），未产出 `result.json` 时为 null（html/csv 走产物清单）
+          description: 该 runner 的 `result.json` 相对引用（如 `runners/accuracy-dataset-a-a1b2c3/result.json`）；产物三选一（D-74），未产出 `result.json` 时为 null（html/csv 走产物清单）
         duration_ms:
           type: integer
           format: int64
@@ -6758,11 +6759,11 @@ components:
       properties:
         path:
           type: string
-          description: 'task 目录相对路径（如 `attempts/1/runners/3/result.json`）'
+          description: 'task 目录相对路径（如 `runners/accuracy-dataset-a-a1b2c3/result.json`）'
         kind:
           type: string
           enum: [result, raw, log, report, export, other]
-          description: '`export` 是 exports 落档（`attempts/<n>/exports/<seq>.exports.env` 与注入清单，§5.12）；`result` 覆盖三选一产物（result.json / result.html / result.csv，D-74）'
+          description: '`export` 是 exports 落档（`exports/<runner>.exports.env` 与注入清单，§5.12）；`result` 覆盖三选一产物（result.json / result.html / result.csv，D-74）'
         size_bytes:
           type: integer
           minimum: 0

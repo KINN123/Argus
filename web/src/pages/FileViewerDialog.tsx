@@ -36,12 +36,13 @@ export function FileViewerDialog({ taskId }: { taskId: string }) {
   const seq = searchParams.get('seq')
 
   const close = () => {
-    if (location.key !== 'default') {
+    const historyIndex = (window.history.state as { idx?: number } | null)?.idx ?? 0
+    if (location.key !== 'default' && historyIndex > 0) {
       navigate(-1)
       return
     }
     const next = new URLSearchParams()
-    for (const key of ['tab', 'node']) {
+    for (const key of ['runner', 'view', 'tab', 'node']) {
       const value = searchParams.get(key)
       if (value) next.set(key, value)
     }

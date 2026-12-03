@@ -6,6 +6,7 @@ import { LogToolbar } from '@/components/app/LogToolbar'
 import type { ApiErrorBody } from '@/api/types'
 import { useFollowScroll } from '@/hooks/useFollowScroll'
 import { logMarkerTone } from '@/lib/log-markers'
+import { isTqdmProgressLine, splitLogLines } from '@/lib/log-text'
 import { cn, copyText } from '@/lib/utils'
 
 /** 后端 404 的 `detail.reason`：Pod 还没起来 / 还没写日志——不是错误，是「等」（#D）。 */
@@ -86,7 +87,7 @@ export function LogViewer({
   pending?: { title: string; lines?: string[]; events?: string[] } | null
 }) {
   const toast = useToast()
-  const lines = useMemo(() => (text ? text.split('\n') : []), [text])
+  const lines = useMemo(() => splitLogLines(text), [text])
   const follow = useFollowScroll(text, lines.length > 0)
   const notReady = isLogNotReady(error)
   // 展开为大窗（issue #190 讨论补充）：内嵌形态下滚动区脱离 28/36rem 上限。
@@ -94,7 +95,7 @@ export function LogViewer({
   const [expanded, setExpanded] = useState(false)
 
   const copyAll = async () => {
-    const ok = await copyText(text)
+    const ok = await copyText(lines.join('\n'))
     toast({ title: ok ? '已复制日志' : '复制失败，请手动选择文本', tone: ok ? 'ok' : 'err' })
   }
 
@@ -218,13 +219,16 @@ export function LogViewer({
                   }
                   const kind = classify(line)
                   const match = TIME_RE.exec(line)
+                  const progress = isTqdmProgressLine(line)
                   return (
                     <div
                       key={index}
                       data-testid={`${testIdPrefix}-line`}
+                      data-log-progress={progress ? 'tqdm' : undefined}
                       className={cn(
-                        'whitespace-pre-wrap break-all',
+                        'w-max min-w-full whitespace-pre',
                         LINE_CLASS[kind],
+                        progress && 'text-log-ok',
                         kind === 'restart' && 'border-l-[3px] border-warn pl-2',
                         kind === 'gap' && 'border-l-[3px] border-danger pl-2',
                       )}

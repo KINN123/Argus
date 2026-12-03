@@ -127,10 +127,12 @@ type JobSpec struct {
 	SharedMountsDisabled bool
 	// OutputDir / InputDir 是宿主视角的产物/输入目录（§6.8：输出**就是**最终落盘位置）。
 	// 渲染时按 §6.8 转 subPath；InputDir = attempts/<n>/input/<seq>/。
-	OutputDir  string
-	InputDir   string
-	StoragePVC string
-	StorageRO  bool
+	// ArtifactName 是 Task 内唯一的执行名称，用于可读且防碰撞的产物目录；不影响 runner 镜像与 API seq。
+	ArtifactName string
+	OutputDir    string
+	InputDir     string
+	StoragePVC   string
+	StorageRO    bool
 
 	TimeoutSeconds int
 }

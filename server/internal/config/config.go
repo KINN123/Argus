@@ -557,7 +557,7 @@ func (c *Config) RedactedDSN() string {
 }
 
 // TaskStorageDir 返回单个 Task 的产物目录（绝对路径）。
-// 产物布局：`<storage-root>/<task_id>/attempts/<n>/...`（§8.1）。
+// 产物布局：`<storage-root>/<task_id>/runners/<runner>/...`（§8.1、D-87）；旧 attempts 路径只读兼容。
 func (c *Config) TaskStorageDir(taskID string) string {
 	return joinStorage(c.StorageRoot, taskID)
 }

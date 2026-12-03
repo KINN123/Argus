@@ -10,6 +10,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
+	"github.com/ucm-system/testplane/server/internal/artifactpath"
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/store"
 )
@@ -158,7 +159,7 @@ type Pipeline struct {
 	Task *store.Task
 	// Runners 是含注入行的最终执行序（seq 从 1 连续递增）。
 	Runners []*store.RunnerRun
-	// Inputs 是输入落盘清单（API 层落库后写 <storage-root>/<task>/attempts/1/input/<seq>/）。
+	// Inputs 是输入落盘清单（API 层落库后写 <storage-root>/<task>/input/<runner>/）。
 	Inputs []InputFile
 	// Endpoint 是外接模式的静态端点（部署模式为 nil，收割后回填）。
 	Endpoint *domain.Endpoint
@@ -672,7 +673,7 @@ func (a *Assembler) buildPipeline(ctx context.Context, m *Manifest, users []reso
 	addRow := func(name string, spec domain.RunnerSpec, profile string, injected bool, timeout int, onFailure string) {
 		seq++
 		format := firstNonEmpty(spec.InputFormat, domain.InputFormatJSONL)
-		inputRef := fmt.Sprintf("attempts/1/input/%d/", seq)
+		inputRef := artifactpath.InputDir(name) + "/"
 		var envDefaults map[string]string
 		for key, decl := range spec.Env {
 			if decl.Default != "" {

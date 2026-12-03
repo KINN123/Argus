@@ -182,23 +182,23 @@ Helm release 存量和它自己的 OpenAPI 控制态冲突（启动 FATAL），�
 └── t-20261110-0007/                        # task_id
     ├── report.json  report.md  metadata.json
     ├── events.jsonl                        # 派生文件：库为准，可按 seq 重建
-    └── attempts/
-        ├── 1/                              # attempt 分层：重试产生 attempts/2/…，互不覆盖（§7.2）
-        │   ├── input/
-        │   │   └── params.jsonl            # 提交输入的落盘原文（只读挂载源，§6.8）
-        │   ├── exports/                    # 平台收割落档：<seq>.exports.env + 注入清单（§5.12）
-        │   ├── deploy-state.json           # service-deploy 产出的最新部署状态副本（平台同步归档）
-        │   └── runners/
-        │       ├── 1/                      # service-deploy（seq=1）
-        │       │   ├── deploy-state.json   # runner 产出原件（其余 runner 无此文件）
-        │       │   └── logs/<pod>.log      # 部署 Pod 日志：一 Pod 一文件，测试期间持续追加（§8.6）
-        │       ├── 2/                      # endpoint-probe（seq=2）
-        │       │   ├── result.json         # 三选一产物示例（result.json / result.html / result.csv 至少其一，D-74）；全缺失即 RESULT_MISSING
-        │       │   ├── exports.env         # Runner 产出的导出（平台收割源）
-        │       │   ├── logs/stdout.log     # collector 独占该文件名
-        │       │   └── raw/                # Runner 自由区，平台不解析
-        │       └── 3/ …
-        └── 2/                              # 重试产生的新 attempt（全量重跑含 fresh deploy）
+    ├── deploy-state.json                   # service-deploy 产出的最新部署状态副本（平台同步归档）
+    ├── input/
+    │   └── accuracy-dataset-a-a1b2c3/
+    │       └── params.jsonl                # 提交输入原文（只读挂载源；名称 = 可读执行名 + 防碰撞短哈希）
+    ├── exports/
+    │   └── accuracy-dataset-a-a1b2c3.exports.env
+    └── runners/
+        ├── service-deploy-b2c3d4/
+        │   ├── deploy-state.json           # runner 产出原件（其余 runner 无此文件）
+        │   └── logs/<pod>.log              # 部署 Pod 日志：一 Pod 一文件，测试期间持续追加（§8.6）
+        └── accuracy-dataset-a-a1b2c3/
+            ├── result.json                 # 三选一产物在 Runner 目录顶层；全缺失即 RESULT_MISSING
+            ├── exports.env                 # Runner 产出的导出（平台收割源）
+            ├── logs/stdout.log             # collector 独占该文件名
+            └── raw/                        # Runner 自由区，平台不解析
+
+# 旧 Task 的 attempts/<n>/input|runners|exports 仅保留只读兼容，新 Task 不生成。
 ```
 
 ### 3.2 属主与权限
@@ -207,8 +207,8 @@ Helm release 存量和它自己的 OpenAPI 控制态冲突（启动 FATAL），�
 |---|---|---|---|
 | `/storage-root` | `10001:10001` | `0770` | 存储侧预置 / chart 初始化 Job |
 | `<task_id>/` | `10001:10001` | `02770`（setgid，子目录继承组） | controller（提交后、首个 runner 前） |
-| `attempts/<n>/input/` | `10001:10001` | `0770` | controller（提交后预写输入文件） |
-| `attempts/<n>/runners/<seq>/{,logs,raw}` | `10001:10001` | `0770` | `executor/storage` 预创建（E-3.2） |
+| `input/<runner>/` | `10001:10001` | `0770` | controller（提交后预写输入文件） |
+| `runners/<runner>/{,logs,raw}` | `10001:10001` | `0770` | `executor/storage` 预创建（E-3.2） |
 
 `root_squash` 使 `chown` 可能无效：**chown 失败只记 warning**，靠 `fsGroup: 10001` + setgid 兜底；Runner 仍必须容忍目录缺失并自行 `mkdir -p`（§6.8③，两边都要成立）。
 
@@ -217,8 +217,8 @@ Helm release 存量和它自己的 OpenAPI 控制态冲突（启动 FATAL），�
 | 容器 | 挂载点 | 来源 | 读写 | subPath |
 |---|---|---|---|---|
 | 控制面 | `/storage-root` | PVC 根 | rw | 无 |
-| Runner（Job） | `/workspace/input` | 同一 PVC | **ro** | `<task_id>/attempts/<n>/input`，必须相对路径，禁 `..`、绝对路径（附录 B：mounts 含 input） |
-| Runner（Job） | `/workspace/output` | 同一 PVC | rw | `<task_id>/attempts/<n>/runners/<seq>`，就是最终落盘位置（§6.8、D-68） |
+| Runner（Job） | `/workspace/input` | 同一 PVC | **ro** | `<task_id>/input/<runner>`，必须相对路径，禁 `..`、绝对路径（附录 B：mounts 含 input） |
+| Runner（Job） | `/workspace/output` | 同一 PVC | rw | `<task_id>/runners/<runner>`，就是最终落盘位置（§6.8、D-87） |
 | Runner（Job） | `/data`、`/models` … | Profile 提供的 PVC | ro | Profile 侧 `sub_path` 前缀，不得指向其它 Task |
 | Runner（Job） | `/tmp` | emptyDir `20Gi`（`AG_RUNNER_TMP_SIZE_LIMIT` 可调，D-86） | rw | 无（配合只读根文件系统） |
 | Runner（Job） | `/workspace` 其余部分 | **不挂** | ro | 除 input / output / Profile 挂载点外均为只读 |

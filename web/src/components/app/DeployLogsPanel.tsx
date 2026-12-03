@@ -12,6 +12,7 @@ import { LOG_POLL_INTERVAL_MS } from '@/hooks/useLogTail'
 import { formatBytes, saveBlob } from '@/lib/download'
 import { stripErrorCodePrefix } from '@/lib/error-format'
 import { logMarkerTone } from '@/lib/log-markers'
+import { isTqdmProgressLine, splitLogLines } from '@/lib/log-text'
 import { cn } from '@/lib/utils'
 
 /**
@@ -49,8 +50,8 @@ function formatGapTime(value: string): string {
 
 function LogBlock({ entry }: { entry: DeployLogEntry }) {
   return (
-    <pre className="whitespace-pre-wrap break-all font-mono text-xs leading-[22px]">
-      {entry.text.split('\n').map((line, index) => {
+    <pre className="min-w-full font-mono text-xs leading-[22px]">
+      {splitLogLines(entry.text).map((line, index) => {
         // 与 LogViewer 同一套语义：标记行是分隔条，不是正文；内容原样保留。
         const markerTone = logMarkerTone(line)
         return (
@@ -58,8 +59,9 @@ function LogBlock({ entry }: { entry: DeployLogEntry }) {
             key={`${entry.pod}-${entry.offset}-${index}`}
             data-testid={markerTone ? 'log-marker' : 'deploy-log-line'}
             data-marker-tone={markerTone ?? undefined}
+            data-log-progress={isTqdmProgressLine(line) ? 'tqdm' : undefined}
             className={cn(
-              'block',
+              'block w-max min-w-full whitespace-pre',
               markerTone
                 ? cn(
                     // 分隔行：黄/红字 + 上下发丝线；不染底不加圆角（黑底上的圆角色块像不可点的告警卡）

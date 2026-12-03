@@ -83,7 +83,7 @@ erDiagram
 | `image_ref` | text | 否 | 创建 | 冻结的镜像引用（原样来自 runner.yaml，平台不解析 tag/digest，§5.6） |
 | `image_digest` | text | 是 | Pod Running / 终态 | K8s `imageID` 解析出的实际 digest；缺失记 unknown；"同 tag 是否换了代码"的唯一证据（§5.7、D-36） |
 | `profile` | text | 否 | 创建 | 引用 Execution Profile；之后只读 |
-| `input_ref` | text | 否 | 创建 | 输入落档引用（`attempts/<n>/input/<seq>/`，**每 runner 一个子目录**、互不可见，E-Q8/§6.8；只读挂载源）；输入原文随 attempt 落盘，可审计可复现（§5.3） |
+| `input_ref` | text | 否 | 创建 | 输入落档引用（`input/<runner>/`，**每 runner 一个子目录**、互不可见，E-Q8/§6.8；只读挂载源）；输入原文随 Task 落盘，可审计可复现（§5.3）。`<runner>` 是可读执行名 + 防碰撞短哈希，不是 seq |
 | `on_failure` | text | 否 | 创建 | 取 Runner 声明与 Manifest 的**更严者**（§7.3）；之后只读 |
 | `timeout_seconds` | int | 否 | 创建 | 平台默认 + Manifest `runners[].timeout_seconds` 覆盖；执行期只读（§6.6） |
 | `status` | text | 否 | 状态机 | 8 值枚举（§3.2）；**没有重试回路**（FAILED 是终态，§7.8） |
@@ -94,9 +94,9 @@ erDiagram
 | `exit_code` | int | 是 | 执行结束 | 只补物理事实，不改状态 |
 | `error_code` | text | 是 | 失败 | 附录 D 枚举（`RUNNER_TIMEOUT` / `RUNNER_NONZERO_EXIT` / `EXPORT_INVALID` / `RESULT_MISSING`（三选一产物全缺，D-74）…） |
 | `error` | jsonb | 是 | 失败 | Failure 结构（§4.7）；含 `retryable` 与 `detail` |
-| `exports_ref` | text | 是 | 收割成功 | 该 runner 收割落档引用（`attempts/<n>/exports/<seq>.exports.env`，§5.12）；失败/SKIPPED 不收割，保持 NULL |
-| `result_ref` | text | 是 | 执行结束 | 相对 Task 目录的引用（`attempts/<n>/runners/<seq>/result.json`）；test/pre_check 角色**产出 `result.json` 时**指向之——产物三选一（`result.json`/`result.html`/`result.csv` 至少其一，D-74），仅产出 html/csv 时本列为 NULL（产物走 `artifacts` 索引）；其余角色 NULL；只写真实存在的产物（不造死链） |
-| `log_ref` | text | 是 | 执行结束 | `attempts/<n>/runners/<seq>/logs/stdout.log` |
+| `exports_ref` | text | 是 | 收割成功 | 该 runner 收割落档引用（`exports/<runner>.exports.env`，§5.12）；失败/SKIPPED 不收割，保持 NULL |
+| `result_ref` | text | 是 | 执行结束 | 相对 Task 目录的引用（`runners/<runner>/result.json`）；test/pre_check 角色**产出 `result.json` 时**指向之——产物三选一（`result.json`/`result.html`/`result.csv` 至少其一，D-74），仅产出 html/csv 时本列为 NULL（产物走 `artifacts` 索引）；其余角色 NULL；只写真实存在的产物（不造死链） |
+| `log_ref` | text | 是 | 执行结束 | `runners/<runner>/logs/stdout.log` |
 | `job_id` / `job_namespace` | text | 否 / 是 | 启动 | 内部幂等键（幂等键 = `(task_id, attempt_no, seq)` 的派生，附录 B）；`job_id` 唯一 |
 | `phase` | text | 是 | 执行结束 | 附录 B Executor `phase` 原值；只补不改状态 |
 | `executor_ref` | jsonb | 是 | 启动 | `{cluster, namespace, job}`，用于查 K8s（§4.8） |
@@ -111,12 +111,15 @@ erDiagram
 
 ```
 <storage-root>/<task_id>/
-  attempts/<n>/input/<seq>/params.jsonl|yaml            # 每 runner 一个子目录、互不可见（E-Q8；只读挂载源 = input/<seq>/）
-  attempts/<n>/runners/<seq>/logs/stdout.log            # runner 容器日志（含重启前 previous 段）
-  attempts/<n>/runners/<deploy_seq>/logs/<pod>.log      # Deploy 每个 Pod 一份（多容器：<pod>.<container>.log）
-  attempts/<n>/deploy-state.json                        # 部署状态副本（service-deploy 周期改写，平台归档）
+  input/<runner>/params.jsonl|yaml                      # 每 runner 一个子目录、互不可见（E-Q8；只读挂载源）
+  runners/<runner>/result.json|html|csv                 # 用户结果就在 Runner 目录顶层
+  runners/<runner>/logs/stdout.log                      # runner 容器日志（含重启前 previous 段）
+  runners/<deploy_runner>/logs/<pod>.log                # Deploy 每个 Pod 一份（多容器：<pod>.<container>.log）
+  exports/<runner>.exports.env                          # 平台收割落档
+  deploy-state.json                                     # 部署状态副本（service-deploy 周期改写，平台归档）
 ```
 
+- `<runner>` = 可读执行名 + 防碰撞短哈希；`seq` 仅用于内部 API 定位，不再作为用户目录。旧 `attempts/<n>/...` 只读兼容，新 Task 不再生成。
 - runner 容器重启：把 `previous=true` 的日志补写到同一文件，并写 `--- [container restarted #N at <RFC3339>, previous exit: <reason>] ---` 标记；
 - Deploy 的 Pod 消失写 `--- [pod terminated at <RFC3339>] ---`；流中断写 `--- [log gap: <from> – <to>, <reason>] ---`（**宁可标缺口也不伪造连续**，`execution.md §7.2`）；单文件超 200MB 滚到 `<pod>.1.log`；
 - Pod 拓扑快照（名称、角色、节点、重启次数）由 service-deploy runner **周期写入 `deploy-state.json` 的 `pods` 字段**（§9.1/§9.2，取代 v1 的 `deploy/pods.json`），平台归档；日志分段覆盖区间由平台 collector 登记进 `artifacts` 索引（`kind='log'`）；
@@ -129,9 +132,9 @@ erDiagram
 | `task_id` / `attempt_no` | text / int | 否 | Task 进入 `running`（首次或重试） | 复合主键；`attempt_no` 从 1 递增；重试只追加不覆盖（§7.2） |
 | `status` | text | 否 | 状态机 | attempt 聚合状态：`running` / `succeeded` / `failed` / `canceled`；终态不覆盖 |
 | `trigger` | text | 否 | 创建 | `initial`（首次）/ `retry`（`POST /tasks/{id}/retry` 产生） |
-| `input_ref` | text | 是 | 创建 | 该 attempt 的输入落档目录引用（`attempts/<n>/input/`，下按 `<seq>/` 分 runner 子目录，E-Q8）；runner 级细化在 `task_runners.input_ref` |
-| `exports_ref` | text | 是 | 收割后 | **exports 汇总引用**：`attempts/<n>/exports/`（逐 runner `<seq>.exports.env` + 合并注入清单，§5.12）；事后可完整还原每次注入 |
-| `deploy_state_ref` | text | 是 | deploy runner 运行期 | 该 attempt 的 `deploy-state.json` 副本引用（`attempts/<n>/deploy-state.json`，§9.1） |
+| `input_ref` | text | 是 | 创建 | 该 attempt 的输入落档目录引用（`input/`，下按 `<seq>/` 分 runner 子目录，E-Q8）；runner 级细化在 `task_runners.input_ref` |
+| `exports_ref` | text | 是 | 收割后 | **exports 汇总引用**：`exports/`（逐 runner `<seq>.exports.env` + 合并注入清单，§5.12）；事后可完整还原每次注入 |
+| `deploy_state_ref` | text | 是 | deploy runner 运行期 | 该 attempt 的 `deploy-state.json` 副本引用（`deploy-state.json`，§9.1） |
 | `error` | jsonb | 是 | 失败 | attempt 级 Failure（原始事实；runner 级细节在 `task_runners.error`） |
 | `started_at` / `finished_at` | timestamptz | 是 | 状态机 | attempt 耗时统计来源 |
 
@@ -202,9 +205,9 @@ CREATE TABLE task_attempts (
   status           text NOT NULL,
   trigger          text NOT NULL DEFAULT 'initial'
                    CHECK (trigger IN ('initial','retry')),
-  input_ref        text,                                    -- attempts/<n>/input/（下按 <seq>/ 分 runner 子目录，E-Q8）
-  exports_ref      text,                                    -- attempts/<n>/exports/（含合并注入清单）
-  deploy_state_ref text,                                    -- attempts/<n>/deploy-state.json 副本
+  input_ref        text,                                    -- input/（下按 <seq>/ 分 runner 子目录，E-Q8）
+  exports_ref      text,                                    -- exports/（含合并注入清单）
+  deploy_state_ref text,                                    -- deploy-state.json 副本
   error            jsonb,
   started_at       timestamptz,
   finished_at      timestamptz,
@@ -228,7 +231,7 @@ CREATE TABLE task_runners (
   image_ref          text NOT NULL,                          -- 冻结引用；平台不解析
   image_digest       text,                                   -- 实际 digest（K8s imageID 解析）
   profile            text NOT NULL,
-  input_ref          text NOT NULL,                          -- attempts/<n>/input/<seq>/ 落档引用（每 runner 一个子目录，E-Q8）
+  input_ref          text NOT NULL,                          -- input/<seq>/ 落档引用（每 runner 一个子目录，E-Q8）
   on_failure         text NOT NULL CHECK (on_failure IN ('continue','abort_task')),
   timeout_seconds    int  NOT NULL CHECK (timeout_seconds > 0 AND timeout_seconds <= 86400),  -- 通用上限 24h；部署窗口 72h 由 service-deploy 内部 AG_DEPLOY_TIMEOUT 自判，不占本列（§6.6）
   status             text NOT NULL,
@@ -239,9 +242,9 @@ CREATE TABLE task_runners (
   exit_code          int,
   error_code         text,                                   -- 附录 D 枚举
   error              jsonb,
-  exports_ref        text,                                   -- attempts/<n>/exports/<seq>.exports.env
-  result_ref         text,                                   -- attempts/<n>/runners/<seq>/result.json（产物三选一之一，D-74；未产出 json 时为 NULL）
-  log_ref            text,                                   -- attempts/<n>/runners/<seq>/logs/stdout.log
+  exports_ref        text,                                   -- exports/<seq>.exports.env
+  result_ref         text,                                   -- runners/<runner>/result.json（产物三选一之一，D-74；未产出 json 时为 NULL）
+  log_ref            text,                                   -- runners/<runner>/logs/stdout.log
   job_id             text NOT NULL UNIQUE,                   -- 幂等键 (task_id, attempt_no, seq) 的派生（附录 B）
   job_namespace      text,
   phase              text,                                   -- 附录 B Executor phase 原值
@@ -425,7 +428,7 @@ CREATE TABLE artifacts (
   task_id    text NOT NULL,
   attempt_no int,
   runner_seq int,
-  path       text NOT NULL,                                 -- 如 attempts/1/runners/3/result.json
+  path       text NOT NULL,                                 -- 如 runners/accuracy-dataset-a-a1b2c3/result.json
   size_bytes bigint NOT NULL CHECK (size_bytes >= 0),
   sha256     text,
   kind       text NOT NULL CHECK (kind IN ('result','raw','log','report','export','other')),
@@ -559,7 +562,7 @@ v2 里平台**不再直连 Genet**（D-70）：部署动作由内置 service-dep
 {
   // ---- 提交冻结（service-deploy 的输入，平台不解析语义）----
   "provider": "genet",
-  "spec": "model: Qwen3-32B\nreplicas: 1\nresources: { gpu: 8 }\n",   // 原文落档 attempts/<n>/input/<deploy_seq>/
+  "spec": "model: Qwen3-32B\nreplicas: 1\nresources: { gpu: 8 }\n",   // 原文落档 input/<deploy_seq>/
   "spec_digest": "sha256:…",
   "package_type": "stack",                  // stack | pd → POST /api/open/helm/uc-packages/{type}/releases
 
@@ -568,7 +571,7 @@ v2 里平台**不再直连 Genet**（D-70）：部署动作由内置 service-dep
   "release_name": "arg-3f9c1a2b7d40",       // "arg-" + sha256(task_id:attempt_no)[:12]，noWait=true
 
   // ---- deploy-state.json 副本合成（平台归档，非平台轮询）----
-  "deploy_state_ref": "attempts/1/deploy-state.json",
+  "deploy_state_ref": "deploy-state.json",
   "phase": "ready",                         // queued|accepted|deploying|ready|blocked（deploy-state.phase 原值）
   "genet_status": "deployed",               // helm 原值：pending-install|deployed|failed|superseded|…
   "reason": null,
@@ -678,7 +681,7 @@ v2 里平台**不再直连 Genet**（D-70）：部署动作由内置 service-dep
     { "seq": 1, "name": "service-deploy",
       "keys": { "AG_SERVED_URL": "http://141.111.32.68:23345", "AG_SERVED_MODEL_NAME": "Qwen3-32B",
                 "AG_MODEL_PATH": "/models/Qwen3-32B", "AG_DEPLOY_REF": "arg-3f9c1a2b7d40" },
-      "ref": "attempts/1/exports/1.exports.env" }
+      "ref": "exports/service-deploy-a1b2c3.exports.env" }
   ],
   "static": { "source": "service", "keys": { "AG_SERVED_URL": "http://10.0.0.10:8000/v1" } },
   "injection_order": ["static", "seq:1"]

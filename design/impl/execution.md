@@ -25,7 +25,7 @@
 | `events` 表 + `events.jsonl` | control-plane | 执行层调 `EventSink`，不自行落库 |
 | NFS 上 runner 产物（含 `exports.env`、`deploy-state.json`）、日志、`pods.json` | 执行层 / runner 容器 | 直接写共享存储最终路径（§6.8） |
 | K8s Job / NetworkPolicy / Lease | 执行层 | label + annotation 自描述，便于 GC |
-| `attempts/<n>/deploy-state.json` 归档副本 | control-plane（读 runner 输出后同步） | 数据源是 runner 产物，平台只复制（D-70） |
+| `deploy-state.json` 归档副本 | control-plane（读 runner 输出后同步） | 数据源是 runner 产物，平台只复制（D-70） |
 
 ```go
 // Executor 是平台唯一执行适配层（§6.2）。实现：k8sExecutor；测试：fakeExecutor。
@@ -63,7 +63,7 @@ type RunnerRunKey struct{ TaskID string; AttemptNo, Seq int } // 执行记录定
 | `secret_env[]` | `valueFrom.secretKeyRef` | 按 control-plane 的 `secret_refs` 记录（C-2.3）映射到目标 namespace 的 Secret 名与 key；引用名不参与推导，未知引用在提交期就被拒绝。**Genet Open API Key 也走本通道**（注入 deploy/clean runner，D-72） |
 | `resources.cpu/memory/gpu` | `requests` + `limits` | cpu/memory 两者相等（Guaranteed QoS，`limits_scale` 默认 1.0）；`gpu.count: 0` 不渲染，扩展资源必须 requests==limits |
 | `resources.shm` | `emptyDir{medium: Memory, sizeLimit}` 挂 `/dev/shm` | **卷不是算力**：不进 requests/limits（docker `--shm-size` 语义，附录 C）。缺省不渲染（K8s 默认 64Mi）；quantity 非法 → 渲染期 `ErrSpecInvalid`（与 cpu/memory 同策略）。`/dev/shm` 属平台保留挂载点（D-63 ⑤ 同规则） |
-| `mounts[]` | `volumeMounts` + PVC | 三种（附录 B v2）：`input`（**只读**，`attempts/<n>/input/<seq>/` → `/workspace/input`，§3.1）、`output`（RW，`attempts/<n>/runners/<seq>/` → `/workspace/output`，必须 `subPath`）、`profile_mount`（RO 且渲染期校验供给，§3.4） |
+| `mounts[]` | `volumeMounts` + PVC | 三种（附录 B v2）：`input`（**只读**，`input/<runner>/` → `/workspace/input`，§3.1）、`output`（RW，`runners/<runner>/` → `/workspace/output`，必须 `subPath`）、`profile_mount`（RO 且渲染期校验供给，§3.4） |
 | `network.egress_allow` | 同名 NetworkPolicy | 每 Job 一条，label 与 Job 一致，随 Job 删除；deploy/clean 另含 Genet API 网段（附录 B） |
 | `node_selector` / `tolerations` | Pod spec 同名 | `runner.yaml.k8s` 白名单，与 Profile 合并；平台字段不可覆盖（§6.8） |
 | `security_context` | Pod + container 两级 | 默认非 root / 只读根 / drop ALL；`run_as_user`、`fs_group` 可被 Runner 覆盖 |
@@ -124,9 +124,9 @@ spec:
                              capabilities: { drop: ["ALL"] } }
           volumeMounts:
             - { name: input, mountPath: /workspace/input, readOnly: true,
-                subPath: t-20261110-0001/attempts/1/input/2 }
+                subPath: t-20261110-0001/input/accuracy-dataset-a-a1b2c3 }
             - { name: output, mountPath: /workspace/output,
-                subPath: t-20261110-0001/attempts/1/runners/2 }
+                subPath: t-20261110-0001/runners/accuracy-dataset-a-a1b2c3 }
             - { name: tmp, mountPath: /tmp }
       volumes:
         - { name: input, persistentVolumeClaim: { claimName: argus-storage } }     # RWX，只读 subPath
@@ -154,14 +154,14 @@ spec:
 | 镜像拉取 | `imagePullPolicy`：digest 或非 `:latest` tag → `IfNotPresent`，`:latest`/无 tag → `Always`。`imagePullSecrets` 附录 B 未定义，默认取 Profile 的 `image_pull_secrets`，为空不渲染（E-Q3） | — |
 
 ## 3 挂载与目录
-### 3.1 subPath（v2 路径：attempts/<n>/input/<seq> 与 attempts/<n>/runners/<seq>）
+### 3.1 subPath（D-87 路径：input/<runner> 与 runners/<runner>）
 
 两个固定挂载源（§6.8 / D-68）：
 
 | mounts[].type | storage_path（PVC 内相对路径） | 容器路径 | 权限 |
 |---|---|---|---|
-| `input` | `<storage-root>/<task_id>/attempts/<n>/input/<seq>/` | `/workspace/input` | **只读**（平台预写 `params.jsonl` / `params.yaml`，runner 不得写入） |
-| `output` | `<storage-root>/<task_id>/attempts/<n>/runners/<seq>/` | `/workspace/output` | 读写（**就是最终落盘位置**，平台不搬运字节；`exports.env` 由平台在成功后读取收割） |
+| `input` | `<storage-root>/<task_id>/input/<runner>/` | `/workspace/input` | **只读**（平台预写 `params.jsonl` / `params.yaml`，runner 不得写入） |
+| `output` | `<storage-root>/<task_id>/runners/<runner>/` | `/workspace/output` | 读写（**就是最终落盘位置**，平台不搬运字节；`exports.env` 由平台在成功后读取收割） |
 
 挂载时必须换算成 PVC 内相对路径，**不得**整体挂 `<storage-root>`。
 
@@ -169,19 +169,19 @@ spec:
 // rel(storage_root, storage_path) → subPath；越界或不合规直接拒绝渲染，不"尽力纠正"。
 rel, err := filepath.Rel(root, filepath.Clean(storagePath))
 if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) { return "", errBadPath }
-// input  必须匹配 ^<task>/attempts/<n>/input/<seq>$
-// output 必须匹配 ^<task>/attempts/<n>/runners/<seq>$   —— 禁止 `..`、空白、控制字符；task/seq 由平台生成并做路径安全校验
+// input  必须匹配 ^<task>/input/<runner>$
+// output 必须匹配 ^<task>/runners/<runner>$ —— 禁止 `..`、空白、控制字符；runner = 可读执行名 + 防碰撞短哈希，不使用 seq
 subPath = filepath.ToSlash(rel)
 ```
 
-PVC 名统一 `argus-storage`（D-41；Profile 的 `output_pvc` 仅允许覆盖为登记过的别名）。`profile_mount` 可带 Profile 侧配置的 `sub_path` 前缀，但不得指向另一个 Task 的目录。**attempt 之间互不可见**：重试写新的 `attempts/<n+1>/`，历史 attempt 产物不被覆盖（§6.8 第 4 条）。
+PVC 名统一 `argus-storage`（D-41；Profile 的 `output_pvc` 仅允许覆盖为登记过的别名）。`profile_mount` 可带 Profile 侧配置的 `sub_path` 前缀，但不得指向另一个 Task 的目录。**Task 之间互不可见**：重新提交生成新 Task 与新目录，旧 Task 产物不被覆盖；旧 `attempts/<n>/` 只读兼容（§6.8 第 4 条）。
 
 ### 3.2 目录预创建
 | 项 | 默认 |
 |---|---|
-| 谁建 | `controller` 的 `storage.PrepareRunnerRun`：控制面 Pod 以同一 RWX PVC 挂到 `/storage`，只做 `mkdir`/`chown` 与**输入落盘**（写 `input/<seq>/params.<ext>`），不写其他业务文件 |
-| 建哪些 | `attempts/<n>/`、`input/<seq>/`、`exports/`、`runners/<seq>/`、`runners/<seq>/logs/`、`runners/<seq>/raw/`（后两者是 Runner 与 collector 的写入点，提前建避免 UID 竞态） |
-| 属主/权限 | `10001:10001`、`0770`；父目录同属主；`input/<seq>/` 落盘后置只读位（挂载侧再强制 `readOnly`） |
+| 谁建 | `controller` 的 `storage.PrepareRunnerRun`：控制面 Pod 以同一 RWX PVC 挂到 `/storage`，只做 `mkdir`/`chown` 与**输入落盘**（写 `input/<runner>/params.<ext>`），不写其他业务文件 |
+| 建哪些 | `input/<runner>/`、`exports/`、`runners/<runner>/`、`runners/<runner>/logs/`、`runners/<runner>/raw/`（后两者是 Runner 与 collector 的写入点，提前建避免 UID 竞态） |
+| 属主/权限 | `10001:10001`、`0770`；父目录同属主；`input/<runner>/` 落盘后置只读位（挂载侧再强制 `readOnly`） |
 | chown 失败 | 只记 warning 继续：交给 `fsGroup: 10001` 与 Runner 自己 `mkdir -p` 兜底（§6.8 第 3 条要求两边都成立） |
 | 为什么不用 initContainer | initContainer 与主容器共享同一 `subPath`，chown 不到父目录；平台侧预创建还能在建 Job 前失败 |
 
@@ -285,13 +285,13 @@ GC 只删 Job/Pod/NetworkPolicy/Lease，不碰 NFS；`argus-` 前缀但 label �
 
 ## 7 日志采集
 ### 7.1 Runner stdout/stderr
-数据源 `pods/log?container=runner&follow=true&timestamps=true`。**游标**用服务端时间戳做 `sinceTime`，落盘前剥离前缀（Runner 看到干净日志），游标存内存并随 64KiB flush 记 checkpoint。**断线重连**：`sinceTime=lastTS`（不减容差），重连后写 `--- [log resumed at …] ---`，2s 内完全相同的行去重（窗口 200 行）。**落盘**：`attempts/<n>/runners/<seq>/logs/stdout.log`、`logs/stderr.log` 分离，`bufio` 4KiB + 1s flush，不用 `O_SYNC`（NFS 代价过高），丢失窗口 ≤1s。**结束**：EOF → 写 `--- [container exited at …, exit code N] ---` 后关闭。
+数据源 `pods/log?container=runner&follow=true&timestamps=true`。**游标**用服务端时间戳做 `sinceTime`，落盘前剥离前缀（Runner 看到干净日志），游标存内存并随 64KiB flush 记 checkpoint。**断线重连**：`sinceTime=lastTS`（不减容差），重连后写 `--- [log resumed at …] ---`，2s 内完全相同的行去重（窗口 200 行）。**落盘**：`runners/<runner>/logs/stdout.log`、`logs/stderr.log` 分离，`bufio` 4KiB + 1s flush，不用 `O_SYNC`（NFS 代价过高），丢失窗口 ≤1s。**结束**：EOF → 写 `--- [container exited at …, exit code N] ---` 后关闭。
 
 ### 7.2 部署 Pod 日志（Genet 渲染的服务 Pod；v2 落盘位置移入 deploy runner 产物目录，D-71）
 | 项 | 默认 |
 |---|---|
 | 发现 | 用 **deploy-state.json 的 `label_selector`**（service-deploy 周期写入）`LIST pods`，每 30s 重新发现；新增自动跟随，消失的写 `--- [pod terminated at …] ---`。平台不直连 Genet，Pod 清单快照同样读 deploy-state.json 的 `pods[]`（§9.5） |
-| 一 Pod 一文件 | `attempts/<n>/runners/<deploy_seq>/logs/<pod>.log`；多容器 Pod 用 `<pod>.<container>.log`，默认 `server` |
+| 一 Pod 一文件 | `runners/<deploy_runner>/logs/<pod>.log`；多容器 Pod 用 `<pod>.<container>.log`，默认 `server` |
 | 重启 | 监视 `restartCount` 增加 → `--- [container restarted #3 at 06:44:11, previous exit: OOMKilled] ---`，**续写同一文件** |
 | 分段 | 单文件 > 200MB 滚到 `<pod>.1.log` / `<pod>.2.log`；`pods.json`（同目录）记每段 `{file, start, end, restarts, truncated}` |
 | gap | `--- [log gap: 06:52:10 – 06:55:40, collector restarted] ---`；**宁可标缺口也不补**（§8.6） |
@@ -315,7 +315,7 @@ GC 只删 Job/Pod/NetworkPolicy/Lease，不碰 NFS；`argus-` 前缀但 label �
 | `exit == 0`，任一产物存在，但 `result.json` **存在且** JSON 非法 / schema 不过 | `RESULT_INVALID`（`detail.path` 到字段级；**仅适用**于 result.json 已产出的情形，D-74） |
 | `exit == 0`，仅产出 `result.html` / `result.csv`（无 result.json） | `succeeded`（产物契约满足，D-74）；平台不解析内容，只进产物索引（`kind=result`）；报告页以产物预览/下载为主 |
 | `exit == 0`，产物合格但 `exports.env` **词法不合格**（非 `KEY=VALUE` 行、值含换行） | **`EXPORT_INVALID`**（v2 新增，附录 D）：解析失败的行整体拒绝收割，runner 判 `failed`（C-5.4） |
-| `exit == 0`，产物与 exports 都合格 | `succeeded`；收割 exports → 落库落档 `attempts/<n>/exports/<seq>.exports.env` → 合并注入后续 runner（C-8.5） |
+| `exit == 0`，产物与 exports 都合格 | `succeeded`；收割 exports → 落库落档 `exports/<runner>.exports.env` → 合并注入后续 runner（C-8.5） |
 
 > 非零退出仍读结果，是为了让 pre_check 能区分"未就绪（可重试）"与"4xx/认证失败（不可重试）"（§5.11）：Runner 在失败时按 §5.9 写 `error.code`（`ENDPOINT_UNREACHABLE` / `PRECHECK_FAILED`）与 `retryable`，平台只接受附录 D 枚举，读不到就回退通用码。`result.json` 只用于**归类错误**，不改变"非零退出 = runner 失败"这一事实。deploy / clean 角色无 `result.json` 契约（产出 deploy-state.json / 退出码），校验器按 role 分派。
 
@@ -334,7 +334,7 @@ GC 只删 Job/Pod/NetworkPolicy/Lease，不碰 NFS；`argus-` 前缀但 label �
 | 文件 ≤ `AG_RESULT_MAX_BYTES`（默认 100MiB，仅防 OOM 的技术上限） | 必须（超限 `RESULT_INVALID`，`detail=too_large`；K-10 不设业务限制） |
 
 ### 8.3 配额（单 attempt 10 GiB）
-collector 每 60s 对 `attempts/<n>/` 全量 walk（按 inode 去重硬链接，单次 < 50ms 量级），超 `artifact_quota_bytes`（默认 10 GiB）→ 复用取消路径删 Job → 终态 `FAILED(ARTIFACT_QUOTA_EXCEEDED)`，**不可重试**。结束后再算一次精确值，已结束但超限同样改判（在落库前完成，不产生两次状态转移）。walk 失败（NFS 超时）只记 `quota_check_skipped`，不判失败。
+collector 每 60s 对 Task 的 `input/`、`exports/`、`runners/` 全量 walk（按 inode 去重硬链接，单次 < 50ms 量级），超 `artifact_quota_bytes`（默认 10 GiB）→ 复用取消路径删 Job → 终态 `FAILED(ARTIFACT_QUOTA_EXCEEDED)`，**不可重试**。结束后再算一次精确值，已结束但超限同样改判（在落库前完成，不产生两次状态转移）。walk 失败（NFS 超时）只记 `quota_check_skipped`，不判失败。
 
 ### 8.4 sha256：惰性，默认不算
 `artifacts.hash` 默认 `lazy`：不在收集阶段计算——大文件在 NFS 顺序读一遍可能比测试本身还慢，而唯一消费方（下载校验、续跑去重）都不在热路径。可选 `eager`（异步算，>1GiB 跳过并置 `null`）与 `off`。算一次即缓存，缓存键 `mtime + size`。
@@ -342,7 +342,7 @@ collector 每 60s 对 `attempts/<n>/` 全量 walk（按 inode 去重硬链接，
 ### 8.5 索引调用契约
 ```go
 type ArtifactRecord struct {
-	Path      string // 相对 attempts/<n>/，禁止绝对路径与 ..
+	Path      string // 相对 Task 目录，禁止绝对路径与 ..
 	SizeBytes int64
 	SHA256    *string // lazy 模式为 nil
 	Kind      string  // result | stdout | stderr | runner_log | raw | other
@@ -368,7 +368,7 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
 | exist-deploy（`runners/exist-deploy/`，role: deploy，仅内置，D-79） | 读 `params.jsonl`（`url` / `model_name` / `model_path` / `ready_timeout`；鉴权走 Task secret `ENDPOINT_API_KEY`）；探 `{url}/models` 校验可达与模型存在；写 deploy-state（`phase=ready`，`pods` 空）；导出四件套 | 不创建任何集群对象；不判服务"好用"（可用性归 pre_check）；不声明 `clean_runner` |
 | mock-deploy（`runners/mock-deploy/`，role: deploy，仅内置，D-80） | exist-deploy 的预设条目：**逻辑同源（拷贝裁剪：无 --list-models）、独立镜像 `argus-runner-mock-deploy`、独立版本线**（1.2.5 起解除 D-80 同镜像约束，D-85）；env 预填平台常驻 mock 地址（不预填模型名——留空取 `/models` 首项）+ **`AG_MODEL_PATH` 缺省 `/models/Qwen3-32B`**（下游 tokenizer runner 消费，缺了 aiperf 会去连 HuggingFace）、`placeholder` 示例 model_path | 同上；mock 服务是平台组件，不属 Task 拓扑 |
 | genet-clean（`runners/genet-clean/`，role: clean，仅内置；历史名 service-clean） | 消费 `AG_DEPLOY_REF` + deploy-state 副本；调 Genet 卸载；判干净；幂等 | 同上；不改变 Task 终态（失败只打 `cleanup_failed`） |
-| 平台（controller / `internal/deploystate`） | 读 runner 输出目录的 deploy-state.json → 结构校验 → 归档 `attempts/<n>/deploy-state.json` → UI 投影与 `deploy.state_changed` 事件 | 不发 Genet HTTP；不解释 `genet_status` 原值；不重试部署（fresh-deploy 只经整 Task 重试，§7.8） |
+| 平台（controller / `internal/deploystate`） | 读 runner 输出目录的 deploy-state.json → 结构校验 → 归档 `deploy-state.json` → UI 投影与 `deploy.state_changed` 事件 | 不发 Genet HTTP；不解释 `genet_status` 原值；不重试部署（fresh-deploy 只经整 Task 重试，§7.8） |
 | genet-local（假 Genet） | 本地联调后端：实现与真实 Genet 相同形状的 OpenAPI（install/get/pods/uninstall/queue） | 不模拟排队时长之外的故障注入细节（E2E 用 httptest 注入 401/5xx） |
 
 内置 runner 的注册边界：随平台镜像发版（`AG_RUNNERS_DIR` 扫描），用户目录声明 `role: deploy` / `role: clean` 一律拒绝注册（§5.1）；`on_failure` 必须 `abort_task`（§7.3）；不绑 ServiceAccount，Genet Open API Key 走 Task 级 `secret_env`（§12.2 / D-72）。
@@ -447,7 +447,7 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
 
 ### 9.4 service-clean 行为契约（finally 语义，§7.6 / §9.1）
 
-1. 消费 `AG_DEPLOY_REF`（exports）与 `attempts/<n>/deploy-state.json` 副本（挂进 `/workspace/input` 或经 env 给路径）；
+1. 消费 `AG_DEPLOY_REF`（exports）与 `deploy-state.json` 副本（挂进 `/workspace/input` 或经 env 给路径）；
 2. 调 `DELETE /api/open/helm/releases/{name}?keepHistory=false&force=true`——**只能**走 Genet OpenAPI，直接 `helm uninstall` 会被 admission webhook 拒绝（D-54）；`AG_DEPLOY_REF` 缺失（deploy 未导出即被取消/失败）时用确定性 releaseName 兜底，`GET 404` = 幂等成功；
 3. **判干净 = `GET /releases/{name}` 404 且 `GET /releases/{name}/pods` 的 `items == []`**（两个条件同时满足、查询本身成功；DELETE 的 200 不算数，`R-G:218-221`）；
 4. 常规 DELETE → 5 分钟未确认 → `force=true` 重试 → 再确认 2 分钟；仍不干净退出 **1**（`CLEANUP_FAILED` 语义）；
@@ -470,7 +470,7 @@ type DeployState struct {
     Failure                       *DeployFailure
 }
 func Parse(b []byte) (*DeployState, error)          // 词法/结构校验；坏文件不判 runner 失败，下轮重读
-func (s *Store) ArchiveDeployState(ctx, taskID string, attemptNo int, b []byte) error // 归档 attempts/<n>/deploy-state.json
+func (s *Store) ArchiveDeployState(ctx, taskID string, attemptNo int, b []byte) error // 归档 deploy-state.json
 ```
 
 - controller 在 deploy runner `running` 期间每 ≈30s 读一次 runner 输出目录（NFS 直读）；成功读取即归档 + 比对 `phase` 变化发 `deploy.state_changed` 事件（水位/等待时长进 payload，无位次）；
@@ -514,7 +514,7 @@ func (s *Store) ArchiveDeployState(ctx, taskID string, attemptNo int, b []byte) 
 | v1 设计 | v2 现状 | 处置 |
 |---|---|---|
 | 平台 Deploy 阶段 + `ports.Deployer`（Start/Poll/Cancel） | 取消：service-deploy runner 承载；平台只读 deploy-state.json | 本节重写；`internal/genet` 瘦化为 `internal/deploystate` |
-| `runs.deploy` JSON 承载 release 运行态（`genet_release_status`/`queue`/`accepted_at`…） | 运行态归 `attempts/<n>/deploy-state.json` 归档副本；`tasks.deploy` 只留提交快照 | 字段全部进 deploy-state schema（§9.3）；数据视图待回写 |
+| `runs.deploy` JSON 承载 release 运行态（`genet_release_status`/`queue`/`accepted_at`…） | 运行态归 `deploy-state.json` 归档副本；`tasks.deploy` 只留提交快照 | 字段全部进 deploy-state schema（§9.3）；数据视图待回写 |
 | 平台轮询 Genet 的 poller（单飞/退避/404 宽限） | 移入 service-deploy runner 内部（§9.3 第 2-3 步）；平台只读文件 | 参数（退避节奏、宽限窗）不变，责任主体变更 |
 | 幂等键 `release_name = tp- + sha256(run_id:deploy_id)` | `arg- + sha256(task_id:attempt_no)`（D-44 改前缀；attempt 级派生） | §9.2/§9.6 |
 | `cleanup.policy` 三值 | 取消：有部署必有 clean（finally）；保留期只由 `AG_RETENTION_DAYS` 决定 | C-5.7 |
@@ -596,7 +596,7 @@ Pod / Node 走 `v1` 原生资源（Pod 资源请求与 conditions、节点 `allo
 | **E-Q5** | NFS UID 约定：镜像 UID 不统一 | 默认 10001；有 `run_as_user` 时按该值建目录；都失败依赖 `fsGroup` + `0770`，并把"容忍目录已存在"写进契约 |
 | **E-Q6** | 配额统计成本：NFS 上每分钟全量 walk 在数百并发下开销可观 | 默认 60s/attempt，>200 活跃分 10 批；后续可改 Runner 上报 + 平台抽查 |
 | **E-Q7** | 部署 Pod 日志保留期与容量（日志不随 Pod 回收，磁盘有限） | 与 Task 产物同保留期，不提前删；单 Task 部署日志软上限 2 GiB，超出后续分段只记 head 并标 `truncated` |
-| **E-Q8** | **`attempts/<n>/input/` 的多 runner 组织**：ARCHITECTURE §8.1 画的是单文件 `input/params.jsonl`，但一个 Task 有多个 runner、各自有输入 | 按 seq 子目录组织：`attempts/<n>/input/<seq>/params.<ext>`（本文 §3.1 / C-2.3 已按此实现），挂载 subPath 指到对应 seq 目录；待 ARCHITECTURE 回写确认 |
+| **E-Q8** | **多 runner 的 input 组织**：一个 Task 有多个 runner、各自有输入 | D-87 按可读执行名子目录组织：`input/<runner>/params.<ext>`，挂载 subPath 指到对应名称目录；不再使用 attempt / seq 目录 |
 ### §7.4 统一共享挂载的渲染注入与启动 preflight（D-63）
 
 - **渲染**：`executor/render.go` 把平台级 `sharedMounts` 每条渲染成 `volume`（**PVC source**，`persistentVolumeClaim.claimName`）+ `volumeMount`；**不生成**内联 `volumes[].nfs`（`restricted:latest` 会拒绝，研究 #69 实测）。`Profile.sharedMounts=false` 时整段跳过。

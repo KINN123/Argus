@@ -248,7 +248,7 @@ func TestIT_SubmitValidationsAndAccept(t *testing.T) {
 		t.Fatalf("落库后应已 queued: %v", detail["status"])
 	}
 
-	// 派生 input_file：input_ref 是目录（E-Q8），读时补 <dir>/params.<ext>
+	// D-87 派生 input_file：新 Task 的 input_ref 是可读 Runner 目录，读时补 params.<ext>
 	// （ext 按冻结 name@version 的 input_format 查注册表；两个 runner 都是 jsonl）。
 	runnersDetail, _ := detail["runners"].([]any)
 	if len(runnersDetail) != 2 {
@@ -256,7 +256,11 @@ func TestIT_SubmitValidationsAndAccept(t *testing.T) {
 	}
 	for i, it := range runnersDetail {
 		rr, _ := it.(map[string]any)
-		want := fmt.Sprintf("attempts/1/input/%d/params.jsonl", i+1)
+		inputRef, _ := rr["input_ref"].(string)
+		if !strings.HasPrefix(inputRef, "input/") || strings.Contains(inputRef, "attempts/") {
+			t.Fatalf("runners[%d].input_ref 应使用 D-87 可读布局: %v", i, rr["input_ref"])
+		}
+		want := strings.TrimSuffix(inputRef, "/") + "/params.jsonl"
 		if got, _ := rr["input_file"].(string); got != want {
 			t.Fatalf("runners[%d].input_file 应为 %s: %v", i, want, rr["input_file"])
 		}
@@ -267,8 +271,9 @@ func TestIT_SubmitValidationsAndAccept(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("runner 详情应 200: %d %s", rec.Code, rec.Body.String())
 	}
-	if got, _ := decodeBody(t, rec)["input_file"].(string); got != "attempts/1/input/2/params.jsonl" {
-		t.Fatalf("GET runners/2 的 input_file 应为 attempts/1/input/2/params.jsonl: %v", got)
+	wantInputFile, _ := runnersDetail[1].(map[string]any)["input_file"].(string)
+	if got, _ := decodeBody(t, rec)["input_file"].(string); got != wantInputFile {
+		t.Fatalf("GET runners/2 的 input_file 应为 %s: %v", wantInputFile, got)
 	}
 
 	// dry_run 校验：jsonl 语法错误 → 400 且 issues 带行号。

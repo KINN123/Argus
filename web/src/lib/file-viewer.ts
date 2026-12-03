@@ -18,7 +18,7 @@ export function fileViewerUrl(
 ): string {
   const current = new URLSearchParams(currentSearch)
   const next = new URLSearchParams()
-  for (const key of ['tab', 'node']) {
+  for (const key of ['runner', 'view', 'tab', 'node']) {
     const v = current.get(key)
     if (v) next.set(key, v)
   }

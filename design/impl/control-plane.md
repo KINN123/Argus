@@ -74,7 +74,7 @@ CREATE TABLE tasks (
                                                          -- 各 runner 的输入落档路径、timeout、导出注入清单
   service          jsonb,                                -- 外接模式静态值 {url, model_name, model_path}（与 deploy 互斥）
   deploy           jsonb,                                -- 部署模式提交快照 {provider, spec 原文}
-                                                         --（release 运行态归 attempts/<n>/deploy-state.json，D-70）
+                                                         --（release 运行态归 deploy-state.json，D-70）
   submitted_by     text NOT NULL,
   submitted_at     timestamptz NOT NULL DEFAULT now(),
   started_at       timestamptz,
@@ -92,9 +92,9 @@ CREATE TABLE attempts (
   attempt_no    int  NOT NULL,                           -- 从 1 递增
   trigger       text NOT NULL DEFAULT 'initial',         -- initial | retry
   status        text NOT NULL,                           -- running|succeeded|failed|canceled（由 task_runners 聚合推导落库）
-  input_dir     text NOT NULL,                           -- <storage-root>/<task_id>/attempts/<n>/input/（只读挂载源）
+  input_dir     text NOT NULL,                           -- <storage-root>/<task_id>/input/（只读挂载源）
   exports_dir   text NOT NULL,                           -- .../attempts/<n>/exports/（收割落档）
-  deploy_state_ref text,                                 -- .../attempts/<n>/deploy-state.json 副本（平台归档）
+  deploy_state_ref text,                                 -- .../deploy-state.json 副本（平台归档）
   started_at    timestamptz,
   finished_at   timestamptz,
   PRIMARY KEY (task_id, attempt_no)
@@ -112,7 +112,7 @@ CREATE TABLE task_runners (
   runner_version     text NOT NULL,
   image_ref          text NOT NULL,
   profile            text NOT NULL,
-  input_ref          text,                               -- 输入原文落档（attempts/<n>/input/<seq>/params.<ext>）
+  input_ref          text,                               -- 输入原文落档（input/<runner>/params.<ext>）
   env                jsonb NOT NULL DEFAULT '{}',
   secret_env         jsonb NOT NULL DEFAULT '[]',
   on_failure         text NOT NULL,
@@ -123,7 +123,7 @@ CREATE TABLE task_runners (
   endpoint_key       text,                               -- 仅外接模式非空（C-4.3）；部署模式为 NULL
   endpoint_exclusive boolean NOT NULL DEFAULT false,
   cancel_requested   boolean NOT NULL DEFAULT false,
-  exports_ref        text,                               -- 收割落档 attempts/<n>/exports/<seq>.exports.env
+  exports_ref        text,                               -- 收割落档 exports/<runner>.exports.env
   job_id             text NOT NULL UNIQUE,               -- 幂等键 (task_id, attempt_no, seq) 的派生（附录 B）
   job_namespace      text,
   phase              text,                               -- 附录 B 的 phase 原值
@@ -625,13 +625,13 @@ deploy / clean 不可被用户引用或手动添加：`runners[].runner` 命中 
 
 ### C-5.3 部署模式推进：service-deploy runner 与 deploy-state.json（v2 重写，D-70）
 
-> **v1 的"平台 Deploy 阶段 + Genet 适配层轮询"取消**：与 Genet 的全部交互发生在内置 **service-deploy runner**（`runners/service-deploy/`）内部，平台不再直连 Genet。编排侧把 service-deploy 当普通 runner 推进，部署的可见性与状态经 runner 周期改写的 **`deploy-state.json`** 承载（Genet 交互契约见 E-9；`runs.deploy` 的 release 运行态列随 v1 适配层取消，运行态归 `attempts/<n>/deploy-state.json` 副本）。
+> **v1 的"平台 Deploy 阶段 + Genet 适配层轮询"取消**：与 Genet 的全部交互发生在内置 **service-deploy runner**（`runners/service-deploy/`）内部，平台不再直连 Genet。编排侧把 service-deploy 当普通 runner 推进，部署的可见性与状态经 runner 周期改写的 **`deploy-state.json`** 承载（Genet 交互契约见 E-9；`runs.deploy` 的 release 运行态列随 v1 适配层取消，运行态归 `deploy-state.json` 副本）。
 
 **C-5.3.1 管道中的部署**
 
 | 步骤 | 动作 | 依据 |
 |---|---|---|
-| 1 | 提交时把 Manifest 的 `deploy` 描述原样写入 service-deploy 的输入（`attempts/<n>/input/<deploy_seq>/params.yaml`，`input_format: yaml`，平台不解析语义）；`resolved` 冻结 Genet 部署描述（values/template/image/model_path/set） | §9.1、§10.1 |
+| 1 | 提交时把 Manifest 的 `deploy` 描述原样写入 service-deploy 的输入（`input/<deploy_seq>/params.yaml`，`input_format: yaml`，平台不解析语义）；`resolved` 冻结 Genet 部署描述（values/template/image/model_path/set） | §9.1、§10.1 |
 | 2 | releaseName 由 **runner** 按 `arg- + sha256(task_id:attempt_no)[:12]` 派生（D-44，v1 前缀 `tp-` 废止）；确定性派生保证重放 clean 与幂等安装可用同一名字 | §9.1、E-9 |
 | 3 | service-deploy 调 Genet OpenAPI 创建 release（`noWait=true` 恒真）并轮询，把 `phase ∈ queued|accepted|deploying|ready|blocked` + 水位 + `waited_seconds` + `label_selector` + pods 快照周期写入 `$AG_OUTPUT_DIR/deploy-state.json` | §9.1、E-9.2 |
 | 4 | 服务 ready → runner 导出四件套 `AG_SERVED_URL` / `AG_SERVED_MODEL_NAME` / `AG_MODEL_PATH` / `AG_DEPLOY_REF`（releaseName 等）并退出 0 → 平台收割 exports（C-5.4）注入后续 runner | §5.12 |
@@ -640,7 +640,7 @@ deploy / clean 不可被用户引用或手动添加：`runners[].runner` 命中 
 **C-5.3.2 deploy-state.json 的平台侧读取与归档**
 
 - **读取**：controller 在 service-deploy `RUNNING` 期间周期（≈30s）读取其输出目录的 `deploy-state.json`（产物直落 NFS，无需进容器）；runner 每 ≈30s 原子改写（temp + rename），平台读到的是任意完整快照，解析失败不判失败、下轮重读。
-- **归档**：每次成功读取同步一份到 `attempts/<n>/deploy-state.json`（`attempts.deploy_state_ref`）；runner 终态后做最后一份归档。UI 的部署状态卡（`phase` / 水位 / 已等待时长 / Pod 清单）与 `deploy.state_changed` 事件都以该副本为数据源。
+- **归档**：每次成功读取同步一份到 `deploy-state.json`（`attempts.deploy_state_ref`）；runner 终态后做最后一份归档。UI 的部署状态卡（`phase` / 水位 / 已等待时长 / Pod 清单）与 `deploy.state_changed` 事件都以该副本为数据源。
 - **归责文案**：`queued / accepted / deploying` 的切分是 runner 的启发式（Genet 无受理事件），UI 与排障手册标注"平台侧推断"（E-9 R3）。
 - **部署排队可见性（D-46）**：水位有、位次无；`deploy-state.json` 不含位次字段。
 - **`internal/genet` 适配层瘦化为 `internal/deploystate`**：deploy-state.json 的结构校验 + 归档 + 投影，**不再有任何 Genet HTTP 客户端**（v1 的 `ports.Deployer` Start/Poll/Cancel 取消）。genet-local（假 Genet）保留为本地联调后端，由 service-deploy runner 通过 env 指向（E-9.7）。
@@ -669,9 +669,9 @@ Task 进入 `running` 后，编排器按 `resolved` 快照中的管道序列推�
 - 初始：`seq=1`（有部署时即 service-deploy，否则第一个测试类 runner）置 `queued`；
 - runner `seq=n` 出终态（同事务）：
   1. **exports 收割流水线**（仅 `succeeded`，D-71）：
-     a. 读 `$AG_OUTPUT_DIR/exports.env`（= `attempts/<n>/runners/<seq>/exports.env`）；
+     a. 读 `$AG_OUTPUT_DIR/exports.env`（= `runners/<runner>/exports.env`）；
      b. **词法校验**：逐行 `KEY=VALUE`、`#` 注释、值不含换行；解析失败的行整体拒绝收割 → runner 改判 `failed`（`EXPORT_INVALID`）；
-     c. **落库落档**：写入 `attempts/<n>/exports/<seq>.exports.env` 与 `task_runners.exports_ref`，并记录注入清单（key、来源 seq、值）——事后可完整还原每次注入（§5.12）；
+     c. **落库落档**：写入 `exports/<runner>.exports.env` 与 `task_runners.exports_ref`，并记录注入清单（key、来源 seq、值）——事后可完整还原每次注入（§5.12）；
      d. **合并注入**：收割到的 KV 并入该 attempt 的"当前导出集合"（按管道线性顺序合并）；`seq=n+1` 的 Job env 由该集合 + Task 级 env/secrets 渲染（C-8.5）。
      失败（退出码 ≠ 0）或 SKIPPED 的 runner **不收割**。
   2. 失败且 `on_failure=abort_task`（Runner 与 Manifest 取严）→ 执行 C-5.5，SKIPPED 传播到 clean 为止，随后排程 service-clean；
@@ -804,12 +804,12 @@ Job 侧另有 `activeDeadlineSeconds = timeout + 60s` 兜底（E-5），但**权
 
 | 文件 | 时机 | 幂等 |
 |---|---|---|
-| `attempts/<n>/runners/<seq>/report.json` | runner 终态 | 覆盖写（内容由库派生；状态、输入快照、退出码、导出、产物引用） |
+| `runners/<runner>/report.json` | runner 终态 | 覆盖写（内容由库派生；状态、输入快照、退出码、导出、产物引用） |
 | `report.json` | Task 终态落库后（异步） | 同上 |
 | `report.md` | 同上 | 同上 |
 | `metadata.json` | 同上 | 裁决快照：版本、镜像引用 + 实际 `image_digest`、Profile、Manifest 原文 |
 | `events.jsonl` | 持续追加 | 按 seq 幂等补齐（C-9） |
-| `attempts/<n>/exports/<seq>.exports.env` + 注入清单 | runner 成功后收割（C-5.4） | 落档后只读 |
+| `exports/<runner>.exports.env` + 注入清单 | runner 成功后收割（C-5.4） | 落档后只读 |
 
 报告内容一律取库中终态，不依赖"文件先于状态存在"；生成失败只重试并告警，不回滚终态。`GET .../report` 在文件尚未生成时返回 404 + `Retry-After`。
 
@@ -913,7 +913,7 @@ Task `report.json` 严格按 §8.4：`attempt_no` + runner 汇总（`seq`/`name`
 
 | `input_format` | 校验深度 | 产物 |
 |---|---|---|
-| `jsonl`（默认） | **语法级 + 结构级**：逐行 `JSON.parse`（错误带**行号**）、校验"是对象"、按 `parameters` 校验**字段类型**与 **`required: true` 存在性**（错误带**字段名**）；未声明的字段**放行**（归 Runner 决定） | `attempts/<n>/input/<seq>/params.jsonl` |
+| `jsonl`（默认） | **语法级 + 结构级**：逐行 `JSON.parse`（错误带**行号**）、校验"是对象"、按 `parameters` 校验**字段类型**与 **`required: true` 存在性**（错误带**字段名**）；未声明的字段**放行**（归 Runner 决定） | `input/<runner>/params.jsonl` |
 | `yaml` / `text` | 仅语法级（可解析）；语义完全归 Runner；此时 `parameters` 必须为 `[]`（提交校验拒绝） | `params.yaml` / `params.txt` |
 
 规则（实现为纯函数，无 IO，禁止 `sh -c` 参与任何路径）：

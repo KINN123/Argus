@@ -70,12 +70,8 @@ test('② 列表与详情计数互相对应（#114）', async ({ page }) => {
   await expect(verdict).toContainText('已结束')
   await expect(verdict).toContainText('6 / 6')
   await expect(verdict).toContainText('RUNNER_NONZERO_EXIT')
-  // 执行细节页签的概要 KV 同口径
-  await page.getByRole('tab', { name: '执行细节' }).click()
-  const progress = page.getByTestId('detail-progress')
-  await expect(progress).toBeVisible()
-  await expect(progress).toContainText('已结束 6 / 6')
-  await expect(progress).toContainText('成功 4')
+  await expect(verdict).toContainText('成功 4')
+  await expect(verdict).toContainText('失败 1')
 })
 
 /* ============================================================ 3/4. 提交页服务来源与提交检查（#111） */
@@ -154,18 +150,8 @@ test('⑤ 成功 Task：结论给出「查看报告」主动作，一步进报�
 
   const verdict = page.getByTestId('task-result-verdict')
   await expect(verdict).toBeVisible({ timeout: 20_000 })
-  // 结论不再空喊"可以出报告"——主动作直接可点
-  await expect(verdict).toContainText('全部 6 个 runner 通过')
-  await expect(verdict).not.toContainText('可以出报告')
-
-  const primary = page.getByTestId('result-primary-action')
-  await expect(primary).toBeVisible()
-  await expect(primary).toHaveText(/查看报告/)
-  await primary.click()
-  await expect(page).toHaveURL(/\/file\?path=report\.md/, { timeout: 15_000 })
-
-  // 打包下载保留为次级动作
-  await page.goBack()
+  await expect(verdict).toContainText('6 项执行完成')
+  await expect(page.getByTestId('result-html-frame')).toBeVisible()
   await expect(page.getByTestId('download-bundle')).toBeVisible()
 })
 
@@ -179,24 +165,13 @@ test('⑥ 失败 Task：阶段 / 影响 / 下一步 +「查看失败日志」主
   const verdict = page.getByTestId('task-result-verdict')
   await expect(verdict).toBeVisible({ timeout: 20_000 })
 
-  // 1) 哪个阶段失败（runner 名进结论，不再拿错误码当结论）
-  await expect(verdict).toContainText('测试 runner「accuracy-dataset-a」失败')
-  // 2) 对后续 runner 的影响（跳过不是 0 也不是成功）
-  await expect(verdict).toContainText('跳过 1 个（前序失败，未执行')
-  // 3) 下一步
+  await expect(verdict).toContainText('accuracy-dataset-a')
+  await expect(verdict).toContainText('后续 1 个执行项未运行')
   await expect(verdict).toContainText('修正输入或环境后重试')
-
-  // 主动作：查看失败日志，一步直达失败 runner 的日志
-  const primary = page.getByTestId('result-primary-action')
-  await expect(primary).toHaveText(/查看失败日志/)
-  await primary.click()
-  await expect(page).toHaveURL(/file\?path=attempts%2F1%2Frunners%2F3%2Flogs%2Fstdout\.log/, { timeout: 15_000 })
-
-  // 原始错误码保留为诊断信息（可查但不重复占主结论——结论行里不再出现裸码开头）
-  await page.goBack()
-  const diagnostic = page.getByTestId('task-result-verdict').getByText('诊断信息')
-  await expect(diagnostic).toBeVisible()
-  await expect(page.getByTestId('task-result-verdict').locator('span.font-mono', { hasText: 'RUNNER_NONZERO_EXIT' })).toHaveCount(1)
+  await expect(page.getByTestId('runner-nav-3')).toHaveAttribute('aria-current', 'true')
+  await expect(page.getByTestId('runner-log-scroller')).toBeVisible()
+  await verdict.locator('summary', { hasText: '原始诊断信息' }).click()
+  await expect(verdict).toContainText('RUNNER_NONZERO_EXIT')
 })
 
 /* ============================================================ 7. precheck 失败路径（#116） */
@@ -209,14 +184,12 @@ test('⑦ 服务不可用：precheck 阶段的文案准确，日志直达 preche
   const verdict = page.getByTestId('task-result-verdict')
   await expect(verdict).toBeVisible({ timeout: 20_000 })
   await expect(verdict).toContainText('就绪探测 precheck')
-  await expect(verdict).toContainText('跳过 2 个（前序失败，未执行')
+  await expect(verdict).toContainText('后续 2 个执行项未运行')
   await expect(verdict).toContainText('503 / 超时')
   await expect(verdict).toContainText('401 / 403')
 
-  const primary = page.getByTestId('result-primary-action')
-  await expect(primary).toHaveText(/查看失败日志/)
-  await primary.click()
-  await expect(page).toHaveURL(/file\?path=attempts%2F1%2Frunners%2F2%2Flogs%2Fstdout\.log/, { timeout: 15_000 })
+  await expect(page.getByTestId('runner-nav-2')).toHaveAttribute('aria-current', 'true')
+  await expect(page.getByTestId('runner-log-scroller')).toBeVisible()
 })
 
 /* ============================================================ 8. 关键操作文字 ≥13.5px（#117） */
