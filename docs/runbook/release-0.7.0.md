@@ -7,13 +7,13 @@
 
 ## 镜像（linux/amd64 + linux/arm64，原生构建、无 QEMU）
 
-平台镜像（index digest 待 `release.yml` 产出后回填）：
+平台镜像：
 
 | 镜像 | index digest |
 |---|---|
-| `ghcr.io/ucm-system/argus-server:0.7.0` | 待 `release.yml` 产出后回填 |
-| `ghcr.io/ucm-system/argus-web:0.7.0` | 待 `release.yml` 产出后回填 |
-| `ghcr.io/ucm-system/argus-mock-llm:0.7.0` | 待 `release.yml` 产出后回填（上游 GPT-Zero `v4.0.1`，本版无变化） |
+| `ghcr.io/ucm-system/argus-server:0.7.0` | `sha256:8094cd3defd0cfd09aceda4e2b7acb6931d05a4cdbd7a27c3f48d78f119cba4c` |
+| `ghcr.io/ucm-system/argus-web:0.7.0` | `sha256:22565aafd28400499c077d84afe0583392fa624d64d2420d4c5b90c970eb6743` |
+| `ghcr.io/ucm-system/argus-mock-llm:0.7.0` | `sha256:4908c826d2c5c2fb6cde157518b3c2cd53a2f1a62912875a9757801e61df7e71`（上游 GPT-Zero `v4.0.1`，`mock-llm-upstream.ref` 钉版，本版无变化） |
 
 ### Runner 镜像（与平台版本**两套号**）
 
