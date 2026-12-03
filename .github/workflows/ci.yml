@@ -159,6 +159,14 @@ jobs:
           grep -q 'kind: Job' /tmp/prod.yaml            # 迁移 hook
           grep -q 'kind: Ingress' /tmp/prod.yaml        # 生产模板带 Ingress
           # 生产模板用 existingClaim 复用 RWX，所以**不**创建 PVC；PVC 由 kind 模板验证
+      - name: '回归守卫：主 Service selector 必须含 component=control-plane（#202）'
+        run: |
+          helm template argus deploy/charts/argus -n argus \
+            -f deploy/charts/argus/values-production.example.yaml \
+            --show-only templates/service.yaml > /tmp/svc.yaml
+          # 只查 selector 段（selector: → ports: 之间）：metadata.labels 本来就带
+          # control-plane，整文件 grep 会放走回归（#202：mock-llm Pod 混入 endpoints）
+          awk '/^  selector:/{s=1} /^  ports:/{s=0} s && /control-plane/{ok=1} END{exit !ok}' /tmp/svc.yaml
       - name: 渲染本地 values（并验证 PVC 会被创建）
         run: |
           helm template argus deploy/charts/argus -n argus-helm \

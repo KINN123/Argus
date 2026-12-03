@@ -16,4 +16,7 @@ spec:
   selector:
     matchLabels:
       {{- include "argus.selectorLabels" . | nindent 6 }}
+      # 同 Service（#202）：不加 component 的话 minAvailable 预算会被 mock-llm
+      # Pod 稀释——mock-llm 健康时反而放行驱逐唯一的单活 controller。
+      app.kubernetes.io/component: control-plane
 {{- end }}

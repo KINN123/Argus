@@ -10,6 +10,10 @@ spec:
   type: {{ .Values.service.type }}
   selector:
     {{- include "argus.selectorLabels" . | nindent 4 }}
+    # component 必须显式进 selector：mock-llm Pod（component: mock-llm）同样带
+    # selectorLabels，少这一条它会被收进主 Service 的 endpoints——50% 流量打到
+    # mock-llm:8090（无 /api/v1/*），全站 5s/504（0.7.0 事故，#202）。
+    app.kubernetes.io/component: control-plane
   ports:
     - name: http
       port: {{ .Values.service.port }}
