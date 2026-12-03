@@ -136,14 +136,26 @@ function TextResult({ taskId, artifact, format }: { taskId: string; artifact: Ar
             {parsed.rows.map((row, rowIndex) => (
               <tr key={rowIndex} className="border-t border-line-soft">
                 <td className="px-3 py-2 tabular-nums text-fg-3">{rowIndex + 1}</td>
-                {parsed.headers.map((_, colIndex) => (
-                  <td key={colIndex} className="max-w-72 break-all px-3 py-2 text-fg-2">{row[colIndex] ?? ''}</td>
-                ))}
+                {parsed.headers.map((_, colIndex) => {
+                  const value = row[colIndex] ?? ''
+                  return (
+                    <td key={colIndex} className="max-w-72 px-3 py-2 text-fg-2">
+                      {/* 单行不折行：数字 / 时间戳按字符折断会把整行撑高（#210） */}
+                      <span className="block max-w-72 truncate" title={value || undefined}>
+                        {value}
+                      </span>
+                    </td>
+                  )
+                })}
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      <p data-testid="result-csv-summary" className="text-xs text-fg-3">
+        共 {parsed.headers.length} 列 × {parsed.rows.length} 行
+        {parsed.headers.length > 8 ? ' · 表格可横向滚动查看右侧列' : ''}
+      </p>
       <p className="text-xs text-fg-3">通用 CSV 预览最多渲染前 100 行；完整数据请下载。</p>
     </div>
   )

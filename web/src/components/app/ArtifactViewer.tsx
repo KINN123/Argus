@@ -342,10 +342,15 @@ export function ArtifactPreviewBody({
         )
       }
       return (
-        <div data-testid="artifact-csv-table">
-          <TableWrap className={cn('overflow-auto rounded-md border border-line-soft', stretch ? 'h-full' : 'max-h-[26rem]')}>
+        <div data-testid="artifact-csv-table" className={cn('flex flex-col gap-2', stretch && 'min-h-0 flex-1')}>
+          <TableWrap
+            className={cn(
+              'overflow-auto rounded-md border border-line-soft',
+              stretch ? 'min-h-0 flex-1' : 'max-h-[26rem]',
+            )}
+          >
             <Table>
-              <THead>
+              <THead className="sticky top-0 z-10 bg-surface">
                 <TR className="hover:bg-transparent">
                   <TH className="w-10">#</TH>
                   {parsed.headers.map((header, index) => (
@@ -357,21 +362,27 @@ export function ArtifactPreviewBody({
                 {parsed.rows.map((row, rowIndex) => (
                   <TR key={rowIndex}>
                     <TD className="tabular-nums text-2xs text-fg-3">{rowIndex + 1}</TD>
-                    {parsed.headers.map((_, colIndex) => (
-                      <TD key={colIndex} className="max-w-[16rem] break-all text-2xs">
-                        {row[colIndex] ?? ''}
-                      </TD>
-                    ))}
+                    {parsed.headers.map((_, colIndex) => {
+                      const value = row[colIndex] ?? ''
+                      return (
+                        <TD key={colIndex} className="max-w-[16rem] text-2xs">
+                          {/* 单行不折行：数字 / 时间戳按字符折断会把整行撑高（#210）；长文本省略并给 title */}
+                          <span className="block max-w-[16rem] truncate" title={value || undefined}>
+                            {value}
+                          </span>
+                        </TD>
+                      )
+                    })}
                   </TR>
                 ))}
               </TBody>
             </Table>
           </TableWrap>
-          {parsed.truncated ? (
-            <p className="mt-2 text-2xs text-fg-3">
-              只渲染前 {parsed.rows.length} 行（通用预览不做分页），完整数据请下载。
-            </p>
-          ) : null}
+          <p data-testid="artifact-csv-summary" className="text-2xs text-fg-3">
+            {parsed.headers.length} 列 × {parsed.rows.length} 行
+            {parsed.truncated ? `（只渲染前 ${parsed.rows.length} 行，完整数据请下载）` : ''}
+            {parsed.headers.length > 8 ? ' · 表格可横向滚动查看右侧列' : ''}
+          </p>
         </div>
       )
     }
