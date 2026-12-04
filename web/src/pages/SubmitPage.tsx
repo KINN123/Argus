@@ -1,18 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { AlignLeft, CheckCircle2, Circle, Link2, ListChecks, Play, Plus, Server, Trash2, Wand2 } from 'lucide-react'
+import { CheckCircle2, Circle, Link2, Play, Plus, Server, Trash2, Wand2 } from 'lucide-react'
 import { parse as parseYaml } from 'yaml'
 import { api, writeBlockedReason } from '@/api'
 import { toApiError } from '@/api/client'
-import type { ApiErrorBody, ModelListing, Runner, RunnerSpec, TaskManifest, ValidationIssue } from '@/api/types'
+import type { ApiErrorBody, ModelListing, Runner, RunnerParameter, RunnerSpec, TaskManifest, ValidationIssue } from '@/api/types'
 import { RunnerDrawer } from '@/components/app/RunnerDrawer'
+import { DeployYamlInput } from '@/components/app/DeployYamlInput'
 import { RunnerParamForm, type ParamFieldCopy } from '@/components/app/RunnerParamForm'
+import { RunnerInputEditor, type RunnerInputMode } from '@/components/app/RunnerInputEditor'
 import { Badge, Tag } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { Combobox } from '@/components/ui/combobox'
 import { Field, Input, Select } from '@/components/ui/input'
-import { YamlEditor, type YamlEditorError } from '@/components/ui/yaml-editor'
+import type { YamlEditorError } from '@/components/ui/yaml-editor'
 import { JsonlEditor } from '@/components/ui/jsonl-editor'
 import { Segmented } from '@/components/ui/segmented'
 import { Banner } from '@/components/ui/states'
@@ -22,7 +24,13 @@ import { useToast } from '@/components/ui/toast'
 import { useAsync } from '@/hooks/useAsync'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { useIdentity } from '@/hooks/useIdentity'
-import { inputFormatLabel } from '@/lib/runner-format'
+import {
+  ensureJsonlRecord,
+  jsonlRecords,
+  parseJsonlDocument,
+  serializeJsonlDocument,
+  updateJsonlRecord,
+} from '@/lib/jsonl-records'
 import { validateJsonlInput, validateYamlInput, formatJsonl, type InputIssue } from '@/lib/input-validate'
 import { humanSeconds } from '@/lib/error-copy'
 import { cn } from '@/lib/utils'
@@ -61,7 +69,7 @@ const DEPLOY_FIELD_COPY: Record<string, Record<string, ParamFieldCopy>> = {
   },
 }
 
-/** runner 列表的一项草稿：**只有一个输入框**（placeholder 来自 runner.input_format 对应片段，D-67）。 */
+/** runner 列表的一项草稿：**只有一个输入原文**；结构化/原文只是它的两种前端视图（D-88）。 */
 interface RunnerDraft {
   key: string
   name: string
@@ -140,7 +148,7 @@ export function SubmitPage() {
   const defaultRunner = runnerList.find((r) => r.role === 'test')?.name ?? ''
 
   /**
-   * 默认值一律留空，只给 placeholder（§11.2：平台不渲染表单、不预填）：
+   * 默认值一律留空，只给 placeholder（D-88：结构化字段不自动注入默认值）：
    * 空表单点提交会被**前端**拦下并给字段级错误。
    */
   const [name, setName] = useState('')
@@ -183,6 +191,8 @@ export function SubmitPage() {
   const [envRows, setEnvRows] = useState<KeyValueRow[]>([])
   const [secretRows, setSecretRows] = useState<KeyValueRow[]>([])
   const [runnerDrafts, setRunnerDrafts] = useState<RunnerDraft[]>([{ key: newKey(), name: '', runner: '', input: '' }])
+  /** 每个草稿独立保存视图偏好；原始 input 始终是两种视图唯一的提交数据源。 */
+  const [runnerInputModes, setRunnerInputModes] = useState<Record<string, RunnerInputMode>>({})
 
   const [issues, setIssues] = useState<ValidationIssue[]>([])
   const [error, setError] = useState<ApiErrorBody | null>(null)
@@ -385,12 +395,16 @@ export function SubmitPage() {
   /**
    * 模型列表（GET /models，D-81）：以下两种形态需要它——
    *  ① 「已有服务」（service 形态，表单里的 model_path）；
-   *  ② 当前 deploy runner 有 `enum_source: model_catalog` 的参数。
+   *  ② 当前 deploy runner 或任一测试 Runner 草稿有 `enum_source: model_catalog` 的参数。
    * profile 变更后防抖重拉；`available:false` 不是错误——下拉退化为手输。
    */
   const needsModelCatalog =
     sourceMode === 'service' ||
-    (deployRunnerObj?.parameters ?? []).some((p) => p.enum_source === 'model_catalog')
+    (deployRunnerObj?.parameters ?? []).some((p) => p.enum_source === 'model_catalog') ||
+    runnerDrafts.some((draft) => {
+      const runner = runnerList.find((item) => item.name === (draft.runner || defaultRunner))
+      return (runner?.parameters ?? []).some((param) => param.enum_source === 'model_catalog')
+    })
   const debouncedProfile = useDebouncedValue(profile.trim(), 400)
   useEffect(() => {
     if (!needsModelCatalog || !debouncedProfile) {
@@ -583,16 +597,44 @@ export function SubmitPage() {
     setRunnerDrafts((prev) => prev.map((draft) => (draft.key === key ? { ...draft, ...patch } : draft)))
   }
 
-  /** 复制/点参数 schema：一律追加到「当前 runner」的输入框，已有内容时换行接上（不覆盖）。 */
-  const appendToInput = (draftKey: string | undefined, snippet: string) => {
+  const runnerInputModeFor = (draft: RunnerDraft): RunnerInputMode => {
+    const runner = runnerList.find((item) => item.name === (draft.runner || defaultRunner))
+    if (runner?.input_format !== 'jsonl' || runner.parameters.length === 0) return 'raw'
+    const saved = runnerInputModes[draft.key]
+    if (saved) return saved
+    return parseJsonlDocument(draft.input).ok ? 'structured' : 'raw'
+  }
+
+  const setRunnerInputMode = (key: string, mode: RunnerInputMode) => {
+    setRunnerInputModes((previous) => ({ ...previous, [key]: mode }))
+  }
+
+  /** 结构化模式把参数写进首条记录；原始模式保留既有片段追加，不改用户原文形态。 */
+  const appendToInput = (draftKey: string | undefined, snippet: string, param?: RunnerParameter) => {
     if (!draftKey) return
+    const active = runnerDrafts.find((draft) => draft.key === draftKey)
+    if (active && param && runnerInputModeFor(active) === 'structured') {
+      const parsed = parseJsonlDocument(active.input)
+      if (parsed.ok) {
+        const document = ensureJsonlRecord(parsed.document)
+        const record = jsonlRecords(document)[0]
+        if (record) {
+          try {
+            const example = JSON.parse(`{${snippet}}`) as Record<string, unknown>
+            const next = updateJsonlRecord(document, record.id, { ...record.value, [param.name]: example[param.name] })
+            setRunnerDraft(draftKey, { input: serializeJsonlDocument(next) })
+            return
+          } catch {
+            // 老数据里的非法 default 不进入结构化原文；落到既有原文追加与校验。
+          }
+        }
+      }
+    }
     setRunnerDrafts((prev) =>
       prev.map((draft) => {
         if (draft.key !== draftKey) return draft
         const base = draft.input.trimEnd()
-        const joined = base
-          ? `${base}\n${snippet}`
-          : snippet
+        const joined = base ? `${base}\n${snippet}` : snippet
         return { ...draft, input: joined }
       }),
     )
@@ -1041,28 +1083,13 @@ export function SubmitPage() {
                 ) : (
                   <>
                 {deployIsYaml ? (
-                  <>
-                    {/* CodeMirror 6：真语法高亮 + 行号 + 横向滚动；语法错误按行列标行 */}
-                    <YamlEditor
-                      value={deployInput}
-                      onChange={setDeployInput}
-                      rows={4}
-                      aria-label="部署描述 YAML"
-                      title="deploy.input"
-                      error={lintPos}
-                    />
-                    {deployParse.error && deployInput.trim() ? (
-                      <p
-                        data-testid="deploy-yaml-error"
-                        data-state="error"
-                        role="alert"
-                        className="text-xs text-danger-text"
-                      >
-                        {deployParse.pos ? `第 ${deployParse.pos.line} 行第 ${deployParse.pos.col} 列：` : ''}
-                        {deployParse.error}
-                      </p>
-                    ) : null}
-                  </>
+                  <DeployYamlInput
+                    value={deployInput}
+                    onChange={setDeployInput}
+                    lintPos={lintPos}
+                    position={deployParse.pos}
+                    errorMessage={deployParse.error}
+                  />
                 ) : deployParamForm ? (
                   <>
                     {/* D-81：parameters 已声明 → 参数表单；enum_source: model_catalog 的参数出「下拉 + 自定义」 */}
@@ -1298,78 +1325,28 @@ export function SubmitPage() {
                     {nameIssue}
                   </p>
                 ) : null}
-                <div className="mt-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-2xs text-fg-3">
-                      Runner 输入{resolvedRunner ? `（${inputFormatLabel(resolvedRunner.input_format)}）` : ''} <span className="text-danger-text">*</span>
-                    </span>
-                    {/* 就地小按钮组（校验 / 格式化 / 压缩）：点按就地生效、行内报错；仅客户端 dry-run，最终以提交时服务端校验为准 */}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      data-testid={`input-validate-${index + 1}`}
-                      icon={<ListChecks className="size-3" aria-hidden />}
-                      onClick={() => validateDraftInput(draftIssues[draft.key] ?? [])}
-                    >
-                      校验输入
-                    </Button>
-                    {resolvedRunner?.input_format === 'jsonl' ? (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          data-testid={`input-format-${index + 1}`}
-                          icon={<AlignLeft className="size-3" aria-hidden />}
-                          onClick={() => rewriteJsonl(draft)}
-                        >
-                          格式化
-                        </Button>
-                      </>
-                    ) : null}
-                    {resolvedRunner?.placeholder ? (
-                      <Button
-                        size="sm" variant="ghost" data-testid={`input-${index + 1}-fill-example`}
-                        icon={<Wand2 className="size-3" aria-hidden />}
-                        onClick={() => fillExample(draft, resolvedRunner.placeholder ?? '')}
-                      >填入示例</Button>
-                    ) : null}
-                  </div>
+                {resolvedRunner ? (
                   <Field
-                    className="mt-1"
+                    className="mt-2"
                     error={issueFor(`task.runners[${index}].input`) ?? issueFor(`task.runners[${index}].runner`)}
                   >
-                    <JsonlEditor
+                    <RunnerInputEditor
+                      runner={resolvedRunner}
                       value={draft.input}
                       onChange={(next) => setRunnerDraft(draft.key, { input: next })}
-                      rows={4}
-                      aria-label={`runner ${index + 1} 输入`}
-                      testId={`jsonl-editor-${index + 1}`}
-                      placeholder={resolvedRunner?.placeholder?.split('\n')[0] ?? '{"dataset":"/data/gsm8k.jsonl","limit":200}'}
-                      title={`${draft.name.trim() || `runner ${index + 1}`} 的输入`}
-                      error={draftIssues[draft.key]?.[0] ? { line: draftIssues[draft.key]![0]!.line } : null}
+                      issues={draftIssues[draft.key] ?? []}
+                      serverError={issueFor(`task.runners[${index}].input`)}
+                      modelOptions={modelOptions}
+                      index={index + 1}
+                      draftName={draft.name}
+                      mode={runnerInputModeFor(draft)}
+                      onModeChange={(mode) => setRunnerInputMode(draft.key, mode)}
+                      onValidate={() => validateDraftInput(draftIssues[draft.key] ?? [])}
+                      onFormat={() => rewriteJsonl(draft)}
+                      onFillExample={() => fillExample(draft, resolvedRunner.placeholder ?? '')}
                     />
                   </Field>
-                  {/* 行内报错（行号 + 字段名 + 原因）：点一条跳到那一行；规则与服务端 D-67 一致 */}
-                  {(draftIssues[draft.key]?.length ?? 0) > 0 ? (
-                    <ul
-                      data-testid={`input-issues-${index + 1}`}
-                      role="alert"
-                      className="mt-1 flex flex-col gap-0.5 rounded-md border border-danger/25 bg-danger-weak px-2.5 py-1.5"
-                    >
-                      {(draftIssues[draft.key] ?? []).slice(0, 8).map((issue, issueIndex) => (
-                        <li key={`${issue.line}-${issue.field ?? issue.kind}-${issueIndex}`}>
-                          <span className="text-left text-2xs leading-[16px] text-danger-text">
-                            第 {issue.line} 行
-                            {issue.field ? <code className="mx-1 font-mono">{issue.field}</code> : null}· {issue.message}
-                          </span>
-                        </li>
-                      ))}
-                      {(draftIssues[draft.key]?.length ?? 0) > 8 ? (
-                        <li className="text-2xs text-danger-text">还有 {(draftIssues[draft.key] ?? []).length - 8} 条…</li>
-                      ) : null}
-                    </ul>
-                  ) : null}
-                </div>
+                ) : null}
               </div>
             )
           })}
@@ -1592,7 +1569,7 @@ export function SubmitPage() {
       <RunnerDrawer
         name={detailRunner}
         onClose={() => setDetailRunner(null)}
-        onCopyParam={(snippet) => appendToInput(activeDraft?.key, snippet)}
+        onCopyParam={(snippet, param) => appendToInput(activeDraft?.key, snippet, param)}
       />
     </>
   )

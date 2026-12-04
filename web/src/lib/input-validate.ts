@@ -67,7 +67,7 @@ function singleMultiLineJson(text: string): boolean {
 }
 
 /**
- * 逐行校验 JSONL 输入。空行跳过；每行必须是一个 JSON 对象（一条记录）。
+ * 逐行校验 JSONL 输入。空行与 # 注释跳过；其余每行必须是一个 JSON 对象（一条记录）。
  * `parameters` 为空（yaml/text 或未声明参数）时只做语法校验。
  */
 export function validateJsonlInput(text: string, parameters: RunnerParameter[]): InputIssue[] {
@@ -89,7 +89,7 @@ export function validateJsonlInput(text: string, parameters: RunnerParameter[]):
   for (let index = 0; index < lines.length; index += 1) {
     const raw = lines[index] ?? ''
     const lineNo = index + 1
-    if (!raw.trim()) continue
+    if (!raw.trim() || raw.trimStart().startsWith('#')) continue
 
     let record: unknown
     try {
@@ -197,7 +197,7 @@ export function formatJsonl(text: string): JsonlRewriteResult {
   }
   let keptInvalid = 0
   const out = text.split('\n').map((raw) => {
-    if (!raw.trim()) return raw
+    if (!raw.trim() || raw.trimStart().startsWith('#')) return raw
     try {
       return stringifyOneLine(JSON.parse(raw))
     } catch {

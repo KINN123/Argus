@@ -79,6 +79,7 @@ Argus 是**对内工具**，以下事项已由团队裁决，本文按结论描�
 | **2.0.9** | 2026-12-02 | **D-84：手动跳过单个 runner（含 `preparing` / `running`）**：此前一个 runner 卡住（等不到的 metrics 上报、死循环、被测服务抖动）只能取消整个 Task，前面跑完的结果全部作废。新增 `POST /tasks/{id}/runners/{seq}/skip`（operator+）：runner 状态机加两条边 `preparing → skipped` / `running → skipped`（Command `Skip`，终态，释放租约），`status_reason` 加第三个取值 `manual_skip`；Task 结局判定里 `skipped` 本就不计入 `executed`，被跳过的 runner 不影响成败；`role: clean` 不可跳（收口动作）。`running` 的要先 foreground 删 Job 再落终态（与 watchdog 超时路径同款）。审计 `runner.skip`。用户裁决 2026-12-01：运行中的也能跳 |
 | **2.0.10** | 2026-12-02 | **D-85：常驻 mock 换代 GPT-Zero + 模型名解耦**（内网 0.5.0 部署翻车复盘：服务不通 + `model_name=mock-llm 不在 /models 列表里`）：① chart 内置常驻 mock（`mockLlm` 块）实现从 tools/mock-llm（Go，单模型 `mock-llm`、零时延语义）换代为 **GPT-Zero**（上游 `Potterluo/GPT-Zero`，Apache-2.0）——OpenAI Chat/Responses + Anthropic Messages 三协议、真实 TTFT/TPOT/并发排队/prefix-cache/vLLM 风格 `/metrics`，SLA/压测类 runner 离线跑出有意义结果；**镜像自建**：`argus-mock-llm` 由 release.yml 发版期从上游仓直链构建（ref 钉在 `deploy/docker/mock-llm-upstream.ref`，不 fork 不 vendor，参数/环境变量保持上游 `GPTZERO_*` 口径）；② **平台契约收窄为 Service 名+端口**（`mock-llm:18080` 不变），容器端口/探活路径参数化（`mockLlm.port` / `healthPath`，gpt-zero 缺省 8090 + `/health`），新增 `extraEnv`；③ **mock-deploy 不再预填模型名**（1.2.3：留空 = Runner 取 `/models` 首项）——模型列表属于 mock 实现，不属于平台契约；④ tools/mock-llm 职责收窄为故障注入 fixture（e2e `mock-llm-*` 与被测服务 chart 专用）。**版本闸教训**：#187 只改 runner.yaml 默认值没升 version——Task 钉 `name@version`、retry 不重解析 runner、同版本不同内容撞注册闸；改内容必须同步升版本 |
 | **2.0.11** | 2026-12-02 | **D-86：Runner /tmp 上限可配，默认 20Gi**——`/tmp` emptyDir 上限从 256Mi 编译期常量改为 `AG_RUNNER_TMP_SIZE_LIMIT`（config → executor.Options → 渲染，非法值渲染期拒绝），默认放宽到 20Gi。起因：2026-12-02 SHW5，agentx 解 2.1GB 语料 9 分钟写满 256Mi，kubelet 以 Evicted 驱逐 Pod；chart 的 `tmpSizeLimit` 只作用于控制面 Pod，运维此前无法在不换二进制的情况下调整 Runner 侧上限 |
+| **2.0.12** | 2026-12-04 | **D-88：通用 Runner JSONL 输入双模式**——提交页提供软换行原文编辑器与通用 schema 驱动结构化表单；提交仍是同一个 `runners[].input` 原始字符串，Agent / CLI / API / Runner 与服务端 dry-run、D-67 校验职责均不变 |
 
 ---
 
@@ -1020,7 +1021,7 @@ Manifest 只描述评测意图、输入和执行环境。**不允许在 Manifest
 | `runners[]` | runner 列表（仅 test / 可选显式 pre_check）；严格串行执行 |
 | `runners[].name` | 可选（D-78）；缺省按解析出的注册表 Runner 名派生执行行名（重名追加序号，避开用户显式名与注入行保留名）；显式给名时同一 Task 内唯一，用于报告、日志定位与 UI 展示 |
 | `runners[].runner` / `version` | 必填；必须命中已注册的白名单组合（`role: deploy/clean` 不可引用——它们由平台自动注入） |
-| `runners[].input` | **输入原文**（该 runner 输入框的内容，JSONL / YAML 按 `input_format`）。平台校验后落盘为输入文件；平台运行时 argv 为空 |
+| `runners[].input` | **输入原文**（JSONL / YAML 按 `input_format`；Web 的通用 JSONL 双模式只改变编辑方式，D-88）。平台校验后落盘为输入文件；平台运行时 argv 为空 |
 | `runners[].execution.profile` | 必填；引用已登记的 Execution Profile |
 | `runners[].on_failure` | `continue` / `abort_task`，默认 `continue`；**不能弱化** `runner.yaml.on_failure`（§7.3） |
 | `runners[].timeout_seconds` | 可选；覆盖平台默认 runner 超时（§6.6） |
@@ -1133,7 +1134,7 @@ task:
 | Task 详情 | 状态流转时间线 + **runner 管道时间线**（串行链路：deploy → pre_check → tests → clean，逐节点展开）、attempt 切换、输入快照 |
 | 报告查看 | 渲染 `result.json` 的指标表格（按 `labels` 分组）、`report.md`、产物下载；产物清单只在结果页（D-64 沿用） |
 | 日志查看 | 只读，按 runner 与 attempt 定位；部署 Pod 日志在 deploy 节点下按 Pod 分页签，标注"测试期间仍在追加" |
-| 提交 Task | **一张卡片两个形态**：部署（填 Genet YAML）XOR 外接（填 `url` / `model_name` / `model_path`）；每个 runner 一个输入框（按 `input_format` 占位）；平台不渲染表单、不预填（照上次配置再来一次除外，D-62） |
+| 提交 Task | **一张卡片两个形态**：部署（填 Genet YAML）XOR 外接（填 `url` / `model_name` / `model_path`）；通用 JSONL runner 输入提供软换行原文 / schema 驱动结构化双模式（D-88），不预填参数值（照上次配置再来一次除外，D-62） |
 | 环境变量与凭据 | **Task 级填一次**，注入该 Task 全部 runner（§12.4） |
 | 部署状态展示 | 读最新 `deploy-state.json`：`phase` / 水位 / 已等待时长 / Pod 清单；不展示位次（D-46） |
 | Runner 目录 | 浏览已注册 Runner、角色、版本、`input_format`、参数说明、exports/consumes |
@@ -1153,7 +1154,7 @@ task:
 
 - 前端为 SPA，直连同一套 REST API，**不引入独立 BFF**。
 - 状态推送使用 SSE 订阅 `/tasks/{id}/events`：`seq` 单调、`Last-Event-ID` 续传、不是日志通道（G-14）。
-- 新 Runner 上线无需改前端：提交框是文本输入框，参数说明由 `runner.yaml` 只读展示，指标展示由 `result.json` 结构驱动。
+- 新 Runner 上线无需改前端：通用 JSONL 输入提供原文 / 结构化双模式，表单只由 `runner.yaml.parameters` 驱动（D-88），不按 Runner 名手写专属或嵌套业务表单；参数说明由 `runner.yaml` 只读展示，指标展示由 `result.json` 结构驱动。
 - 鉴权与 API 完全一致；Web 用户走团队统一身份源 + Argus 自建 OIDC client（D-48/D-51 沿用）。
 
 ### 11.5 Agent 亲和性清单（v2）
@@ -1682,7 +1683,7 @@ placeholder: |
 | D-18 | SSH / Docker 主机运行是平台外运行方式 | §6.2、§6.4、§13.1 |
 | D-19 | K8s 全节点可访问同一 NFS，产物直落最终路径 | §6.8 |
 | 🗙 D-20 | v1：参数以 argv 传递、无 `/workspace/input`。**v2 已取代（见 D-66）：业务输入走输入文件 + `AG_PARAMS_FILE`，argv 恒空** | §5.3、§6.8、附录 B |
-| 🗙 D-21 | v1：平台不渲染、不校验参数（文档语义）。**v2 部分取代（见 D-67）：平台对 jsonl 做类型 + required 结构校验；范围/枚举/跨字段仍归 Runner；UI 仍不渲染表单** | §5.4、附录 C |
+| 🗙 D-21 | v1：平台不渲染、不校验参数（文档语义）。**v2 部分取代（见 D-67 / D-88）：平台对 jsonl 做类型 + required 结构校验，UI 提供通用 schema 驱动的原文 / 结构化双模式；范围/枚举/路径/跨字段仍归 Runner，Runner 专属手写或嵌套业务表单仍不做** | §5.4、§11.2、§11.4、附录 C |
 | D-22 | 任何运行环境都不 build | §5.5、§6.2、附录 C |
 | D-23 | Pre-Check 不是独立概念，是 `role: pre_check` 的普通 runner | §3、§5.11、§7.4、§10.1 |
 | D-24 | 环境变量是提交粒度（v1 Run 级 → v2 Task 级），填一次全链生效 | §10.1、§12.4、附录 C |
@@ -1756,4 +1757,5 @@ placeholder: |
 | **D-85** | **常驻 mock 换代 GPT-Zero；平台契约只留 Service 名+端口，模型名彻底解耦**：内网 0.5.0 部署两条链一起断——`mockLlm.enabled: false` 时 namespace 里没有 mock-llm 服务（runner Job `curl: (6) Could not resolve host`），部署侧只能用 `extraObjects` 手搭 gpt-zero 旁路；而 mock-deploy 预设钉死 `AG_ENDPOINT_MODEL`（旧 Go mock 的模型名 `mock-llm`、#187 换成 gpt-zero 的 `deepseek-r1`，两头都断），对端 `/models` 一对上就 `DEPLOY_FAILED: model_not_found`。裁决：① 常驻 mock 实现换代 **GPT-Zero**（上游 `Potterluo/GPT-Zero`，Apache-2.0；**镜像 `argus-mock-llm` 由 release.yml 发版期从上游仓直链构建**，ref 钉在 `deploy/docker/mock-llm-upstream.ref`——上游本就同队维护，不 fork 不 vendor、无漂移风险，参数/环境变量保持上游 `GPTZERO_*` 口径；三协议 + 真实 TTFT/TPOT/并发排队/prefix-cache/vLLM 风格 `/metrics`，SLA/压测离线可跑；镜像非 root UID 10001 与既有 securityContext 对齐；只读根文件系统补 /tmp、/data emptyDir）；② **平台契约 = Service 名 `mock-llm` + 端口 `18080`**，容器端口/探活路径（8090 + `/health`）是实现细节，走 `mockLlm.port` / `mockLlm.healthPath`，NetworkPolicy 放行跟随 Pod 端口；③ mock-deploy **不预填模型名**（1.2.3：留空 = 取 `/models` 首项，exist-deploy 镜像 1.0.1 已有该行为）——模型列表属于 mock 实现，钉任何默认值都会在换实现时断；**已填的模型名也不校验 /models**（exist-deploy 1.0.2 用户裁决 2026-12-02：不是所有服务都实现 `/models`，校验会把「服务正常、只是没这个端点」误判成 `DEPLOY_FAILED`——内网 t-20261202-7D41 即此；探测 404 按分支处置：已填 = 视为就绪 + WARN（可用性归 pre_check），未填 = 快速失败并提示填名，不白等窗口）；④ tools/mock-llm（Go）不删，职责收窄为**故障注入 fixture**（e2e `mock-llm-*` 变体 + 被测服务 chart `deploy/charts/mock-llm`），gpt-zero 无故障注入、不承接该职责；⑤ **mock-deploy 恢复独立镜像独立版本线**（`argus-runner-mock-deploy`，1.2.5 起解除 D-80「同镜像」约束）：mock 仅仅只是预填，共享镜像让两边版本互相绑架——exist-deploy 每次内容变更都牵动 mock 重发 + 内网重建 ConfigMap（1.2.3→1.2.4→1.2.5 连锁即痛点），且 mock 的预设语义（AG_MODEL_PATH 缺省）会漏进通用 runner 契约。逻辑拷贝自 exist-deploy 按预设裁剪（无 `--list-models`——那是目录服务 D-81 的职责）；行为矩阵以 exist-deploy README 为权威对齐，`registry_test` 断言镜像必须独立（防回退）。**⑤ 附带**：mock-deploy 预填 `AG_MODEL_PATH=/models/Qwen3-32B`（env 缺省 + placeholder 示例）——下游 aisbench-*/aiperf 靠它找 tokenizer 数 token，缺了会去连 HuggingFace（内网 t-20261202-13QR 的 TokenizerError 即此）；exist-deploy 同步支持 Task env `AG_MODEL_PATH` 兜底（参数优先，无声明缺省）。**不做**：把常驻 mock 的 Service 端口迁到 8090（全链引用面改动大、零收益）；给 mockLlm 块加故障注入（那是 fixture 的职责，混进来两头不讨好）；把上游代码 fork/vendor 进仓（同队维护的上游，直链钉 ref 足够，fork 只会制造第二份真相）。**配套版本闸**：runner.yaml 内容变更（含 description）必须同步升 version——Task 钉 `name@version`、retry 不重解析、同版本不同内容撞注册闸（#187 反例） | §9.1、views/06、impl/execution、deploy/docker（release.yml / build-push.ps1 / mock-llm-upstream.ref）、deploy/charts/argus `mockLlm`、skills/argus-local-dev |
 | **D-86** | **Runner /tmp emptyDir 上限可配，默认从 256Mi 放宽到 20Gi**：上限原是执行器编译期常量（`render.go` 的 `tmpSizeLimit`），chart values 的 `tmpSizeLimit` 只作用于控制面 Pod 自己的 `/tmp`，运维无法在不换二进制的情况下调整 Runner 侧。2026-12-02 SHW5：agentx runner 解 2.1GB 语料在 `/tmp` 落中间文件，9 分钟写满 256Mi，kubelet 以 `Evicted` 驱逐 Pod（`Usage of EmptyDir volume "tmp" exceeds the limit`），Task 失败。现改为 `AG_RUNNER_TMP_SIZE_LIMIT`（`internal/config` 唯一入口 → `executor.Options` → 渲染；空值回退环境变量再回默认；非法 quantity 渲染期拒绝，§3.4 口径），默认 20Gi。emptyDir 上限是写满才占用的护栏而非预留，放宽不常驻耗资源；控制面 chart 的 `tmpSizeLimit` 语义不变 | execution §2.1、views/06 §3.3、impl/control-plane.md C-11 |
 | **D-87** | **产物目录去 Attempt 化、去数字序号化**：重新提交已经是新 Task，新 Task 不再生成 `attempts/<n>/` 与 `runners/<seq>/` 用户目录。落盘统一为 `input/<runner>/`、`runners/<runner>/`、`exports/<runner>.exports.env`、`deploy-state.json`；`<runner>` 为可读执行名 + 防碰撞短哈希，`seq` 仅保留作内部 API / DB 定位。zip 将 `result.*` 提升至包顶 `result/<runner>/`。旧 `attempts/<n>/...` 与 attempt 级端点只读兼容，UI 不显示 Attempt 或 `#seq` 标识 | §6.8、§8.1、views/02/03/04/05/06/07、impl/execution.md、impl/web-and-delivery.md、openapi.yaml |
+| **D-88** | **通用 Runner JSONL 输入采用原文 / 结构化双模式**：`input_format: jsonl` 的 `runners[].input` 在 Web 提交页由软换行原文编辑器或 `runner.yaml.parameters` 驱动的结构化表单编辑，提交始终是同一个原始字符串；Agent / CLI / API / Runner 不变，服务端 dry-run 与 D-67 类型/required 校验职责不变。结构化模式支持多记录且保序，`required: true` 字段默认显示、其余声明字段手动添加，object/array 仅提供通用 JSON 子编辑器；不自动注入 `default`，不解析范围/枚举/路径/跨字段等业务语义。未知字段、注释、空行、未编辑记录不得丢失，非法原文不得静默转换；无 `parameters` 时不猜测 required。新 Runner 无需改前端，不做 Runner 专属手写或嵌套业务表单 | §10.1、§11.2、§11.4、views/01、impl/web-and-delivery.md |
 

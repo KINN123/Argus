@@ -13,13 +13,13 @@ import CodeMirror, {
 import { json } from '@codemirror/lang-json'
 import { Check, Copy, FileJson } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { editorAutoHeight, editorContentLines, useEditorAutoGrow } from '@/lib/editor-autogrow'
+import { editorAutoHeight, editorAutoHeightFromContent, editorContentLines, useEditorAutoGrow } from '@/lib/editor-autogrow'
 
 /**
  * JSONL 编辑器 —— 与 YamlEditor 同一套 CodeMirror 6 架构（用户 2026-11-12：
  * jsonl 输入框样式/校验体验对齐 YAML）。
  *
- * 与 textarea 的差别：真语法高亮（@codemirror/lang-json）+ 行号 + 横向滚动 +
+ * 与 textarea 的差别：真语法高亮（@codemirror/lang-json）+ 行号 + 软换行 +
  * 错误行标注（红波浪 / gutter 圆点 / 整行淡红底 + 自动滚过去）。
  *
  * `error` 由页面层的 jsonl 校验（lib/input-validate，D-67）给出：取**第一条 issue 的
@@ -193,21 +193,36 @@ export function JsonlEditor({
   const viewRef = useRef<EditorView | null>(null)
   const [mounted, setMounted] = useState(false)
   const boxRef = useRef<HTMLDivElement | null>(null)
-  // 高度随内容自动长（封顶半屏），用户拖过就以用户为准 —— 机制见 lib/editor-autogrow
-  const autoHeight = useMemo(() => editorAutoHeight(rows, editorContentLines(value, rows)), [rows, value])
+  // 软换行后按 CodeMirror 实际内容高度增长；尚未测量时先沿用逻辑行估算。
+  const [measured, setMeasured] = useState<{ content: number; chrome: number } | null>(null)
+  const autoHeight = useMemo(() => {
+    if (measured) return editorAutoHeightFromContent(rows, measured.content, measured.chrome)
+    return editorAutoHeight(rows, editorContentLines(value, rows))
+  }, [measured, rows, value])
   useEditorAutoGrow(boxRef, autoHeight)
   const [cursor, setCursor] = useState({ line: 1, col: 1 })
   const [copied, setCopied] = useState(false)
 
+  const syncMeasuredHeight = (view: EditorView) => {
+    const box = boxRef.current
+    const content = Math.ceil(view.contentHeight)
+    const chrome = box ? Math.max(0, Math.ceil(box.offsetHeight - view.dom.offsetHeight)) : 0
+    setMeasured((previous) =>
+      previous?.content === content && previous.chrome === chrome ? previous : { content, chrome },
+    )
+  }
+
   const extensions = useMemo(
     () => [
       json(),
+      EditorView.lineWrapping,
       JSONL_KEYMAP,
       jsonlDiagField,
       jsonlErrorDecorations,
       jsonlErrorGutter,
       JSONL_THEME,
       EditorView.updateListener.of((update) => {
+        if (update.docChanged || update.geometryChanged) syncMeasuredHeight(update.view)
         if (!update.selectionSet && !update.docChanged) return
         const head = update.state.selection.main.head
         const line = update.state.doc.lineAt(head)
@@ -311,6 +326,7 @@ export function JsonlEditor({
           onCreateEditor={(view) => {
             viewRef.current = view
             setMounted(true)
+            window.requestAnimationFrame(() => syncMeasuredHeight(view))
           }}
         />
       </div>

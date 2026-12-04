@@ -11,8 +11,8 @@
     "prebuild": "node scripts/sync-spec.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-        "test": "playwright test",
-    "test:fast": "playwright test tests/ui-smoke.spec.ts tests/roles.spec.ts tests/client-contract.spec.ts tests/ux-submit.spec.ts tests/ux-navigation.spec.ts tests/ux-clarity.spec.ts",
+    "test": "playwright test",
+    "test:fast": "playwright test tests/ui-smoke.spec.ts tests/roles.spec.ts tests/client-contract.spec.ts tests/ux-submit.spec.ts tests/ux-navigation.spec.ts tests/ux-clarity.spec.ts tests/jsonl-records.spec.ts tests/ux-runner-input-editor.spec.ts tests/ux-editor-previews.spec.ts",
     "typecheck": "tsc -b"
   },
   "dependencies": {
@@ -26,6 +26,7 @@
     "@tanstack/react-table": "^8.21.3",
     "@uiw/react-codemirror": "^4.25.12",
     "clsx": "^2.1.1",
+    "lossless-json": "^4.3.4",
     "lucide-react": "^1.68.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

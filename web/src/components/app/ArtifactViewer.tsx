@@ -311,7 +311,7 @@ export function ArtifactPreviewBody({
             <Banner tone="warn" title="不是合法 JSON，按文本展示">
               {parseError}
             </Banner>
-            <pre className="max-h-[24rem] overflow-auto rounded-md bg-terminal px-3 py-2 font-mono text-2xs leading-[18px] text-log-muted">
+            <pre className="max-h-[24rem] overflow-auto rounded-md border border-line-soft bg-surface px-3 py-2 font-mono text-2xs leading-[18px] text-fg-2">
               {content.text}
             </pre>
           </div>
@@ -321,9 +321,8 @@ export function ArtifactPreviewBody({
         <div
           data-testid="artifact-json-tree"
           className={cn(
-            // 与 LogViewer/文本类产物同一块终端底（issue 反馈：result.json 的浅灰底和
-            // 输入/jsonl 的黑底割裂）；树的可折叠交互保留，键值着色沿用暗底语义色。
-            'overflow-auto rounded-md bg-terminal px-3 py-2',
+            // JSON 是结构化数据而非终端日志：浅色表面 + 细边框，键值沿用控制面语义色。
+            'overflow-auto rounded-md border border-line-soft bg-surface px-3 py-2',
             stretch ? 'h-full' : 'max-h-[26rem]',
           )}
         >

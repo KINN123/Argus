@@ -25,6 +25,9 @@ test('在列表末尾添加 Runner：新增后定位并聚焦新行', async ({ p
 
 test('示例是直接动作；说明性常驻文案退出页面', async ({ page }) => {
   await expect(page.getByTestId('deploy-fill-example')).toHaveText('填入示例')
+  // 示例是原始 JSONL 的显式动作；结构化模式不显示。
+  await expect(page.getByTestId('input-1-fill-example')).toHaveCount(0)
+  await page.getByTestId('input-mode-1').getByRole('button', { name: '原始 JSONL' }).click()
   await expect(page.getByTestId('input-1-fill-example')).toHaveText('填入示例')
   await expect(page.locator('[data-testid="deploy-example"]')).toHaveCount(0)
   await expect(page.locator('[data-testid="input-1-example"]')).toHaveCount(0)

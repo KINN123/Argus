@@ -29,15 +29,15 @@ pnpm typecheck  # 只跑 tsc -b
 测试与审计（都走 mock，不依赖后端）：
 
 ```bash
-pnpm run test:fast                             # PR 门禁快档：38 条 / ~1.5m（CI 同款）
-pnpm run test                                  # 全量 158 条（夜间 web-regression 同款；自动起 dev server）
+pnpm run test:fast                             # PR 门禁快档：55 条 / ~1.5m（CI 同款）
+pnpm run test                                  # 全量 203 条（夜间 web-regression 同款；自动起 dev server）
 node tests/ui-audit.mjs                        # UI 规范审计：P0 > 0 退出码 1（需先 pnpm dev）
 UI_AUDIT_PHASE=before node tests/ui-audit.mjs  # 改前基线 → .data/ui-audit/before/
 DEMO_BASE=http://127.0.0.1:8133 node tests/layout-audit.mjs   # 外壳坐标 DOM 实测（先 build 再 preview）
 ```
 
 门禁分层：**PR 上只跑快档**（主流程冒烟 / 角色矩阵 / 请求契约 / 提交写路径 / 深链与命令面板 / 版面纪律——
-`package.json` 的 `test:fast` 是唯一清单）；全量 158 条回归由 `.github/workflows/web-regression.yml`
+`package.json` 的 `test:fast` 是唯一清单）；全量 203 条回归由 `.github/workflows/web-regression.yml`
 每天夜间 + main push + 手动触发跑，不阻塞 PR。快档漏掉、夜间抓到的回归照样要修。
 
 真后端用例（`tests/real-api.spec.ts`，需控制面可访问）：
@@ -69,7 +69,7 @@ src/
 │   │               #     + shadcn/（sidebar / sheet / tooltip / separator）
 │   └── app/        # 外壳（AppShell / AppSidebar / SiteHeader / CommandMenu）、页面块（PageHeader / KpiCard /
 │                   #     TasksTable / TaskResultView / RunnerResultPanel / LogViewer / DeployLogsPanel / EventTimeline /
-│                   #     RunnerDrawer / RunnerParamForm / ArtifactViewer / FormErrorSummary / StatusBadge）
+│                   #     RunnerDrawer / RunnerParamForm / RunnerStructuredInput / RunnerInputEditor / DeployYamlInput / ArtifactViewer / FormErrorSummary / StatusBadge）
 ├── hooks/          # useAsync（三态数据）useInterval（可见时才轮询）useTaskEvents（SSE）useLogTail useFollowScroll
 │                   # useIdentity useDebouncedValue use-mobile
 ├── lib/            # status（状态 → 中文 / 语义色 / 进度口径）error-copy（错误码 → 人话）roles utils artifact-groups …

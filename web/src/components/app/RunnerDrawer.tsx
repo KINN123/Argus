@@ -22,7 +22,7 @@ export function RunnerParamTable({
   copyTestId = 'copy-param',
 }: {
   parameters: RunnerParameter[]
-  onCopy?: (snippet: string) => void
+  onCopy?: (snippet: string, param: RunnerParameter) => void
   copyTestId?: string
 }) {
   const [copied, setCopied] = useState<string | null>(null)
@@ -69,7 +69,7 @@ export function RunnerParamTable({
                       aria-label={`复制参数 ${param.name}`}
                       title={`把 ${snippet} 加进输入框`}
                       onClick={() => {
-                        onCopy(snippet)
+                        onCopy(snippet, param)
                         setCopied(param.name)
                         window.setTimeout(() => setCopied((prev) => (prev === param.name ? null : prev)), 1500)
                       }}
@@ -93,26 +93,25 @@ export function RunnerParamTable({
   )
 }
 
-/** jsonl 参数片段（复制进输入框用）：`"name": <default|按类型的示例值>`。 */
+/** jsonl 参数片段（复制进输入框用）：`"name": <default|按类型的示例值>`，键和字符串值均正确转义。 */
 function jsonlSnippet(param: RunnerParameter): string {
-  const fallback = (): string => {
+  const fallback = (): unknown => {
     const type = (param.type ?? 'string').trim()
-    if (type === 'boolean') return 'true'
-    if (type === 'integer' || type === 'number') return '1'
-    if (type === 'array') return '[]'
-    if (type === 'object') return '{}'
-    return '"value"'
+    if (type === 'boolean') return true
+    if (type === 'integer' || type === 'number') return 1
+    if (type === 'array') return []
+    if (type === 'object') return {}
+    return 'value'
   }
-  const value =
-    param.default == null ? fallback() : typeof param.default === 'string' ? `"${param.default}"` : String(param.default)
-  return `"${param.name}": ${value}`
+  const value = param.default == null ? fallback() : param.default
+  return `${JSON.stringify(param.name)}: ${JSON.stringify(value)}`
 }
 
 /**
  * Runner 详情抽屉（只读）：参数 schema、env 声明、placeholder、exports/consumes、镜像与 entry。
  *
  * **一个组件两处用**（`/runners?open=` 与提交页 runner 行的「详情」）：
- * 内容只写一份，差别只在 `onCopy` —— 给了就把片段追加进输入框，没给就复制到剪贴板。
+ * 内容只写一份，差别只在 `onCopy` —— 给了就加入当前输入（结构化写字段、原文追加片段），没给就复制到剪贴板。
  */
 export function RunnerDrawer({
   name,
@@ -121,14 +120,14 @@ export function RunnerDrawer({
 }: {
   name: string | null
   onClose: () => void
-  onCopyParam?: (snippet: string) => void
+  onCopyParam?: (snippet: string, param?: RunnerParameter) => void
 }) {
   const detail = useAsync(() => (name ? api.getRunner(name) : Promise.resolve(null)), [name])
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
 
-  const copy = (snippet: string) => {
+  const copy = (snippet: string, param?: RunnerParameter) => {
     if (onCopyParam) {
-      onCopyParam(snippet)
+      onCopyParam(snippet, param)
       setCopiedKey(snippet)
       window.setTimeout(() => setCopiedKey((prev) => (prev === snippet ? null : prev)), 1500)
       return

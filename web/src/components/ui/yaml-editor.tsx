@@ -11,7 +11,7 @@ import CodeMirror, {
   keymap,
 } from '@uiw/react-codemirror'
 import { yaml } from '@codemirror/lang-yaml'
-import { Check, Copy, FileCode } from 'lucide-react'
+import { Check, Copy, FileCode, Maximize2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { editorAutoHeight, editorContentLines, useEditorAutoGrow } from '@/lib/editor-autogrow'
 
@@ -56,6 +56,8 @@ export interface YamlEditorProps {
   hint?: string
   /** YAML 解析错误位置：给了就把该行/该列标成错误并滚过去 */
   error?: YamlEditorError | null
+  /** 可选展开动作；由调用方决定弹窗内容，避免编辑器内部复制状态。 */
+  onExpand?: () => void
 }
 
 /* ================================================================ 错误标注（lint 呈现） */
@@ -199,6 +201,7 @@ export function YamlEditor({
   title,
   hint,
   error = null,
+  onExpand,
 }: YamlEditorProps) {
   const viewRef = useRef<EditorView | null>(null)
   const [mounted, setMounted] = useState(false)
@@ -291,6 +294,17 @@ export function YamlEditor({
         <span className="ml-auto shrink-0 text-2xs tabular-nums text-fg-3" data-testid="yaml-editor-cursor">
           第 {cursor.line} 行，第 {cursor.col} 列
         </span>
+        {onExpand ? (
+          <button
+            type="button"
+            onClick={onExpand}
+            aria-label="展开 YAML 编辑器"
+            data-testid="yaml-editor-expand"
+            className="inline-flex size-8 shrink-0 items-center justify-center rounded-sm text-fg-3 transition-colors hover:bg-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          >
+            <Maximize2 className="size-3.5" aria-hidden />
+          </button>
+        ) : null}
         <button
           type="button"
           onClick={() => void copyValue()}

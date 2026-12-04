@@ -62,7 +62,7 @@ web/
 - **列表**：自己的令牌（`GET /api/v1/tokens`），每行显示 name、`preview`（等宽）、创建 / 到期 / 最近使用、状态徽标（已吊销 err / 已过期 warn）；**手动刷新**（ghost「刷新」按钮重拉，不自动轮询——与"列表不自动刷新"的平台行为约定一致）；
 - **吊销**：`dangerGhost` 两段确认（先「吊销」→ 3s 内点「确认吊销」，失焦复原），成功后 toast「使用它的 Agent / CLI 会立即收到 401」并重拉列表。
 
-覆盖自检（§11.2 P0）：列表 ✅、统一结果工作区 ✅、三格式结果 ✅、Runner / 服务 Pod 日志 ✅、单输入框提交 ✅、Runner 目录 ✅、取消与修改后重新提交（新 Task）✅、环境信息 ✅、**访问令牌（用户下拉）✅**。看板为 P1（§11.4），路由保留、导航项按 `flags.board` 隐藏。
+覆盖自检（§11.2 P0）：列表 ✅、统一结果工作区 ✅、三格式结果 ✅、Runner / 服务 Pod 日志 ✅、Runner JSONL 双模式提交（D-88）✅、Runner 目录 ✅、取消与修改后重新提交（新 Task）✅、环境信息 ✅、**访问令牌（用户下拉）✅**。看板为 P1（§11.4），路由保留、导航项按 `flags.board` 隐藏。
 
 ### 2.1 Task 详情：一个结果工作区，按 Runner 组织一切
 
@@ -196,14 +196,17 @@ const onFrame = (e: Envelope) => {
 
 | 控件 | 实现 | 明确不做 |
 |---|---|---|
-| runner 输入框 | 每个 runner 一个 `textarea`（等宽 12.5px / 1.7 行高 / `resize:none` / 随内容 104–360px 增高），`placeholder` 取 `runner.placeholder`（与 `input_format` 同格式，D-67）；下方静态提示"公共参数（`AG_SERVED_*`）由平台经环境变量注入，不需要写在输入里" | 不渲染表单、不做类型/必填/枚举校验、不预填；前端**不做** jsonl 结构校验（那是提交校验器的职责，dry-run 统一给行号级错误） |
+| runner JSONL 输入（D-88） | 每个 runner 仍只有一个 `input` 原始字符串，以「原文 / 结构化」分段切换；`placeholder` 取 `runner.placeholder`（与 `input_format` 同格式，D-67）；下方静态提示"公共参数（`AG_SERVED_*`）由平台经环境变量注入，不需要写在输入里" | 不新增提交字段，不自动注入 `default`，不按 Runner 名写专属表单；Agent / CLI / API / Runner 契约不变 |
+| JSONL 原文模式 | CodeMirror 6（等宽 12.5px / 1.7 行高），开启**软换行**（仅视觉折行，不插入换行）；按实际渲染内容增高、封顶 50vh，用户手动调高后优先用户高度；保留语法高亮、逻辑行号、错误标行与即时语法/类型/required 校验。「校验输入 / 格式化 / 填入示例」只在此模式显示，格式化失败行原样保留 | 前端校验不替代服务端 dry-run；不做范围/枚举/路径/跨字段等业务语义校验 |
+| JSONL 结构化模式 | 按 `parameters` 生成多记录编辑器，新增、删除、编辑时保持记录顺序；`required: true` 字段默认显示，optional 字段手动添加，object/array 只用通用 JSON 子编辑器。桌面普通参数两列且字段名与控件同行，Runner `description` 由参数名后的问号 Tooltip 展示（支持悬停与键盘聚焦），只有错误就地向下展开，窄屏收为单列。以原文为权威，仅重写被编辑记录；未知字段、注释、空行与未编辑记录无损保留，非法原文标错且不得静默转换，无法安全映射时禁止切入结构化模式并提示；无 `parameters` 时不从样例或现有记录猜 required | 不递归生成嵌套业务表单，不把默认值写入未编辑记录；服务端 dry-run 与 D-67 校验职责不变 |
+| Runner 输入 / 部署 YAML 展开 | 复用文件预览的 `Dialog size="xl"`，展开后只保留弹窗内一份编辑器。结构化模式使用记录行 × 参数列的可编辑表格，列宽按类型设下限、超出横向滚动，支持添加可选列与逐行增删改；原始 JSONL 使用同一原文编辑器并可直接粘贴/输入。服务部署 YAML 同样支持大窗编辑并保留行号与错误定位。关闭后焦点回到展开按钮 | 不生成第二份提交状态，不改变 `input` 原文契约；表格空单元格不自动写入空字符串、0 或默认值 |
 | 照上次配置 | `?from=<task_id>` 时用 `GET /tasks/{id}/manifest` 回填最近一次 Task 的 runner 组合与 `input` **原文**（§11.2 唯一允许的预填：填的是上一次的输入） | 不推导、不合并、不"智能补全" |
 | Task `env` | 行编辑器（key / value / 删除 / + 一行），明文可回显可编辑；**Task 级填一次，注入全部 runner**（§12.4） | 不脱敏、不折叠（§12.4 裁决） |
 | `secrets` | key 输入 + 下拉，选项来自 `GET /secrets`，只显示 **名称与说明**；无可选项时给"去登记"文案（仅 admin 可见） | 不回显值、不提供"新建 Secret"内联表单（登记是 admin 独立页） |
 | 服务来源（① 卡，**部署 XOR 已有服务**，§10.1） | Segmented「平台部署 / 已有服务」显式互斥；平台部署 = deploy runner 下拉（runner 引用，Genet 部署描述原样作为其输入，平台不解析）+ 当前 runner 的版本 / input_format / clean 注入声明；已有服务 = `url` / `model_name` / `model_path` 三字段 | 两形态**互斥**（都填/都不填提交被拒），切换时**保留**各自草稿不清空；不提供第三种"既部署又手填"；**空白 YAML 显示中性"尚未填写"，不显示"语法有效 / 配置有效"**——语法有效与配置完整分开表达（#111） |
 | `precheck` | `auto` / `off` 分段 + 显式对象（折叠区） | 不替用户判定"该不该开" |
 | 提交检查区（④ sticky 页脚） | 三枚检查 chip：服务来源（已就绪 / 未完成 + 当前形态与 Runner）、Runner 输入（行数 + 问题数）、校验（通过 / 未通过 N 条 / 未校验）；「校验」secondary、「提交」primary，长页面 sticky 可达（#111） | 不重复堆叠已有错误摘要；chip 只做导航级提示 |
-| dry-run | 提交按钮旁「校验」；`POST /tasks?dry_run=true` 与 `POST /tasks` 用**同一份 Manifest**，返回 `{valid, issues[]}` | 不在输入时实时校验（等于渲染校验），只在点击时调 |
+| dry-run | 提交按钮旁「校验全部配置」；`POST /tasks?dry_run=true` 与 `POST /tasks` 用**同一份 Manifest**，返回 `{valid, issues[]}`；前端即时语法/类型/required 校验只是编辑反馈 | 不把前端结果当作服务端校验；不在每次按键时请求 dry-run |
 
 提交前流程：点「提交」→ 先 dry-run → 有 `VALIDATION_ERROR` 就地标红并滚到第一个错误（不弹 toast 堆叠）→ 无错再 `POST /tasks`（**不做幂等**：每次提交都创建新 Task，重复提交就是多个 Task，D-37）→ 成功跳 `/tasks/$id`，toast 显示 Task ID。
 错误定位规则：`detail.path` 与表单控件一一对应（`service.url`、`env.ENDPOINT_API_KEY`、`runners[0].input`、`deploy`），jsonl 校验错误带 `line + field`，YAML 解析失败额外给 `line/col`，编辑器 `dispatch(setDiagnostics)`。
@@ -215,6 +218,7 @@ const onFrame = (e: Envelope) => {
 - **参数快照**：`input` 原文等宽只读 + 复制；并列展示 `runner` / `version` / `image_ref` / `image_digest` 冻结值。**不提供编辑**，改参数 = 新 Task。输入与 exports 在「执行信息」有固定入口，存储路径前缀不作为用户文件层级。
 - **三种结果格式**：`result.html` → sandbox iframe；`result.csv` → 通用表格（前 100 行）；`result.json` → 通用指标表 + 指标/labels 搜索。多种格式同时存在时全部出现在同一个分段控件中，默认 HTML > CSV > JSON；只加载当前格式。平台不聚合、不计算、不判定达标。空态按 `SKIPPED` / `CANCELED` / 系统步骤分别给事实性说明。
 - **当前 Runner 文件**：只调用 `/runners/{seq}/artifacts`，按 path 去重，移除 `runners/<runner>/` 展示前缀，支持文件名搜索、类型过滤与 50 条分页；没有“全部文件”入口。Task 整包由 bundle 下载承担。
+- **JSON 文件树**：使用浅色 `surface` + 细边框和既有语义键值色，不使用日志终端黑底；JSON 解析失败回退同样用浅色文本面。日志/文本查看器继续保持终端风。
 - **`waiting_reason`**：`QUEUED` 时卡片头显示中文枚举——`slot_waiting`（外接模式端点被其他 Task 独占）、`global_limit` 平台并发、`queue_full` 队列已满、`insufficient_resources` 资源不足、`gang_pending` gang 未满足；`PENDING` 显示"等待前序 runner"（串行管道，D-69）。带"看队列（P1）"链接，不提供插队（§6.9）；部署排队不在 waiting_reason 里，在 deploy 节点的 deploy-state 卡上呈现。
 
 ```tsx

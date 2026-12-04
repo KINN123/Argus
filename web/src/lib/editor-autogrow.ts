@@ -28,7 +28,11 @@ export function useEditorAutoGrow(boxRef: { current: HTMLElement | null }, autoH
     if (!el || typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver((entries) => {
       const observed = entries[0]?.contentRect.height ?? 0
-      if (observed > 0 && Math.abs(observed - lastApplied.current) > 3) setUserHeight(observed)
+      const cssMin = Number.parseFloat(getComputedStyle(el).minHeight) || 0
+      // contentRect 不含边框；CSS min-height 也可能高于我们写入的基准值。
+      // 两者都不是用户拖拽，不能把软换行后的自动增长锁在初始高度。
+      const expected = Math.max(lastApplied.current, cssMin)
+      if (observed > 0 && Math.abs(observed - expected) > 3) setUserHeight(observed)
     })
     ro.observe(el)
     return () => ro.disconnect()
@@ -37,12 +41,23 @@ export function useEditorAutoGrow(boxRef: { current: HTMLElement | null }, autoH
   return height
 }
 
-/** rows 基准高度 → 随内容行数增长的自动高度（封顶 50vh，且永不小于基准）。 */
-export function editorAutoHeight(rows: number, contentLines: number): number {
+function editorHeightBounds(rows: number): { base: number; cap: number } {
   const base = Math.round(rows * PER_LINE + 16)
   const vh = typeof window === 'undefined' ? 800 : window.innerHeight
   const cap = Math.max(Math.round(vh * 0.5), base + 3 * PER_LINE)
+  return { base, cap }
+}
+
+/** rows 基准高度 → 随内容行数增长的自动高度（封顶 50vh，且永不小于基准）。 */
+export function editorAutoHeight(rows: number, contentLines: number): number {
+  const { base, cap } = editorHeightBounds(rows)
   return Math.min(base + Math.max(0, contentLines - rows) * PER_LINE, cap)
+}
+
+/** 软换行后的实际内容高度 + 工具栏/页脚高度 → 同一套自动增高边界。 */
+export function editorAutoHeightFromContent(rows: number, contentHeight: number, chromeHeight: number): number {
+  const { base, cap } = editorHeightBounds(rows)
+  return Math.min(Math.max(base, Math.ceil(contentHeight + chromeHeight)), cap)
 }
 
 /** 编辑器内容行数（至少 rows 行，保证基准高度）。 */

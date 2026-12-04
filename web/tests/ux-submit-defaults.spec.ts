@@ -93,6 +93,7 @@ test('② 名称留空也能提交：Task / runner 名称可选（D-78），直�
 
 test('③ runner 行的示例块：点开看全文，「填入输入框」覆盖输入且可撤销', async ({ page }) => {
   await openSubmit(page)
+  await page.getByTestId('input-mode-1').getByRole('button', { name: '原始 JSONL' }).click()
 
   const args = page.getByLabel('runner 1 输入')
   await expect(args).toHaveValue('')
@@ -118,6 +119,8 @@ test('③ runner 行的示例块：点开看全文，「填入输入框」覆盖
 
 test('③ Runner 详情抽屉里点参数「复制」把 jsonl 片段追加进当前 runner 的输入框（不覆盖）', async ({ page }) => {
   await openSubmit(page)
+  // 本用例钉住原始模式的片段追加；结构化模式的字段写入见 ux-runner-input-editor。
+  await page.getByTestId('input-mode-1').getByRole('button', { name: '原始 JSONL' }).click()
 
   const args = page.getByLabel('runner 1 输入')
   await expect(args).toHaveValue('')
@@ -142,6 +145,7 @@ test('③ Runner 详情抽屉里点参数「复制」把 jsonl 片段追加进�
 
 test('④ Task 行的「详情」抽屉：与 Runner 目录「详情」同一套组件，参数可复制进 args', async ({ page }) => {
   await openSubmit(page)
+  await page.getByTestId('input-mode-1').getByRole('button', { name: '原始 JSONL' }).click()
 
   await page.locator('[data-testid="runner-runner-detail"]').first().click()
 
