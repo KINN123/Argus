@@ -23,7 +23,7 @@ image:
   # 由 `.github/workflows/release.yml` 打 tag 时产出；换版本时同时改 tag 与 digest
   #（digest 在 tag 构建完成后由回填 PR 钉上，发布 PR 只改 tag）。
   tag: "0.9.0"
-  digest: "sha256:8a8a7b7db110dfa0ba05b354fdcc0807810d41ebf146d6fb86249c3c21292ec3"
+  digest: "sha256:143b0709469871a5ca18c651d4ea40eae10c7c4895c14cc084c5e654b226c6aa"
   pullPolicy: IfNotPresent
   pullSecrets: []
 
@@ -370,7 +370,7 @@ mockLlm:
     # 首个可用镜像随 v0.6.0 发版产生；在那之前的部署临时用上游镜像
     # ghcr.io/potterluo/gpt-zero:4.0.1，或本地 `build-push.ps1 -Component mockllm -Tag <tag>`。
     tag: "0.9.0"
-    digest: "sha256:a3253b003f18d5e5f9dac38bbb9119559471e59fe160c23b17d29dda7f3a7588"
+    digest: "sha256:7e5c48eb6a17c0ddd7b336a0288e50a36ab6265758c4c46429637463ad187113"
     pullPolicy: IfNotPresent
   # 容器监听端口（gpt-zero 缺省 8090；GPTZERO_PORT 可改但保持与这里一致）
   port: 8090

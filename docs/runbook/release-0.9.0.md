@@ -13,9 +13,9 @@
 
 | 镜像 | index digest |
 |---|---|
-| `ghcr.io/ucm-system/argus-server:0.9.0` | `TODO-SERVER-DIGEST` |
-| `ghcr.io/ucm-system/argus-web:0.9.0` | `TODO-WEB-DIGEST` |
-| `ghcr.io/ucm-system/argus-mock-llm:0.9.0` | `TODO-MOCK-DIGEST`（上游 GPT-Zero `v4.0.1`，`mock-llm-upstream.ref` 钉版，本版无变化） |
+| `ghcr.io/ucm-system/argus-server:0.9.0` | `sha256:143b0709469871a5ca18c651d4ea40eae10c7c4895c14cc084c5e654b226c6aa` |
+| `ghcr.io/ucm-system/argus-web:0.9.0` | `sha256:f4fecbe667db1494f4e2fb56440a583c956c3ec7a2f1126190803e527895df8b` |
+| `ghcr.io/ucm-system/argus-mock-llm:0.9.0` | `sha256:7e5c48eb6a17c0ddd7b336a0288e50a36ab6265758c4c46429637463ad187113`（上游 GPT-Zero `v4.0.1`，`mock-llm-upstream.ref` 钉版，本版无变化） |
 
 ### Runner 镜像（与平台版本**两套号**）
 
