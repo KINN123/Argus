@@ -1,85 +1,109 @@
 ---
 name: argus-local-dev
-description: 本地 kind 环境操作与排障——集群/端口/kubeconfig 现状、server 代码改后重灌动线、Git Bash 沙箱坑、NetworkPolicy/PSA restricted、port-forward 断连、真 PG 集成测试、Playwright mock 模式。
+description: 本地 kind 环境操作与排障——Kustomize 与 Helm 路径分流、server 标准重灌、条件化集群排障、真 PG 集成测试、Playwright mock 模式。
 ---
 
 # 本地 kind 环境与排障
 
-## 环境现状（2026-11-14 实测，v2 名词）
+## 先分清部署路径
 
-- kind 集群名 **argus**（容器 `argus-control-plane`）；kubeconfig **不在默认 config**：
-  `KUBECONFIG=D:/Project/TestPalne/.data/kubeconfig-argus.yaml`
-- 控制面 `svc/argus`，容器端口 **8080**：`kubectl port-forward svc/argus 8080:8080 -n argus`
-- 部署形态是 **kubectl apply 清单，不是 helm release**（chart 是唯一对外部署形态，kind 只调试）
-- dev Postgres：docker 容器 `argus-pg`，宿主 5432；
-  `postgres://argus:argus@127.0.0.1:5432/argus?sslmode=disable`；psql 走
-  `docker exec argus-pg psql -U argus -d argus`
+完整的搭建、判据与原理以 [`docs/runbook/local-kind.md`](../../docs/runbook/local-kind.md) 为准；本文只保留日常速查。
+标准示例使用 kind 集群 `argus`、context `kind-argus`；自定义了集群或 namespace 时同步替换，不假设某台机器的 kubeconfig 路径。
 
-> `docs/runbook/local-kind.md` 已按 v2 口径整体重写（2026-12-02）：坑的**原理与判据**以它为准，
-> 本文只记日常速查与沙箱特有坑，两边不重复维护。
+- **本地 server 调试的标准路径是 Kustomize**：`deploy/overlays/with-control-plane` 把控制面装进 `argus` namespace，
+  Deployment 为 `argusd`。它不是 Helm release，不要用 `helm status/upgrade` 判断或修改这套对象。
+- **Helm 是另一条独立部署路径**：chart 在 `deploy/charts/argus`，本地 values 是
+  `deploy/charts/argus/values-kind.yaml`；安装/升级按 chart README 或 Makefile 的 `helm-install-local`。
+  不要在同一套对象上混用 Kustomize 与 Helm 的管理命令。
+- Kustomize 路径的控制面 Service 为 `argus`，容器端口 8080。需要宿主访问时：
+  `kubectl --context kind-argus -n argus port-forward svc/argus 8080:8080`。
+- 若按 runbook 使用宿主 Docker 容器 `argus-pg`，DSN 为
+  `postgres://argus:argus@127.0.0.1:5432/argus?sslmode=disable`；容器不存在或端口被自定义时不要照搬。
 
-## server 代码改后重灌动线（顺序不能换）
+## server 代码改后的标准重灌
+
+顺序不能换：构建并导入节点 → apply → 恢复单副本 → restart → 等 rollout → 查健康。kind 节点看不到宿主镜像库，
+所以导入不能省；旧 Pod 也不会因为同名镜像被覆盖而自动换层，副本已为 1 时同样需要 restart。
 
 ```powershell
-# 1 构建（Git Bash 里 docker.exe 正常；build-push.ps1 的 -Push 是 switch，传值会污染 tag）
-pwsh deploy/docker/build-push.ps1 -Tag dev
-# 2 打成本地清单引用的 tag
-docker tag ghcr.io/ucm-system/argus-server:dev argus-server:dev-logo
-# 3 灌进 kind 节点（kind 节点看不到宿主镜像；这步永远不能省）
-pwsh -NoProfile -File deploy/kind/load-image.ps1 -Image argus-server:dev-logo
-# 4 拉起新副本
-kubectl --kubeconfig .data/kubeconfig-argus.yaml rollout restart deploy/argusd -n argus
-# 5 重连 port-forward（restart 必断），再 /healthz /readyz 验活
+# Kustomize 的 Deployment/Migrate Job 固定引用 argus-server:dev，必须导入这个完整名字。
+pwsh deploy/docker/build-push.ps1 -Component server -Tag dev
+docker tag ghcr.io/ucm-system/argus-server:dev argus-server:dev
+pwsh -NoProfile -File deploy/kind/load-image.ps1 -Image argus-server:dev
+kubectl --context kind-argus apply -k deploy/overlays/with-control-plane
+kubectl --context kind-argus -n argus scale deploy/argusd --replicas=1
+kubectl --context kind-argus -n argus rollout restart deploy/argusd
+kubectl --context kind-argus -n argus rollout status deploy/argusd --timeout=180s
+kubectl --context kind-argus -n argus exec deploy/argusd -- wget -qO- http://127.0.0.1:8080/healthz
+kubectl --context kind-argus -n argus exec deploy/argusd -- wget -qO- http://127.0.0.1:8080/readyz
 ```
 
-**Git Bash 沙箱坑**：`kind.exe` 直接跑会 pipe permission denied——kind/load-image 一律
-`pwsh -NoProfile -File`；`docker.exe`、`kubectl.exe` 正常。
+若功能仍像旧代码，按 runbook §0 对比运行中 Pod 的 `imageID` 与宿主 `argus-server:dev`，不要只看 rollout 成功。
+这条 Kustomize 流程显式用 `load-image.ps1` 导入目标引用；Helm 的 `-KindCluster` 流程已由 `build-push.ps1` 导入 `kind-local`，两种方式都不要重复再跑 `kind load docker-image`。
 
-## 排障判据（都是实翻过的车）
+**仅在 Git Bash/沙箱中直接运行 `kind.exe` 出现 pipe permission denied 时**，改用 `pwsh -NoProfile -File`
+执行仓库的 PowerShell 脚本；这不是所有 Git Bash 环境都不能运行 kind，也不影响 `docker` / `kubectl` 的正常使用。
 
-- **Docker Desktop 重启后 kind 节点 NotReady（`Kubelet stopped posting node status`）**：容器重新拿了 IP（如 `.2` → `.5`），
-  kind 更新了 admin/controller-manager/scheduler/bootstrap 四个 kubeconfig，**唯独漏了 `/etc/kubernetes/kubelet.conf`**
-  的 `server:`——kubelet 一直连旧 IP 的 6443。修法：`docker exec argus-control-plane sh -c 'sed -i "s#https://<旧IP>:6443#https://<新IP>:6443#" /etc/kubernetes/kubelet.conf && systemctl restart kubelet'`
-  （新 IP 用 `hostname -I` / `crictl inspect kube-apiserver | grep advertise-address`）。随后 **CoreDNS 会 `0/1`**（连 ClusterIP
-  `10.96.0.1:443` 超时，kube-proxy 端点缓存过期）：`kubectl rollout restart ds/kube-proxy deploy/coredns -n kube-system` 即好。
-- **DNS 通 + connect timeout**：先查 NetworkPolicy（`argus-default-deny` 全拒，端口要显式放行，
-  参考 `mock-llm-allow-ingress`），再怀疑**对端进程僵死**——Pod Running + endpoint Ready ≠ 服务活着
-  （mock-llm 僵死 44h 才被发现，`rollout restart` 即好；它还没有 liveness probe。2026-12-01 再次僵死 27h，同款）。
-- **port-forward 抢 8080 bind 失败**：先 `powershell "Get-Process kubectl | Stop-Process"` 清干净再起一个。
-- **argus ns PSA restricted**：临时 Pod 必须带完整 securityContext（runAsNonRoot+seccomp+caps drop），
-  且 kubectl run 的 --overrides 不可靠；**裸 managed Pod/Job 会被 argusd 对账回收**——
-  临时探针直接 `kubectl exec` 进存活的 runner Job pod。
-- **产物清单是 DB 行不是活扫描**：task finish 时 collector 写 artifacts 表；事后往存储目录投文件
-  不会出现在清单里（演示补录要手 INSERT）。
-- **registry 版本钉死**：同 name+version 不同内容启动即拒（见 `argus-develop-runner`）。
-- **argusd 启动即拒 `entry file must exist / must be executable`**：Runner 目录里 `entry[0]` 的文件必须存在且
-  （Linux 上）有可执行位，`TestRepoRunnersDirLoads` 会在 CI 拦——Windows 上开发时 `core.filemode` 可能没记 `+x`，
-  新建 `run.sh` 后 `git update-index --chmod=+x` 再提交。
-- **本地 kind 的 runner 镜像**：`registry.dev.huawei.com` 内网 registry 本机解析不到。按 `deploy/README.md` 的约定
-  **本地构建后多打一个 tag = runner.yaml 里的引用名，再 load-image**：
-  `build-push.ps1 -Component runner:<name> -Tag kind-<name>` → `docker tag ghcr.io/ucm-system/argus-runner-<name>:kind-<name> <runner.yaml 里的 image>` → `load-image.ps1 -Image <同上>`。
-  管道骨架 5 个必须有：genet-deploy / genet-clean / exist-deploy / mock-deploy（1.2.5 起
-  独立镜像）/ endpoint-probe。
-- **mock-llm**：kind 里跑的是 chart 内置的 **GPT-Zero**（自建镜像 `ghcr.io/ucm-system/argus-mock-llm`，
-  发版期从上游 `Potterluo/GPT-Zero` 钉 ref 构建——ref 在 `deploy/docker/mock-llm-upstream.ref`，D-85）。
-  首次灌镜像（需外网拉上游仓）：
-  `pwsh deploy/docker/build-push.ps1 -Component mockllm -Tag kind-local -KindCluster argus`。
-  `/v1/models` 返回 gpt-3.5-turbo / qwen3-32b / deepseek-v3 / claude-3-opus / deepseek-r1。mock-deploy
-  **1.2.3 起不预填模型名**（留空 = 自动取 /models 首项），零输入可跑，对任何 mock 实现都成立
-  ——**别再给预设钉默认模型名**：模型列表属于 mock 实现，钉 `mock-llm`（≤1.2.2）或
-  `deepseek-r1`（#187）都在换实现时 `DEPLOY_FAILED: model_name=… 不在 /models 列表里`。
-  要指定模型：提交时在 deploy.input 里给 `model_name`。**别用 Task env** 给模型名，
-  会撞 #171（exports 凭据保护误拦公开参数）。
-- **runner.yaml 改内容必须同步升 version**：Task 钉的是 `name@version`，retry 不重解析
-  runner——#187 只改默认值没升版本，结果"服务修好了 retry 依旧失败"，部署侧只能自行
-  patched 1.2.3；同版本不同内容还会撞注册闸。改完连 description 一起升（发版 skill 同款口径）。
+## 条件化排障（先确认现象，再执行处理）
+
+- **Docker Desktop 重启后节点 NotReady，且日志是 `Kubelet stopped posting node status`**：检查节点容器新 IP 与
+  `/etc/kubernetes/kubelet.conf` 的 `server:`。只有确认它仍指向旧 IP 时，才把旧 API Server 地址替换为新地址并重启
+  kubelet；不要对正常节点直接改文件。修好后若 CoreDNS 仍是 `0/1`，并且明确报 `10.96.0.1:443` 连接超时，
+  再执行 `kubectl --context kind-argus rollout restart ds/kube-proxy deploy/coredns -n kube-system`。
+- **DNS 已解析但连接超时**：先查 NetworkPolicy；`argus-default-deny` 要求显式放行端口（可参考
+  `mock-llm-allow-ingress`）。若 Pod Running、endpoint Ready 但对端持续无响应，还要查对端进程是否僵死；
+  确认后只重启对应 Deployment，不把 Running/Ready 当作进程健康的充分条件。
+- **port-forward 报本地端口 bind 失败**：优先换一个本地端口，例如
+  `kubectl --context kind-argus -n argus port-forward svc/argus 18080:8080`；或只结束自己启动的残留
+  port-forward 进程。
+- **临时 Pod 被 PSA restricted 拒绝**：临时 Pod 也要满足 runAsNonRoot、seccomp、capabilities drop 等完整
+  securityContext，不要为排障降低 namespace 的 PSA 级别。`argus` 中未纳管的裸 Pod/Job 可能被 argusd 对账回收；
+  能复用现有 Runner Pod 时用 `kubectl exec`，否则按 runbook 使用独立 namespace。
+- **事后向存储目录放文件但产物清单不更新**：产物清单来自 finish 时写入的 DB 索引，不是每次请求都活扫目录。
+  需要新产物就走正常 Task/Runner 执行与采集链路，不直接修改产物索引。
+- **argusd 启动即拒 `entry file must exist / must be executable`**：Runner 目录中的 `entry[0]` 文件必须存在，
+  Linux 上还要有可执行位。Windows 新建入口脚本后若 Git 没记录 `+x`，用 `git update-index --chmod=+x <path>` 修正索引。
+- **Runner Pod `ErrImagePull`，且 `runner.yaml.image` 指向节点不可达的仓库**：本地镜像必须以该完整引用存在于
+  kind 节点中，不能只导入另一个名字的镜像。已核实的本地构建/导入入口是：
+
+  ```powershell
+  pwsh deploy/docker/build-push.ps1 -Component runner:<name> -Tag kind-local
+  docker tag ghcr.io/ucm-system/argus-runner-<name>:kind-local <runner.yaml 中的完整 image>
+  pwsh -NoProfile -File deploy/kind/load-image.ps1 -Image <runner.yaml 中的完整 image>
+  ```
+
+  若构建时直接用 `-KindCluster argus`，脚本只导入它自己打出的引用；`runner.yaml` 引用不同名称时仍需补齐上面的
+  同名 tag 与导入。本地管道所需的 deploy / clean / pre_check 镜像同样按各自 `runner.yaml` 核对，不写死数量。
+- **首次启用 chart 内置 mock-llm**：按当前脚本构建并导入
+  `pwsh deploy/docker/build-push.ps1 -Component mockllm -Tag kind-local -KindCluster argus`（远程上游上下文需要网络）。
+  `mock-deploy` 的 `model_name` 留空会取 `/models` 首项；不要把某个 mock 实现的模型列表写成平台默认值。
+  需要显式指定时在 deploy.input 填 `model_name`。
+- **改了 Runner 内容但 retry 仍用旧行为**：Task 钉的是 `name@version`，retry 不重解析同版本内容。
+  任何 `runner.yaml` / `run.sh` 内容变化都按 `argus-develop-runner` 升版本，不能靠原地覆盖同名镜像解决。
 
 ## 测试与联调
 
-- **Go 集成测试要真 PG**：`cd server && AG_TEST_DATABASE_URL='postgres://argus:argus@127.0.0.1:5432/argus?sslmode=disable' go test ./internal/api/ -run <Name>`
-  （Docker Desktop 得起着，argus-pg 随它自启）。
-- **Playwright（97 用例）**：一律让测试框架自起 dev server（注入 `VITE_USE_MOCK=1`），别手动
-  `pnpm dev` 后复用——mock 注入缺失会打到真代理。装依赖用 `npx -y pnpm@latest`（本机 pnpm 版本
-  与 store 不匹配会 ERR_PNPM_UNEXPECTED_STORE）。
-- **改了 server 端口/Service 名**：mock-deploy 按 `mock-llm.argus.svc.cluster.local:18080` 探测，
-  Service 名固定 mock-llm。
+- 注册表与结果契约的本地单测不需要集群：
+
+  ```bash
+  cd server && go test ./internal/registry ./internal/report -count=1
+  ```
+
+- **需要真 PG 的集成测试**：仅在测试库已创建并完成迁移时设置 `AG_TEST_DATABASE_URL`。例如使用上述本地 PG：
+
+  ```bash
+  cd server && AG_TEST_DATABASE_URL='postgres://argus:argus@127.0.0.1:5432/argus?sslmode=disable' \
+    go test ./internal/api -run '<Name>' -count=1
+  ```
+
+- **Playwright mock 测试**：命令以 `web/package.json` 的 scripts 为准，不在技能里钉用例数：
+
+  ```bash
+  pnpm --dir web install
+  pnpm --dir web test:fast
+  pnpm --dir web test
+  ```
+
+  未设置 `PLAYWRIGHT_BASE_URL` 时，`web/playwright.config.ts` 会让框架启动 `pnpm dev` 并默认注入
+  `VITE_USE_MOCK=1`；配置使用系统 Chrome。由于 `reuseExistingServer: true`，不要让一个手动启动、未注入 mock 的
+  dev server 占用 5173 后被测试复用。真后端用例只按 `web/README.md` 的 `tests/real-api.spec.ts` 命令运行。

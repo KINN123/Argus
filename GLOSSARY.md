@@ -14,13 +14,13 @@
 | **attempt** | Task 的第 N 次执行（**Task 级计数**）。v2 将 v1 的 per-runner Attempt 上移：runner 没有自己的 attempt；重试 = attempt+1，**整 Task 全量重跑含 fresh deploy**（不得复用上一次已部署服务，warm cache 污染测量） |
 | **role** | Runner 的角色，四种取值：`pre_check`（前置门，可注册）/ `test`（正式测试，可注册）/ `deploy`（部署被测服务，**仅内置**）/ `clean`（拆除部署，**仅内置**）。`role: deploy` / `role: clean` 的用户注册一律拒绝 |
 | **Entry** | runner 的唯一执行入口，由 `runner.yaml.entry` 以 **exec form 数组**声明（如 `["/runner/run.sh"]`），文件名不限；平台 exec 该数组，不经 shell、不追加任何动态 argv（argv 恒空） |
-| **线性管道** | Task 内 runner **严格串行**：`[service-deploy] → [pre_check…] → [test…] → [service-clean]`。**没有** `DEPLOYING` / `CLEANUP` / `PRECHECK` 平台阶段——部署就是管道第一个 runner 在跑，拆除就是最后一个；隔离由拓扑（Task 私有服务 + 串行）保证 |
-| **service-deploy** | 内置 Runner（role: deploy），平台按提交配置自动前置（用户不手动添加）。调 Genet 拉起被测服务、周期改写 `deploy-state.json`，ready 后导出 `AG_SERVED_URL` / `AG_SERVED_MODEL_NAME` / `AG_MODEL_PATH` / `AG_DEPLOY_REF` |
-| **service-clean** | 内置 Runner（role: clean），与 deploy 自动配对追加。消费 `AG_DEPLOY_REF` 调 Genet **幂等**拆除（资源已不存在 = 成功） |
-| **clean 的 finally 语义** | service-clean 在**成功、失败、取消、超时**四条路径全部执行；失败只打 `cleanup_failed` 不改 Task 终态。唯一不执行的路径是平台崩溃 / 节点丢失 → 用落档导出**重放**兜底：`argus clean --task <id> [--attempt <n>]`（不做平台 GC） |
-| **deploy-state.json** | service-deploy 周期改写的部署状态文件（`phase ∈ queued/accepted/deploying/ready/blocked`、水位、已等待时长、Pod 清单、导出值副本）。**部署排队可见性**由它承载（平台无 `DEPLOYING` 阶段）；平台归档，是泄漏重放的输入 |
-| **Endpoint** | 平台侧被测服务描述（地址、协议、端口、模型名）。只来自两处：service-deploy 的 exports，或提交时静态 `service` 块；只用于编排判定与公共参数投影，**Runner 不可见**（Runner 只认 `AG_SERVED_*`） |
-| **Genet** | 外部服务部署平台（部署单元是 Helm release）。service-deploy / service-clean 的后端：集群资源的创建、就绪判定与拆除都由 Genet 执行；平台不直连 Genet（交互由内置 runner 执行），runner 不直连集群 |
+| **线性管道** | Task 内 runner **严格串行**：`[deploy（按 deploy.runner 注入）] → [pre_check…] → [test…] → [clean（仅 deploy Runner 声明 clean_runner 时注入）]`。**没有** `DEPLOYING` / `CLEANUP` / `PRECHECK` 平台阶段——部署就是管道第一个 runner 在跑，拆除就是最后一个；隔离由拓扑（Task 私有服务 + 串行）保证 |
+| **genet-deploy** | 内置 Runner（role: deploy）的一种，提交时通过 `deploy.runner=genet-deploy` 选择。调 Genet 拉起被测服务、周期改写 `deploy-state.json`，ready 后导出 `AG_SERVED_URL` / `AG_SERVED_MODEL_NAME` / `AG_MODEL_PATH` / `AG_DEPLOY_REF`；其 `clean_runner` 声明为 `genet-clean` |
+| **genet-clean** | 内置 Runner（role: clean）的一种，由 `genet-deploy` 的 `clean_runner` 声明配对注入。消费 `AG_DEPLOY_REF` 调 Genet **幂等**拆除（资源已不存在 = 成功）；`exist-deploy` / `mock-deploy` 不声明 clean Runner，不注入该步骤 |
+| **clean 的 finally 语义** | 实际注入的 clean Runner（如 genet-clean）在**成功、失败、取消、超时**四条路径全部执行；失败只打 `cleanup_failed` 不改 Task 终态。平台崩溃 / 节点丢失导致 clean 未调度时，用落档导出**重放**兜底：`argus clean --task <id> [--attempt <n>]`（不做平台 GC） |
+| **deploy-state.json** | deploy Runner 写入或更新的部署状态文件（`phase ∈ queued/accepted/deploying/ready/blocked`、水位、已等待时长、Pod 清单、导出值副本）。**部署排队可见性**由它承载（平台无 `DEPLOYING` 阶段）；平台归档，是泄漏重放的输入 |
+| **Endpoint** | 平台侧被测服务描述（地址、协议、端口、模型名）。来自 deploy Runner 的 exports，或提交时静态 `service` 块；只用于编排判定与公共参数投影，**Runner 不可见**（Runner 只认 `AG_SERVED_*`） |
+| **Genet** | 外部服务部署平台（部署单元是 Helm release）。genet-deploy / genet-clean 的后端：集群资源的创建、就绪判定与拆除都由 Genet 执行；平台不直连 Genet（交互由内置 runner 执行），runner 不直连集群 |
 | **exports** | Task 内的信息传递机制（v2 新增）：runner 向 `$AG_OUTPUT_DIR/exports.env` 写 KV 行（`KEY=VALUE`，`#` 注释），平台**词法收割**（失败 → `EXPORT_INVALID`）、随 attempt 落库落档、按管道序合并注入下游；组合期校验 `exports` / `consumes` 声明闭合、禁止重复 key；凭据禁止入 exports |
 | **产物契约（三选一）** | test / pre_check 的 runner 产出 `result.json` / `result.html` / `result.csv` **至少其一**（D-74，由 Runner 决定，**不强求 `result.json`**）；`result.json` 为推荐的机器可读形态（附录 A，schema 2.0），`result.html` / `result.csv` 由前端通用展示（iframe / 通用表格）、平台不解析内容；`RESULT_MISSING` = 三选一全部缺失，`RESULT_INVALID` 仅在 `result.json` 产出但不合法时适用；失败时推荐仍产出 `result.json`（带 error）但为软要求 |
 | **输入文件** | 业务输入的唯一通道（v2 取代 v1 的 argv）：提交的输入原文经词法 / 结构校验后落盘 `/workspace/input/params.jsonl`（或 `params.yaml`，只读），注入 `AG_PARAMS_FILE` 告知路径；entry 读取优先级 `--params-file` > `AG_PARAMS_FILE` > 约定路径 > 报错退出（码 2）；不支持 stdin |
@@ -46,8 +46,8 @@
 | `TESTPLANE_*` 环境变量 | `AG_*` | `AG_SERVED_URL` / `AG_PARAMS_FILE` / `AG_OUTPUT_DIR` 等 |
 | `tpctl` / `testplaned` | `argus` / `argusd` | CLI / 控制面二进制 |
 | `on_failure: abort_run` | `on_failure: abort_task` | |
-| 平台 Deploy 阶段 | **service-deploy runner**（role: deploy，内置） | 调 Genet 拉起服务 |
-| 平台 Cleanup 阶段 | **service-clean runner**（role: clean，内置） | finally 语义，调 Genet 拆除 |
+| 平台 Deploy 阶段 | **deploy Runner**（role: deploy，内置；如 genet-deploy / exist-deploy / mock-deploy） | 按 `deploy.runner` 选择，不限于 Genet |
+| 平台 Cleanup 阶段 | **clean Runner**（role: clean，内置；如 genet-clean） | 仅 deploy Runner 声明 `clean_runner` 时注入，finally 语义 |
 | argv 业务参数（D-20） | **输入文件 + `AG_PARAMS_FILE`** | 平台词法校验后落盘传入 |
 | 镜像 namespace `testplane` / PVC `testplane-storage` | `argus` / `argus-storage` | |
 
@@ -59,7 +59,7 @@
 | 错误码 | `TESTER_*`、`TASK_TIMEOUT`、`RUN_TOO_LARGE` | `RUNNER_*`、`RUNNER_TIMEOUT`、`TASK_TOO_LARGE`；新增 `EXPORT_INVALID` / `ATTEMPT_EXHAUSTED` |
 | Task 终态 | 含 `completed_with_errors` | `completed_with_errors` 并入 `failed`；无 `DEPLOYING` / `CLEANUP` / `PRECHECK` 平台阶段 |
 | runner 级重试 | `retry.max_attempts` / `retry_on` 白名单 | **取消**；重试 = 整 Task 新 attempt（`POST /tasks/{id}/retry`，上限 `ATTEMPT_EXHAUSTED`） |
-| 镜像仓库 / K8s 标签 / Genet release 前缀 | `…/testplane/`、`testplane.io/*`、`tp-` | `registry.dev.huawei.com/argus/…`、`argus.io/*`、`arg-` |
+| 镜像仓库 / K8s 标签 / Genet release 前缀 | `…/testplane/`、`testplane.io/*`、`tp-` | `ghcr.io/ucm-system/…`（Runner 为 `argus-runner-<name>`）、`argus.io/*`、`arg-` |
 
 ## 3. 命名消歧约定
 

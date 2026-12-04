@@ -1,6 +1,6 @@
 # Issue tracker: GitHub
 
-Issues and specs for this repo live as GitHub issues in **`ucm-system/testplane`**. Use the `gh` CLI for all operations (run from inside the clone; `gh` infers the repo from `git remote -v`).
+Issues and specs for this repo live as GitHub issues in **`ucm-system/Argus`**. 通用主路径是 `gh` CLI（在 clone 内运行时，`gh` 会从 `git remote -v` 推断仓库）。
 
 ## Conventions
 
@@ -16,7 +16,7 @@ Issues and specs for this repo live as GitHub issues in **`ucm-system/testplane`
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
 
-File issues only into the user's own repo. Never file into `mattpocock/skills` (the repo these skills come from) unless the user owns it. In a fork, `gh` can default to the upstream parent, so before the first `gh issue create` of a session, check the target with `gh repo view --json nameWithOwner` and confirm it with the user if it is not their repo.
+本项目的 issue 一律建到 `ucm-system/Argus`。在 fork 中，`gh` 可能默认指向 upstream parent；每个会话首次 `gh issue create` 前用 `gh repo view --json nameWithOwner` 核对目标，必要时显式传 `--repo ucm-system/Argus`。
 
 ## Pull requests as a triage surface
 
@@ -49,9 +49,9 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
 - **Claim**: `gh issue edit <n> --add-assignee @me`, the session's first write.
 - **Resolve**: `gh issue comment <n> --body "<answer>"`, then `gh issue close <n>`, then append a context pointer (gist + link) to the map's Decisions-so-far.
 
-## Deck 工具（同一后端的快捷通道）
+## Deck 工具（可选，仅在当前环境提供时）
 
-本仓库装了 `dsh-mattpocock-skills-deck` 插件，它把上面的 `gh` 操作包成了结构化工具，效果等价、回执更省上下文。能用就用它，`gh` 作为兜底：
+`gh` 始终是通用主路径。仅当当前环境已经实际提供下列 `deck_*` 工具时，才可选择用它们作为同一后端的结构化快捷通道；不要假定 Deck 已安装。未提供时直接使用上面的 `gh` 命令，无需安装或配置 Deck。
 
 | 要做什么 | 工具 |
 | --- | --- |
@@ -64,4 +64,4 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
 | 上报"本会话正在办哪张票" | `deck_issue_report`（开工前一次、关闭时再一次） |
 | 看在办表 | `deck_work_route` |
 
-约定：动票前先 `deck_context` 一次；建票时类型标签由 `kind`/`label` 决定，不要手写 `wayfinder:*` 标签；票的进度用 `deck_issue_patch` 的 `progress`，不要自己拼接正文。
+使用 Deck 时的约定：动票前先 `deck_context` 一次；建票时类型标签由 `kind`/`label` 决定，不要手写 `wayfinder:*` 标签；票的进度用 `deck_issue_patch` 的 `progress`，不要自己拼接正文。

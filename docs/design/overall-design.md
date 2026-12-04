@@ -113,7 +113,7 @@ flowchart TD
 
 ### 2.2 适用范围
 
-- **测试对象：** 通过 OpenAI 兼容接口暴露的 LLM 推理服务；支持"平台拉起服务"（`deploy`，经内置 service-deploy runner 调 Genet）与"只测已有服务"（`service` 静态值）两种来源，两者互斥。
+- **测试对象：** 通过 OpenAI 兼容接口暴露的 LLM 推理服务；支持"平台拉起服务"（`deploy`，经内置 genet-deploy runner 调 Genet）与"只测已有服务"（`service` 静态值）两种来源，两者互斥。
 - **测试类型：** 性能、精度、稳定性 / 前缀缓存 SLA，以及自定义探活；具体算法由 Runner 决定，平台不设限。
 - **执行环境：** 已登记的 K8s 集群与命名空间，通过执行环境配置（Execution Profile）引用；算力调度交给 K8s / Volcano。
 - **调用方：** Web UI、Jenkins 流水线、Agent / 脚本（REST + 服务令牌），以及 P1 的 CLI（`argus`）/ MCP。
@@ -126,7 +126,7 @@ flowchart TD
 | 不做 | 档位 | 理由 |
 |---|---|---|
 | 不自研测试算法 | 永久 | 复用 AISBench、EvalScope 等现有工具 |
-| 不做服务部署平台 | 永久 | 部署归 Genet；平台连 Genet 调用都交给内置 service-deploy / service-clean runner（§9.1） |
+| 不做服务部署平台 | 永久 | 部署归 Genet；平台连 Genet 调用都交给内置 genet-deploy / genet-clean runner（§9.1） |
 | 不自研底层调度 | 永久 | 复用 K8s / Volcano，平台只做外接模式端点互斥与全局并发上限 |
 | **不做门禁判定（Gate）** | 永久 | 平台只产出事实；是否达标由下游或 Agent 判断，避免把业务阈值固化进平台 |
 | 不做 SSH / Docker 执行后端 | 永久 | 只有 K8s 一种 Executor；主机上直接跑属"平台外运行方式" |
@@ -159,7 +159,7 @@ flowchart TD
 
 #### 方案三：契约驱动的编排平台
 
-核心思路：**平台只管编排，能力以容器封装的 Runner 提供，两侧靠契约耦合。** 提交声明式 Manifest（嵌套 `task:` + `runners[]`）；平台做词法 / 结构校验并冻结解析结果、提交了部署描述时自动前置内置 service-deploy runner（调 Genet 拉起服务）、把 deploy 导出与静态 service 以 `AG_*` 环境变量注入、为每个 runner 渲染 K8s Job Spec；Runner 镜像在 Job 里执行 `runner.yaml.entry` 声明的唯一入口（exec form，argv 恒空），从输入文件与环境变量取输入，把结果产物（三选一，`result.json` 推荐）与 `exports.env` 直接写进共享存储的最终路径；平台校验结果、收割 exports、生成 runner / Task 报告、推进状态机并推送事件。
+核心思路：**平台只管编排，能力以容器封装的 Runner 提供，两侧靠契约耦合。** 提交声明式 Manifest（嵌套 `task:` + `runners[]`）；平台做词法 / 结构校验并冻结解析结果、提交了部署描述时自动前置内置 genet-deploy runner（调 Genet 拉起服务）、把 deploy 导出与静态 service 以 `AG_*` 环境变量注入、为每个 runner 渲染 K8s Job Spec；Runner 镜像在 Job 里执行 `runner.yaml.entry` 声明的唯一入口（exec form，argv 恒空），从输入文件与环境变量取输入，把结果产物（三选一，`result.json` 推荐）与 `exports.env` 直接写进共享存储的最终路径；平台校验结果、收割 exports、生成 runner / Task 报告、推进状态机并推送事件。
 
 ### 3.2 方案对比
 
@@ -240,9 +240,9 @@ flowchart LR
 
 1. **输入：声明式意图。** 调用方提交 Manifest（嵌套 `task:` + `runners[]`），只描述"测什么、在哪跑、怎么部署或连哪个已有服务"，不描述"怎么测"。`runners[].input` 是该 runner 的输入原文（按 `input_format`），不是命令。
 2. **处理一：校验与冻结。** 平台做组合期校验（`deploy` 与 `service` 互斥且必填其一、`runners[]` 至少 1 条、exports / consumes 闭合且无重复 key、输入按 `input_format` 做词法 + 结构校验、Runner 必须已注册、runner 数不超过 200），通过后在**一个事务**里落库，同时冻结解析结果快照（Runner 名称 / 版本、镜像引用、输入原文、服务来源标识）。
-3. **处理二：线性管道执行。** 有 `deploy` 时平台自动前置**内置 service-deploy runner**（调 Genet 拉起服务，周期改写 `deploy-state.json`，窗口默认 72 小时）；`service` 时静态值作为"序号 0 的导出"。两条路最终产出同一组公共参数，因此下游逻辑只有一套。之后按序执行 pre_check（`precheck: auto` 注入）与 test runner——Task 内 runner **严格串行**。
+3. **处理二：线性管道执行。** 有 `deploy` 时平台自动前置**内置 genet-deploy runner**（调 Genet 拉起服务，周期改写 `deploy-state.json`，窗口默认 72 小时）；`service` 时静态值作为"序号 0 的导出"。两条路最终产出同一组公共参数，因此下游逻辑只有一套。之后按序执行 pre_check（`precheck: auto` 注入）与 test runner——Task 内 runner **严格串行**。
 4. **处理三：导出与公共参数注入。** 平台收割成功 runner 的 `exports.env`（词法级），按管道序合并，以环境变量注入后续 runner；公共参数固定为 `AG_SERVED_URL` / `AG_SERVED_MODEL_NAME` / `AG_MODEL_PATH`。Runner 只见环境变量，不见 Endpoint 这个概念。
-5. **处理四：渲染与执行。** 平台为每个 runner 渲染 Job Spec（镜像、`command` = `runner.yaml.entry`（exec form，argv 恒空）、`AG_*` 环境变量、凭据 `secret_env`、资源、超时、输入 / 输出 subPath 挂载），交给 K8s 起 Job；输入原文落盘 `/workspace/input`（只读），产物直写 `attempts/{n}/runners/{seq}/`。管道走完后（成功、失败、取消同理）执行内置 service-clean（finally 语义）。
+5. **处理四：渲染与执行。** 平台为每个 runner 渲染 Job Spec（镜像、`command` = `runner.yaml.entry`（exec form，argv 恒空）、`AG_*` 环境变量、凭据 `secret_env`、资源、超时、输入 / 输出 subPath 挂载），交给 K8s 起 Job；输入原文落盘 `/workspace/input`（只读），产物直写 `attempts/{n}/runners/{seq}/`。管道走完后（成功、失败、取消同理）执行内置 genet-clean（finally 语义）。
 6. **输出：事实。** 平台校验结果产物（三选一：全部缺失 `RESULT_MISSING`；仅 `result.json` 产出但不合法 `RESULT_INVALID`，D-74）、收割 `exports.env`（解析失败 `EXPORT_INVALID`），补齐 runner / Task 报告与索引，推进状态机，通过 SSE 推送状态事实与错误码。
 
 **平台只传递事实，不解释测试语义**：它不知道 `{"concurrency":8}` 是什么意思，也不知道 125 ms 算好还是算坏。
@@ -261,7 +261,7 @@ flowchart LR
 flowchart TD
   M["Manifest 提交意图"] --> V["组合期校验与 Resolve 冻结<br/>deploy 与 service 互斥 输入结构校验 exports 闭合"]
   V --> Q{"有 deploy?"}
-  Q -->|"是"| G["内置 service-deploy runner<br/>调 Genet 周期改写 deploy-state.json"]
+  Q -->|"是"| G["内置 genet-deploy runner<br/>调 Genet 周期改写 deploy-state.json"]
   Q -->|"否"| E0["service 静态值<br/>视为序号 0 的导出"]
   G -->|"ready 收割导出"| EP["公共参数注入<br/>AG_SERVED_URL 与 AG_SERVED_MODEL_NAME 与 AG_MODEL_PATH"]
   E0 --> EP
@@ -288,7 +288,7 @@ flowchart TD
 
 ### 4.3 整体方案
 
-**一个 Go 二进制（`api` / `controller` / `collector` 三种角色，v2 名为 `argusd`）+ PostgreSQL 16 作为唯一权威状态源 + NFS 产物直落最终路径 + K8s Job 作为唯一执行后端 + React SPA。** 控制面不留内存状态，所有推进由"数据库事务 + 事件 + 对账"驱动；测试能力以容器化的 Runner 提供，部署与拆除以内置 service-deploy / service-clean runner 承载，平台只认契约（IMPLEMENTATION §2）。
+**一个 Go 二进制（`api` / `controller` / `collector` 三种角色，v2 名为 `argusd`）+ PostgreSQL 16 作为唯一权威状态源 + NFS 产物直落最终路径 + K8s Job 作为唯一执行后端 + React SPA。** 控制面不留内存状态，所有推进由"数据库事务 + 事件 + 对账"驱动；测试能力以容器化的 Runner 提供，部署与拆除以内置 genet-deploy / genet-clean runner 承载，平台只认契约（IMPLEMENTATION §2）。
 
 对应到五层结构（ARCHITECTURE §2）：Presentation 是 Web UI / CLI / MCP；Orchestration 是 Task / runner 管道 / exports 收割；Capability 是 Runner / Registry；Execution 是 K8s Executor；Integration 是 Genet（经内置 deploy / clean runner）/ Artifact Storage / Identity。
 
@@ -300,7 +300,7 @@ flowchart TD
 | 单 Task attempt 数 | 默认 3 | 超出拒绝重试，`ATTEMPT_EXHAUSTED` |
 | 全局并发 runner 数 | 默认 20 | 超出停在 `queued`，`waiting_reason` 为 `global_limit` |
 | 单 runner 执行时长 | 默认 4 小时，配置上限 24 小时 | 超时删 Job，`RUNNER_TIMEOUT` |
-| 部署窗口（service-deploy） | 默认 72 小时 | 超窗判该 runner 失败（`DEPLOY_BLOCKED`），Task 终态 `service_unavailable` |
+| 部署窗口（genet-deploy） | 默认 72 小时 | 超窗判该 runner 失败（`DEPLOY_BLOCKED`），Task 终态 `service_unavailable` |
 | 单 attempt 产物 | 10 GiB | 超限 `ARTIFACT_QUOTA_EXCEEDED` |
 | Task 报告 | 不超过 20 MB | 超出则产物外置 |
 | 状态查询延迟 | P95 小于 300 毫秒 | 非日志类接口 |
@@ -328,9 +328,9 @@ flowchart TB
     COL["Collector（新增）"]
     EXE["K8s Executor（新增）"]
   end
-  subgraph BUILTIN["内置 Runner 随平台发版"]
-    DR["service-deploy（新增 role deploy）"]
-    CR["service-clean（新增 role clean）"]
+  subgraph BUILTIN["内置 Runner（镜像由 runner.yml 独立发布）"]
+    DR["genet-deploy（新增 role deploy）"]
+    CR["genet-clean（新增 role clean）"]
   end
   subgraph EXT["外部系统与基础设施"]
     PG["PostgreSQL 16（复用）"]
@@ -369,7 +369,7 @@ flowchart TB
 
 **读图说明：** 调用方向是**单向向下**：调用方 → API → Orchestrator / Scheduler → Executor → K8s → runner 容器，没有任何反向调用；Runner 与平台之间唯一的"回程"是共享存储上的文件。
 
-**v2 的关键变化在 Genet 一侧**：平台控制面不再直连 Genet——与 Genet 的全部交互发生在内置 service-deploy / service-clean 自己的容器里，它们也是普通 runner（由 Executor 起 Job、走同一套契约），控制面只读它们产出的 `deploy-state.json` 与 exports（ARCHITECTURE §9.1）。
+**v2 的关键变化在 Genet 一侧**：平台控制面不再直连 Genet——与 Genet 的全部交互发生在内置 genet-deploy / genet-clean 自己的容器里，它们也是普通 runner（由 Executor 起 Job、走同一套契约），控制面只读它们产出的 `deploy-state.json` 与 exports（ARCHITECTURE §9.1）。
 
 数据流有两条：**控制流**走 PostgreSQL（状态、事件、租约、注册表、exports 落档），**数据流**走 NFS（`result.json`、`exports.env`、`raw/`、日志、报告、`deploy-state.json`），两者刻意不交叉——库挂了不影响已有产物可下载。
 
@@ -381,18 +381,18 @@ flowchart TB
 |---|---|---|
 | Web UI | 列表 / 详情 / 报告 / 日志 / 提交 / Runner 目录 / 环境；只做展示与操作，无 API 之外的私有状态 | 新增（MVP 6 路由） |
 | API 层 | REST（`/api/v1`）+ SSE + 鉴权 + 校验 + 读投影；无状态可水平扩 | 新增 |
-| Orchestrator | 提交校验、pre_check 注入、runner 管道推进（严格串行）、`abort_task` 扩散（到 clean 为止）、service-clean finally、终态判定 | 新增 |
+| Orchestrator | 提交校验、pre_check 注入、runner 管道推进（严格串行）、`abort_task` 扩散（到 clean 为止）、genet-clean finally、终态判定 | 新增 |
 | Scheduler | 候选选取、外接模式端点互斥（endpoint lease）、全局并发 permit、超时看护、`waiting_reason` | 新增 |
 | Store（PostgreSQL 16） | Task / attempt / runner 执行记录 / 事件 / 租约 / 注册表 / Profile / 集群 / exports 落档；唯一权威状态源 | 复用（既有 PG 能力），表结构新增 |
 | Registry | 白名单目录扫描、注册校验（entry exec form、`input_format`、exports / consumes 结构、`role: deploy` / `clean` 拒绝注册）、`content_sha` 指纹、版本不可覆盖、`orphaned` / `retired` 标记 | 新增；controller 启动扫描并在每 10 分钟重扫（`RunRescan`，间隔小于等于 0 时只扫一次）；校验失败时 controller 拒绝启动，api 仅告警继续 |
 | Executor（K8s Job） | 渲染 Job Spec（`command` = entry、`args` 恒空数组）、创建 / 观测 / 取消 / 删除 Job、记录实际镜像 digest | 新增（平台唯一执行后端） |
 | Collector | runner 与部署 Pod 日志跟随、按 Pod 落盘、重启与缺口标记、配额扫描 | 新增（MVP 由 executor 兼任采集） |
 | Report Writer | 校验结果产物（三选一）、收割 `exports.env`、生成 runner / Task `report.json` 与 `report.md`、产物索引 | 新增 |
-| Genet 交互 | 全部由内置 service-deploy / service-clean runner 承载（调 Genet OpenAPI）；平台不直连 Genet，只读 `deploy-state.json` 与 exports | v2 职责重划（MVP 为控制面内 mock 适配器，随代码改造迁移进内置 runner） |
+| Genet 交互 | 全部由内置 genet-deploy / genet-clean runner 承载（调 Genet OpenAPI）；平台不直连 Genet，只读 `deploy-state.json` 与 exports | v2 职责重划（MVP 为控制面内 mock 适配器，随代码改造迁移进内置 runner） |
 | Jenkins | 定时提交 Task、查询状态、下载报告 | 修改：退出命令拼装与结果解析，降为普通调用方（REST + 服务令牌） |
 | K8s / Volcano | 起 Job、调度 Pod、gang 与队列；平台**只读**队列与节点视图 | 复用 |
 | NFS（RWX） | `storage-root/{task_id}/attempts/{n}/runners/{seq}/` 即最终落盘位置 | 复用（既有 NFS 能力） |
-| Runner | 能力的唯一载体：镜像 + `runner.yaml` + entry；内置 service-deploy / service-clean / endpoint-probe 随平台发版 | 新增（当前有 `endpoint-probe`、`aisbench-sla`、`agentx` 三个可运行实例） |
+| Runner | 能力的唯一载体：镜像 + `runner.yaml` + entry；内置 genet-deploy / genet-clean / endpoint-probe 的镜像由 `runner.yml` 独立发布 | 新增（当前有 `endpoint-probe`、`aisbench-sla`、`agentx` 三个可运行实例） |
 | OIDC 身份源 | 统一身份，三角色 RBAC；服务令牌与用户同权限 | 复用 |
 
 ### 4.6 关键流程图
@@ -406,10 +406,10 @@ flowchart TD
   VAL -->|"通过"| S1["1 个事务落库<br/>submitted 冻结快照"]
   S1 --> QD["queued"]
   QD --> HD{"有 deploy?"}
-  HD -->|"是"| DEP["service-deploy runner<br/>调 Genet 排队与部署 窗口 72 小时<br/>周期改写 deploy-state.json"]
+  HD -->|"是"| DEP["genet-deploy runner<br/>调 Genet 排队与部署 窗口 72 小时<br/>周期改写 deploy-state.json"]
   HD -->|"否"| RUN["runner 管道 running"]
   DEP -->|"ready 收割导出 注入公共参数"| RUN
-  DEP -->|"Genet 调用失败 或 blocked 超窗"| CL["service-clean finally"]
+  DEP -->|"Genet 调用失败 或 blocked 超窗"| CL["genet-clean finally"]
   RUN --> PC{"precheck runner"}
   PC -->|"可重试失败 窗口内一直未就绪"| SU["service_unavailable"]
   PC -->|"不可重试失败 4xx 或认证"| CL
@@ -420,13 +420,13 @@ flowchart TD
   FIN -->|"测试类 runner 全部成功"| OK["succeeded 终态 结束"]
   FIN -->|"存在失败 含平台侧"| FAIL["failed 终态 结束"]
   FIN -->|"服务不可用"| SU2["service_unavailable 终态 结束"]
-  QD -.->|"取消 任意非终态"| CX["终止当前 runner → 执行 service-clean<br/>→ canceled 终态 结束"]
+  QD -.->|"取消 任意非终态"| CX["终止当前 runner → 执行 genet-clean<br/>→ canceled 终态 结束"]
   DEP -.-> CX
   RUN -.-> CX
   TS -.-> CX
 ```
 
-**读图说明：** 三条路径共用一个入口与一套状态机：**成功路径**是 `submitted → queued → running（管道：service-deploy 可选 → precheck → tests → service-clean）→ succeeded`；**失败路径**按责任分成两支——服务没起来归 `service_unavailable`（pre_check 窗口内未就绪，或 deploy `blocked` / 超窗），测试或平台自身问题归 `failed`（v1 的 `completed_with_errors` 语义并入 `failed`）；**取消路径**从任意非终态进入，先执行 clean 再落 `canceled`（finally）。
+**读图说明：** 三条路径共用一个入口与一套状态机：**成功路径**是 `submitted → queued → running（管道：genet-deploy 可选 → precheck → tests → genet-clean）→ succeeded`；**失败路径**按责任分成两支——服务没起来归 `service_unavailable`（pre_check 窗口内未就绪，或 deploy `blocked` / 超窗），测试或平台自身问题归 `failed`（v1 的 `completed_with_errors` 语义并入 `failed`）；**取消路径**从任意非终态进入，先执行 clean 再落 `canceled`（finally）。
 
 **没有独立的 `deploying` / `testing` / `cleanup` 平台阶段**（v2 取消）：部署就是管道第一个 runner 在跑（排队可见性由它周期改写的 `deploy-state.json` 承载），拆除就是最后一个 runner 在跑，探活就是注入的第一个测试类 runner（ARCHITECTURE §7.4）。
 
@@ -453,8 +453,8 @@ sequenceDiagram
   A->>DB: 1 个事务 写 task 与 runners 与 submitted 事件
   A-->>C: 202 与 task_id 此后全异步
   K->>DB: CAS submitted 到 queued 再到 running
-  K->>X: 渲染并提交 service-deploy Job（幂等键 task_id 加 attempt 加 seq）
-  X->>T: 起 service-deploy 容器
+  K->>X: 渲染并提交 genet-deploy Job（幂等键 task_id 加 attempt 加 seq）
+  X->>T: 起 genet-deploy 容器
   T->>G: 调 Genet 创建 release 后轮询
   T->>T: 周期改写 deploy-state.json（排队 水位 已等待时长）
   Note over T,G: 1 秒到 15 秒退避轮询 窗口 72 小时 期间可取消
@@ -470,7 +470,7 @@ sequenceDiagram
     X-->>K: 观测 Job 完成与退出码
     K->>DB: 同事务 校验结果 收割 exports 推进状态
   end
-  K->>X: 起 service-clean Job（finally 语义 消费 AG_DEPLOY_REF）
+  K->>X: 起 genet-clean Job（finally 语义 消费 AG_DEPLOY_REF）
   X-->>K: 拆除完成（失败只打 cleanup_failed 不改终态）
   K->>DB: Task 落终态 succeeded 或 failed 或 service_unavailable
   K->>W: 异步生成 runner 与 Task 报告
@@ -479,7 +479,7 @@ sequenceDiagram
   A-->>C: SSE task.finished 与 report.written
 ```
 
-**读图说明：** 三处门：**部署门**（Genet 侧排队可能数十小时，可见性由 service-deploy 周期改写的 `deploy-state.json` 承载，平台没有 `deploying` 阶段，不占连接与 goroutine）、**服务门**（`ready` 只代表地址可解析，必须再过 pre_check）、**finally 门**（clean 在成功、失败、取消、超时四条路径全部执行；取消与超时也先 clean 再落终态）。
+**读图说明：** 三处门：**部署门**（Genet 侧排队可能数十小时，可见性由 genet-deploy 周期改写的 `deploy-state.json` 承载，平台没有 `deploying` 阶段，不占连接与 goroutine）、**服务门**（`ready` 只代表地址可解析，必须再过 pre_check）、**finally 门**（clean 在成功、失败、取消、超时四条路径全部执行；取消与超时也先 clean 再落终态）。
 
 **v2 取代了 v1 的"门控 + 并发"模型**：Task 内 runner 严格串行，管道内没有槽位竞争；全局并发 permit 只作用于 Task 之间；端点互斥（endpoint lease）收窄为仅外接模式（多 Task 共享同一外部服务）生效（§4.8.3）。
 
@@ -515,7 +515,7 @@ Task 状态机只有一条主线与一个取消分支：`SUBMITTED → QUEUED �
 
 **解决什么问题：** 同一服务上并行跑两个测量型测试，吞吐会被摊薄、延迟会被抬高，结论不可用；"服务到底能不能出字"必须在任何测试之前回答；部署必须在测完之后被拆除——而且再晚也不能漏拆。
 
-**怎么做：** Task 内 runner **严格串行（线性管道）**：`[service-deploy] → [pre_check…] → [test…] → [service-clean]`。部署模式下服务是本 Task 私有的，隔离由拓扑（私有服务 + 串行）保证，不再需要并发声明；`endpoint_exclusive` 收窄为**仅外接模式有效**（多 Task 共享同一外部服务时，独占声明让同 Endpoint 的其他 Task 排队，按 `AG_SERVED_URL` 规范化 host:port 识别）。`pre_check` 不是独立概念：`precheck: auto` 取注册表里唯一 `role: pre_check` 的 Runner，注入为第一个测试类 runner，必须 `on_failure: abort_task`。deploy / clean 由平台按提交配置**自动配对注入**（提交 `deploy` → 前置 service-deploy、追加 service-clean），用户不可注册（`role: deploy` / `role: clean` 注册拒绝）、不可手动添加。**clean 是 finally 语义**：成功、失败、取消、超时四条路径全部执行；失败只打 `cleanup_failed` 不改终态；平台崩溃 / 节点丢失导致 clean 未被调度时，用落档的导出重放（`argus clean --task <id> [--attempt <n>]`）兜底。
+**怎么做：** Task 内 runner **严格串行（线性管道）**：`[genet-deploy] → [pre_check…] → [test…] → [genet-clean]`。部署模式下服务是本 Task 私有的，隔离由拓扑（私有服务 + 串行）保证，不再需要并发声明；`endpoint_exclusive` 收窄为**仅外接模式有效**（多 Task 共享同一外部服务时，独占声明让同 Endpoint 的其他 Task 排队，按 `AG_SERVED_URL` 规范化 host:port 识别）。`pre_check` 不是独立概念：`precheck: auto` 取注册表里唯一 `role: pre_check` 的 Runner，注入为第一个测试类 runner，必须 `on_failure: abort_task`。deploy / clean 由平台按提交配置**自动配对注入**（提交 `deploy` → 前置 genet-deploy、追加 genet-clean），用户不可注册（`role: deploy` / `role: clean` 注册拒绝）、不可手动添加。**clean 是 finally 语义**：成功、失败、取消、超时四条路径全部执行；失败只打 `cleanup_failed` 不改终态；平台崩溃 / 节点丢失导致 clean 未被调度时，用落档的导出重放（`argus clean --task <id> [--attempt <n>]`）兜底。
 
 **为什么取消 runner 级并发与重试（v2）：** 串行让"谁在污染测量"这个问题不存在——管道里任何时刻只有一个 runner 在碰服务。runner 级重试则会让"失败后重跑这一个"与"服务状态已被污染"纠缠：跑过的服务带着 warm cache、残留连接与 KV cache 状态，重跑数字与全新部署不可比。因此**重试 = 整 Task 新 attempt、全量重跑含 fresh deploy**（ARCHITECTURE §7.8），attempt 只是计数与历史归组，重试结果的可信度优先于省下的部署时间。
 
@@ -545,8 +545,8 @@ Task 状态机只有一条主线与一个取消分支：`SUBMITTED → QUEUED �
 
 | 异常场景 | 影响 | 处理方式 |
 |---|---|---|
-| Genet 报 `blocked`，或部署超过 72 小时窗口 | service-deploy runner 判失败，一个测试都没跑 | `DEPLOY_BLOCKED`（`detail.reason ∈ {blocked,timeout,…}`）；`deploy-state.json` 已留痕；Task 终态 `service_unavailable`；由提交方决定是否整 Task 重试 |
-| service-deploy 调 Genet 失败（连接 / 5xx / 同名冲突 / 安装失败） | 管道第一步就失败 | `DEPLOY_FAILED`（不可重试）；Task 终态 `failed`（平台侧）；`detail.reason` 保留 Genet 原文 |
+| Genet 报 `blocked`，或部署超过 72 小时窗口 | genet-deploy runner 判失败，一个测试都没跑 | `DEPLOY_BLOCKED`（`detail.reason ∈ {blocked,timeout,…}`）；`deploy-state.json` 已留痕；Task 终态 `service_unavailable`；由提交方决定是否整 Task 重试 |
+| genet-deploy 调 Genet 失败（连接 / 5xx / 同名冲突 / 安装失败） | 管道第一步就失败 | `DEPLOY_FAILED`（不可重试）；Task 终态 `failed`（平台侧）；`detail.reason` 保留 Genet 原文 |
 | K8s API 不可达 | 无法创建或观测 Job | `EXECUTOR_UNAVAILABLE`（可重试标记）；观测不到不判失败，对账恢复 |
 | 镜像拉取失败 | Pod 处于 ImagePullBackOff，该 runner 失败 | `IMAGE_PULL_FAILED`；判该 runner `FAILED`，整 Task 重试走新 attempt（历史不覆盖） |
 | Pod 挂载失败（FailedMount / FailedAttachVolume） | 容器起不来 | `MOUNT_UNAVAILABLE`（不可重试）；运行期观测，不做提交期校验 |
@@ -560,11 +560,11 @@ Task 状态机只有一条主线与一个取消分支：`SUBMITTED → QUEUED �
 | 取消与自然结束竞态 | 终态可能被后到者覆盖 | CAS 保证先落库者胜；后到者返回 0 行，只补 `exit_code`，记 `state_race_lost` |
 | 控制器崩溃 | 状态推进暂停，K8s 上的 Job 继续跑 | 租约 15 秒过期后新 leader 接管，30 秒内对账拉平；`unknown` 走四步复核，不假定失败；若 clean 因此未执行，走重放兜底（`argus clean --task`） |
 | 注册扫描校验失败 | controller 无法确定能力目录可信 | controller 拒绝启动（fail fast）；api 仅告警、继续提供只读与转发，不写注册表 |
-| 清理失败（service-clean 调 Genet 失败） | 资源残留 | `CLEANUP_FAILED`，**不改变 Task 终态**；进重放清单，`argus clean --task <id> [--attempt <n>]` 用落档导出重放；周期自动重放属 P1 |
+| 清理失败（genet-clean 调 Genet 失败） | 资源残留 | `CLEANUP_FAILED`，**不改变 Task 终态**；进重放清单，`argus clean --task <id> [--attempt <n>]` 用落档导出重放；周期自动重放属 P1 |
 | 单 attempt 产物超过 10 GiB | 可能打满共享存储 | `ARTIFACT_QUOTA_EXCEEDED`（不可重试）；collector 每 60 秒 `du` 扫描，超限即删 Job 并判该 runner 失败 |
 | 全局并发或外接端点配额不足 | Task 停在排队 | `RESOURCE_EXHAUSTED`（可重试）+ `waiting_reason`（`slot_waiting` / `global_limit` / `queue_full` / `gang_pending` / `insufficient_resources`） |
 
-两处口径需要点明：`DEPLOY_BLOCKED` 与 `DEPLOY_FAILED` 发生在**内置 service-deploy runner** 上（管道第一个 runner），但它们直接决定 Task 终态（`service_unavailable` / `failed`，ARCHITECTURE §7.5）；`CLEANUP_FAILED` 发生在 service-clean 上，**永不改变终态**，只进重放清单。
+两处口径需要点明：`DEPLOY_BLOCKED` 与 `DEPLOY_FAILED` 发生在**内置 genet-deploy runner** 上（管道第一个 runner），但它们直接决定 Task 终态（`service_unavailable` / `failed`，ARCHITECTURE §7.5）；`CLEANUP_FAILED` 发生在 genet-clean 上，**永不改变终态**，只进重放清单。
 
 共性规则：故障不产生"猜出来的状态"——要么保持上一个已提交状态，要么落一个带错误码的终态，绝不因为观测不到就判失败。各类故障下"进行中的 Task / attempt / runner 会怎样、恢复动作是什么"的完整对照见 `04 进程视图 §4`；P0 的单点与缓解见 `06 物理视图 §7.1`。
 
@@ -592,8 +592,8 @@ Task 状态机只有一条主线与一个取消分支：`SUBMITTED → QUEUED �
 | Kubernetes | 1.28 及以上，需要 Job / RBAC / Lease；Volcano 可选 | 命名空间启用 PSA `restricted`；runner 一律不绑定 K8s ServiceAccount（deploy / clean 对集群的操作全部经 Genet API，凭据走 Task 级 secret） |
 | PostgreSQL | 16，外部实例 | 唯一权威状态源；`max_connections` 不小于 200；平台不带库 |
 | 共享存储 | 全节点可访问的 RWX（NFSv4），挂载到 `/storage-root` | 产物直落最终路径的前提；单挂载点建议 10 GbE |
-| 镜像仓库 | kubelet 可拉取的仓库（v2 namespace：`registry.dev.huawei.com/argus/…`） | Runner 镜像由 CI 产出并发布，**任何运行环境都不 build** |
-| Genet | 可调用的 OpenAPI 端点 + 凭据（Open API Key） | 部署 / 状态 / 卸载三项，由内置 service-deploy / service-clean 调用；MVP 默认 mock |
+| 镜像仓库 | kubelet 可拉取的 GHCR（`ghcr.io/ucm-system`；Runner 为 `argus-runner-<name>`） | Runner 镜像由 CI 产出并发布，**任何运行环境都不 build** |
+| Genet | 可调用的 OpenAPI 端点 + 凭据（Open API Key） | 部署 / 状态 / 卸载三项，由内置 genet-deploy / genet-clean 调用；MVP 默认 mock |
 | 身份源 | OIDC / SSO，含 JWKS | 三角色 `viewer` / `operator` / `admin`；服务令牌与用户同 RBAC |
 | 控制面资源 | 500m / 512Mi 请求，2 CPU / 2Gi 上限 | IO 型负载；P0 单副本 `--role=all` |
 | 出站网络 | 镜像仓库、目标服务网段、K8s API、PostgreSQL、NFS、Genet（内置 deploy / clean 的 runner Job）、IdP | runner Pod 默认拒绝互联网出站 |
@@ -617,7 +617,7 @@ flowchart LR
     SVCK["Service argus 8080"]
     POD["argusd Pod<br/>role 为 all 的单进程 含 api 与 controller 与 collector"]
     LEASE["Lease 选主<br/>租约 15 秒 续约 5 秒"]
-    JOB["runner Job Pod<br/>含 test 与 pre_check 与内置 service-deploy / service-clean"]
+    JOB["runner Job Pod<br/>含 test 与 pre_check 与内置 genet-deploy / genet-clean"]
     NFSP["PVC argus-storage<br/>RWX"]
     KAPI["K8s API 与 Volcano 只读"]
   end
@@ -637,7 +637,7 @@ flowchart LR
   GEN -->|"Helm release 落地"| SVC
 ```
 
-**读图说明：** 网络依赖的方向很清楚：控制面同时向外连 PostgreSQL、NFS、K8s API 与 IdP，任一条断掉都有对应的降级语义（§4.9）。**平台控制面不直连 Genet**：与 Genet 的交互发生在内置 service-deploy / service-clean 自己的容器里（它们也是 runner Job），控制面只读 `deploy-state.json` 与 exports（ARCHITECTURE §9.1）。runner Pod **不直连 NFS** —— NFS 由 kubelet 以 subPath 挂载，Pod 内只有 `/workspace/input`（只读）与 `/workspace/output`（读写）这两个目录契约面。
+**读图说明：** 网络依赖的方向很清楚：控制面同时向外连 PostgreSQL、NFS、K8s API 与 IdP，任一条断掉都有对应的降级语义（§4.9）。**平台控制面不直连 Genet**：与 Genet 的交互发生在内置 genet-deploy / genet-clean 自己的容器里（它们也是 runner Job），控制面只读 `deploy-state.json` 与 exports（ARCHITECTURE §9.1）。runner Pod **不直连 NFS** —— NFS 由 kubelet 以 subPath 挂载，Pod 内只有 `/workspace/input`（只读）与 `/workspace/output`（读写）这两个目录契约面。
 
 存储依赖是硬前提：控制面把 `/storage-root` 挂到自己身上做目录预创建与报告写入，runner Job 用同一 PVC 的 subPath 挂载；两者必须落在同一份 RWX 存储上。
 
@@ -653,14 +653,14 @@ K8s 对象清单（Deployment / Ingress / PVC / NetworkPolicy / Lease / 运行�
 task:
   name: qwen3-daily
 
-  deploy:                      # 与 service 互斥，必须二选一；平台自动前置 service-deploy、追加 service-clean
+  deploy:                      # 与 service 互斥，必须二选一；平台自动前置 genet-deploy、追加 genet-clean（镜像由 runner.yml 发布）
     provider: genet
     spec: |
       model: Qwen3-32B
       replicas: 1
       resources: { gpu: 8 }
 
-  precheck: auto               # 平台注入 service-deploy 之后的第一个测试类 runner
+  precheck: auto               # 平台注入 genet-deploy 之后的第一个测试类 runner
 
   env:                         # Task 级明文，注入该 Task 全部 runner
     LOG_LEVEL: info
@@ -670,7 +670,7 @@ task:
   runners:
     - name: accuracy-dataset-a
       runner: aisbench-acc
-      version: "1.0.0"
+      version: "<version>"       # 取该 Runner 已注册的版本
       execution: { profile: k8s-npu }
       on_failure: continue
       input: |                 # 输入原文（jsonl，行序即执行序）；不写 url / model_name
@@ -678,7 +678,7 @@ task:
 
     - name: performance-sweep
       runner: aisbench-perf
-      version: "1.0.0"
+      version: "<version>"       # 取该 Runner 已注册的版本
       execution: { profile: k8s-npu }
       on_failure: abort_task
       timeout_seconds: 14400
@@ -728,7 +728,7 @@ curl -sS -X POST "$API/api/v1/tasks/t-20261110-0001/retry"  -H "Authorization: B
 ```bash
 # 只读目录：默认每个 name 只回最新版本；include_retired=true 回全部版本
 curl -sS "$API/api/v1/runners?role=pre_check" -H "Authorization: Bearer $TOKEN"
-curl -sS "$API/api/v1/runners/aisbench-perf/versions/1.0.0" -H "Authorization: Bearer $TOKEN"
+curl -sS "$API/api/v1/runners/aisbench-perf/versions/<version>" -H "Authorization: Bearer $TOKEN"
 
 # 平台槽位与 Volcano 队列（两类排队必须分开展示，不可相加）
 curl -sS "$API/api/v1/queue-status" -H "Authorization: Bearer $TOKEN"
@@ -737,7 +737,7 @@ curl -sS "$API/api/v1/queue-status" -H "Authorization: Bearer $TOKEN"
 kubectl -n argus get jobs,pods -l argus.io/task=t-20261110-0001
 ```
 
-平台侧**不提供** `POST /runners`：不接受运行时上传，Runner 只能以"白名单目录 + admin 评审发布"的方式进入平台，来源是平台镜像内的 `/app/runners`（B 篇 §4.8.4）。目录更新由 controller 周期重扫感知（默认 10 分钟，`interval <= 0` 时只扫一次），或随平台镜像重新发布。内置 `service-deploy` / `service-clean` 不走用户注册路径（`role: deploy` / `role: clean` 注册拒绝）。
+平台侧**不提供** `POST /runners`：不接受运行时上传，Runner 只能以"白名单目录 + admin 评审发布"的方式进入平台，来源是平台镜像内的 `/app/runners`（B 篇 §4.8.4）。目录更新由 controller 周期重扫感知（默认 10 分钟，`interval <= 0` 时只扫一次），或随平台镜像重新发布。内置 `genet-deploy` / `genet-clean` 不走用户注册路径（`role: deploy` / `role: clean` 注册拒绝）。
 
 ---
 
@@ -747,7 +747,7 @@ kubectl -n argus get jobs,pods -l argus.io/task=t-20261110-0001
 
 **方案的实质是选一个稳定的切分方式，而不是选一个功能更全的平台。** Jenkins 集中触发解决入口、不解决语义；单体平台解决体验、把异构依赖与演进速度的代价转嫁给平台自身；契约驱动的编排平台把"怎么做测试"关进 Runner、把"在哪跑、怎么起停、怎么记"留在平台，代价是强依赖 K8s 与 RWX 存储、且作者侧要维护镜像与独立运行能力。
 
-**原理可以用一句话概括：意图进、事实出。** Manifest 是意图；平台负责组合期校验、冻结、线性管道编排（内置 service-deploy / service-clean 调 Genet）、把导出与静态 service 以 `AG_*` 环境变量注入、渲染 Job Spec；Runner 在容器里按 `runner.yaml.entry` 唯一入口执行，把结果产物（三选一）与 `exports.env` 写到最终存储路径；平台校验结果、收割导出、生成报告、推进状态机并推送事件。平台不知道 `{"concurrency":8}` 的语义，也不关心 125 ms 是好是坏。
+**原理可以用一句话概括：意图进、事实出。** Manifest 是意图；平台负责组合期校验、冻结、线性管道编排（内置 genet-deploy / genet-clean 调 Genet）、把导出与静态 service 以 `AG_*` 环境变量注入、渲染 Job Spec；Runner 在容器里按 `runner.yaml.entry` 唯一入口执行，把结果产物（三选一）与 `exports.env` 写到最终存储路径；平台校验结果、收割导出、生成报告、推进状态机并推送事件。平台不知道 `{"concurrency":8}` 的语义，也不关心 125 ms 是好是坏。
 
 **关键设计只有五条，全部围绕"失败时仍然可信"：** 唯一权威状态与显式状态机（重启可对账、竞态有裁决、无 `DEPLOYING` 等中间平台阶段）、输入文件 + 环境变量 + 输出目录三通道的 Runner 契约（平台零测试语义、结构校验左移）、线性串行管道与内置 deploy / clean（测量不被污染、服务不可用不浪费资源、clean finally 不泄漏、重试必含 fresh deploy）、产物直落共享存储（证据活过 Pod）、平台不做 Gate（阈值与平台解耦）。
 
@@ -791,6 +791,6 @@ kubectl -n argus get jobs,pods -l argus.io/task=t-20261110-0001
 
 ### 术语与数字的对齐口径
 
-两篇共用同一份事实基线，以下项**不允许各写一套**：Task / attempt / runner 状态枚举与大小写口径（库与 API 用小写 token；Task 终态 `succeeded` / `failed` / `service_unavailable` / `canceled`，**无** `DEPLOYING` / `CLEANUP` / `PRECHECK` 平台阶段）；`waiting_reason` 六值；ID 形态（Task `t-YYYYMMDD-XXXX`、Job `j-` 加 8 位十六进制；runner 执行记录 = `(task_id, attempt_no, seq)` 三元组定位）；产物路径 `storage-root/{task_id}/attempts/{n}/runners/{seq}/`；关键数字（单 Task 不超过 200 runner、attempt 上限默认 3、全局并发默认 20、单 runner 默认 4 小时 / 上限 24 小时、部署窗口 72 小时、单 attempt 产物 10 GiB、Task 报告不超过 20 MB、状态查询 P95 小于 300 毫秒、调度事务小于 50 毫秒、SSE 端到端小于 1 秒）；错误码只取 ARCHITECTURE 附录 D 枚举（v2：`DEPLOY_BLOCKED` / `DEPLOY_FAILED` 只出现在 service-deploy runner 上并映射 Task 终态；`CLEANUP_FAILED` 不改终态）。
+两篇共用同一份事实基线，以下项**不允许各写一套**：Task / attempt / runner 状态枚举与大小写口径（库与 API 用小写 token；Task 终态 `succeeded` / `failed` / `service_unavailable` / `canceled`，**无** `DEPLOYING` / `CLEANUP` / `PRECHECK` 平台阶段）；`waiting_reason` 六值；ID 形态（Task `t-YYYYMMDD-XXXX`、Job `j-` 加 8 位十六进制；runner 执行记录 = `(task_id, attempt_no, seq)` 三元组定位）；产物路径 `storage-root/{task_id}/attempts/{n}/runners/{seq}/`；关键数字（单 Task 不超过 200 runner、attempt 上限默认 3、全局并发默认 20、单 runner 默认 4 小时 / 上限 24 小时、部署窗口 72 小时、单 attempt 产物 10 GiB、Task 报告不超过 20 MB、状态查询 P95 小于 300 毫秒、调度事务小于 50 毫秒、SSE 端到端小于 1 秒）；错误码只取 ARCHITECTURE 附录 D 枚举（v2：`DEPLOY_BLOCKED` / `DEPLOY_FAILED` 只出现在 genet-deploy runner 上并映射 Task 终态；`CLEANUP_FAILED` 不改终态）。
 
 发现源文件与本篇冲突时，以 `design/ARCHITECTURE.md` 为准并回写 ARCHITECTURE §0.6 的变更记录，不在两篇之间静默改语义。

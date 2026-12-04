@@ -1,4 +1,4 @@
-﻿# TestPlane · PR 自动评审 dispatcher
+﻿# Argus · PR 自动评审 dispatcher
 #
 # 做什么：轮询打开的 PR，发现"新的 PR / PR 有新提交"（按 head SHA 去重）就起一个
 # **独立 agent 进程**评审，然后：
@@ -16,15 +16,15 @@
 #   pwsh scripts/agents/pr-review-dispatch.ps1 -PR 34 -Force   # 强制重评某张
 #
 # 定时（每 15 分钟）：
-#   schtasks /Create /TN "TestPlane PR 自动评审" /SC MINUTE /MO 15 /F `
-#     /TR "pwsh -NoProfile -File D:\Project\TestPalne\scripts\agents\pr-review-dispatch.ps1"
+#   schtasks /Create /TN "Argus PR 自动评审" /SC MINUTE /MO 15 /F `
+#     /TR "pwsh -NoProfile -File <仓库根>\scripts\agents\pr-review-dispatch.ps1"
 #
 # 退出码：0 正常（含无可评）；1 有 PR 被判 changes；2 执行失败（含 agent 没凭据）。
 
 [CmdletBinding()]
 param(
     [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
-    [string]$GitHubRepo = 'ucm-system/testplane',
+    [string]$GitHubRepo = 'ucm-system/Argus',
     [int]$PR = 0,
     [switch]$Force,
     [switch]$DryRun,

@@ -7,7 +7,7 @@
 
 - 角色 `test`，`on_failure: continue`（跑完即出指标，不终止 Task，§7.3 / §7.4）
 - 入口 `/runner/run.sh`，契约见 [ARCHITECTURE.md](../../design/ARCHITECTURE.md) §5.2–§5.12、附录 A
-- 镜像 `registry.dev.huawei.com/argus/agentx:1.0.11`（约 1 GB），Runner 版本 `1.0.11`
+- 镜像 `ghcr.io/ucm-system/argus-runner-agentx:<version>`（约 1 GB）；`<version>` 与 `runner.yaml.version` 一致
 
 ## 目录结构
 
@@ -22,7 +22,7 @@ agentx/
 └── README.md
 ```
 
-不放 `job.yaml` / `deployment.yaml`（部署归内置 service-deploy + Genet）、不放 `results/`
+不放 `job.yaml` / `deployment.yaml`（部署归内置 genet-deploy + Genet）、不放 `results/`
 （容器内固定写 `/workspace/output`）。
 
 ## 跑的是什么
@@ -133,7 +133,7 @@ docker run --rm \
   -e AG_SERVED_MODEL_NAME=Qwen3-32B \
   -v /tmp/out:/workspace/output \
   -v /tmp/params.jsonl:/workspace/input/params.jsonl:ro \
-  registry.dev.huawei.com/argus/agentx:1.0.11 \
+  ghcr.io/ucm-system/argus-runner-agentx:<version> \
   /runner/run.sh
 ```
 
@@ -217,7 +217,7 @@ Runner 在 `dataset_dir` 下按顺序找语料：
 ## 独立运行
 
 ```bash
-export IMAGE=registry.dev.huawei.com/argus/agentx@sha256:...
+export IMAGE=ghcr.io/ucm-system/argus-runner-agentx@sha256:<digest>
 echo '{"concurrency":8,"benchmark_duration_seconds":60,"allow_short_run":true,"dataset_dir":"/data/cc-traces","offline":true}' > /tmp/params.jsonl
 docker run --rm \
   -v ~/code/cc-traces-weka-062126:/data/cc-traces \
@@ -238,6 +238,7 @@ jq . /tmp/out/result.json
 ```bash
 cd runners/agentx && mkdir -p .local
 echo '{"dataset_dir":"/data/cc-traces","concurrency":8,"offline":true}' > .local/params.jsonl
+IMAGE=ghcr.io/ucm-system/argus-runner-agentx:<version> \
 MODEL_PATH=/host/weights/Qwen3-32B DATASET_DIR=~/code/cc-traces-weka-062126 \
   ./run-local.sh --url=http://10.0.0.10:8000/v1 --model_name=Qwen3-32B
 ```
@@ -248,12 +249,12 @@ MODEL_PATH=/host/weights/Qwen3-32B DATASET_DIR=~/code/cc-traces-weka-062126 \
 
 ```bash
 cd runners/agentx
-TAG=1.0.11
-docker build -f build/Dockerfile -t registry.dev.huawei.com/argus/agentx:${TAG} .   # 国内/离线加下面的 build-arg
+TAG=<version>  # 与 runner.yaml.version 一致
+docker build -f build/Dockerfile -t ghcr.io/ucm-system/argus-runner-agentx:${TAG} .   # 国内/离线加下面的 build-arg
 #   --build-arg BASE_IMAGE=docker.m.daocloud.io/library/python:3.13-slim
 #   --build-arg PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple
 #   --build-arg TIKTOKEN_CACHE=0        # 不用 builtin 时跳过词表下载（连不上 openaipublic 也不会失败）
-docker push registry.dev.huawei.com/argus/agentx:${TAG}
+docker push ghcr.io/ucm-system/argus-runner-agentx:${TAG}
 ```
 
 约 1 GB：绘图/调参依赖在**同一层**卸掉（跨层删除不减体积）；需要 `agentx plot` / sweep 时
@@ -269,7 +270,7 @@ docker run --rm agentx-runner:stub                        # 容器内冒烟（st
 
 1. `runner.yaml` 对照 `runners/mock-deploy`；`placeholder` 单行合法 JSONL、只用声明过的字段
    （`tests/test_runner_yaml.py` 守，含「参数集合与 `agentx_runner.DEFAULTS` 完全一致」的漂移检查）。
-2. 重启 argusd → `GET /api/v1/runners` 出现 `agentx@1.0.11`（K-3：启动期扫描，无运行时注册）。
+2. 重启 argusd → `GET /api/v1/runners` 出现 `agentx@<version>`（`<version>` 取当前 `runner.yaml.version`；K-3：启动期扫描，无运行时注册）。
 3. `POST /tasks?dry_run=true` 过 → 小参数真提交（短跑 + 小语料）→ 看 `logs/` 与 `result.json`。
 
 > 内容一变就必须升 `version`（含 description / placeholder / display_name），否则同版本不同内容会

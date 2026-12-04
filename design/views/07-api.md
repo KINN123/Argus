@@ -33,7 +33,7 @@
 | 调用方 | 方式 | 说明 |
 |---|---|---|
 | Web UI | OIDC authorization code + PKCE / OAuth2 授权码（无 discovery 的企业 IdP）→ 会话 Cookie | `HttpOnly; Secure; SameSite=Lax; Path=/`；写操作要求 `X-CSRF-Token`（双提交，值来自 `GET /me`） |
-| Jenkins / Agent / CLI | `Authorization: Bearer <JWT>` | 统一身份源签发；JWKS 校验；`aud == clientId`；`exp/nbf` 容差 60s。**`oauth2` 模式不支持**（本地无 JWKS） |
+| Jenkins / Agent / CLI | `Authorization: Bearer <JWT>` | 统一身份源签发；JWKS 校验；`aud == clientId`；`exp/nbf` 容差 60s。**`oauth2` 模式不支持这种非 PAT JWT**（本地无 JWKS） |
 | Agent / `argus` CLI / MCP（D-83） | `Authorization: Bearer ag_pat_…`（PAT） | 平台自签个人令牌，Web 登录后自助创建（§2.5）；查库鉴权、随时吊销；免 CSRF；同一套 RBAC |
 
 无匿名端点（`/healthz`、`/metrics` 除外，按部署要求限制）。
@@ -52,7 +52,7 @@ Bearer JWT——此前只能手动抠 `ag_session` Cookie（8h TTL、写操作�
 - 「服务间用统一身份源 JWT」**保持不变**——那是给真正能配 client_credentials 的服务账号（Jenkins，现经
   Genet OIDC Provider 签发，D-82）；PAT 是"人替机器领的令牌"，同一套 RBAC，不设后门。
 
-- **Argus → Genet 的机器调用**不发生在控制面：部署与拆除由内置 deploy / clean **runner** 执行（D-70），Genet Open API Key 以 Task 级 secret 注入这两个 runner（`AG_GENET_API_KEY`，存 Secret），平台控制面自身不直连 Genet，key 也不进日志；
+- **Argus → Genet 的部署/拆除调用**不发生在控制面：内置 deploy / clean **runner** 执行（D-70），Genet Open API Key 以 Task 级 secret 引用注入这两个 runner（环境变量 `GENET_API_KEY`），key 不进日志。控制面观测面另由部署管理员配置 `AG_GENET_API_KEY`，与 Task 提交用的 PAT、Runner Secret 引用是不同凭据边界；
 - Genet 的 API Key 与 namespace 1:1（同 namespace 同时只允许一个活跃写 key），因此一个 Argus 实例需要**独占一组 namespace 或独占一把 key**，这一点必须在部署文档里写明。
 
 **身份源与 Genet 对齐（D-82，2026-11-30 修订 D-51）**：Argus 与 Genet **共用同一账户体系**——`AG_OIDC_ISSUER` 指向 Genet 的 `oidcProvider.issuerURL`（Genet 作为 OIDC Provider 代理企业统一身份源）。仍然**不共享 Genet 的浏览器会话**（Argus 用自己的 `ag_session` + CSRF），只是 IdP 由 Genet 承担。Genet 侧的两个硬约束：
@@ -69,7 +69,7 @@ Bearer JWT——此前只能手动抠 `ag_session` Cookie（8h TTL、写操作�
 - `oidc`（D-82）：`AG_OIDC_ISSUER` 指向 Genet 的 OIDC Provider；Argus 作为其 client 换自己的 `ag_session`，**不共享** `genet_session`；
 - `oauth2`：直接对接企业 IdP（华为 UniPortal）的 authorize / accesstoken / userinfo（与 Genet 的 `oauth` 模式同源），Argus 自持 client 与会话，不经过 Genet、不共享 `genet_session`；
 - Web：OIDC authorization code + PKCE，或 OAuth2 授权码（无 discovery 时）→ `ag_session`（`HttpOnly; Secure; SameSite=Lax`）+ `X-CSRF-Token` 双提交；
-- 服务间（Jenkins / Agent / `argus` CLI / MCP）：用**同一个身份源签发的 JWT**，平台用 JWKS 校验（`aud == clientId`、`exp/nbf` 容差 60s），RBAC 与人类用户同一套，不设后门；
+- 服务间（Jenkins 等可配置 client_credentials 的服务账号）：`oidc` 模式可用**同一个身份源签发的 JWT**，平台用 JWKS 校验（`aud == clientId`、`exp/nbf` 容差 60s）；`oauth2` 无 JWKS，不走这条通道；
 - Agent / `argus` CLI / MCP：平台自签 **PAT**（D-83，§2.5）——人替机器领的令牌，同一套 RBAC；
 - 本地开发仍用 `AG_AUTH_MODE=dev`（默认角色 `admin`、`Authorization: Bearer <subject>` 即身份），生产镜像必须显式切 `oidc` 或 `oauth2` 并在 `/healthz` 打警告（`impl/control-plane.md §C-10`）。
 
@@ -83,7 +83,7 @@ Bearer JWT——此前只能手动抠 `ag_session` Cookie（8h TTL、写操作�
 | 授权跳转 | `response_type=code` + `client_id` + `redirect_uri` + `scope`（空则 `base.profile`）+ `state`；**不带** `nonce` / PKCE（对方不支持） |
 | 换 token | `POST` JSON（`client_id`、`client_secret`、`redirect_uri`、`grant_type=authorization_code`、`code`）；`errorCode`/`error` 非空按 IdP 业务错误处理；HTTP ≥500 才按传输层失败 |
 | 取身份 | `POST` userinfo JSON（`client_id`、`access_token`、`scope`）；剥 `data`/`user`/`profile`/`userInfo` 信封后归一化：标识（`AG_OAUTH2_SUBJECT_FIELD`，空则自动识别）、展示名、邮箱、角色来源组（`AG_OAUTH2_GROUPS_FIELD`，空则用户标识即唯一组） |
-| Bearer | **拒绝**：返回 401 `UNAUTHENTICATED`，消息明确"oauth2 模式只支持浏览器会话 Cookie"；不静默降级 |
+| Bearer | `ag_pat_…` PAT 按 §2.5 查库接受；**非 PAT JWT 拒绝**：返回 401 `UNAUTHENTICATED`，不静默降级（无 JWKS） |
 | 必需配置 | 三个端点 + `AG_OIDC_CLIENT_ID` + `AG_OIDC_CLIENT_SECRET` + `AG_OIDC_REDIRECT_URL` + `AG_SESSION_KEY`（≥32B）；缺失则**启动即失败**并一次列出全部缺项 |
 
 **`oidc` / `oauth2` 模式的 Cookie / CSRF / 登录细节（实现口径）**
@@ -155,11 +155,12 @@ RBAC 与人类用户同一套（§2.3）；Bearer 通道天然免 CSRF。
 |---|---|
 | 格式 | `ag_pat_` + 64 位 hex（32B `crypto/rand`）；固定前缀让 `FromRequest` 不查库即可分流（Cookie / JWT / PAT / dev subject） |
 | 存储 | 只存 `token_hash`（SHA-256 hex，UNIQUE）、`preview`、`name`、`user_sub`、`role` 快照与时间字段（`03 §3.2`）；明文与哈希原像不落库、不落日志 |
-| 鉴权 | `FromRequest` 顺序：会话 Cookie → Bearer JWT → PAT。PAT 分支：按哈希查库 → `revoked_at IS NULL` 且未过期 → `Identity{User: user_sub, Role: 创建时快照, Via: "pat"}`。**角色 = 创建时会话的最终角色快照**（D-82 下 IdP 可能不带 `groups`、admin 走白名单，快照最终角色对两种形态都成立）。吊销 / 过期即时生效（查库）；角色变化需重建令牌，快照腐化由 TTL 上界兜底 |
+| 鉴权 | `FromRequest` 顺序：会话 Cookie → Bearer PAT（固定前缀优先分流）→ 非 PAT JWT（仅 oidc）。PAT 分支：按哈希查库 → `revoked_at IS NULL` 且未过期 → `Identity{User: user_sub, Role: 创建时快照, Via: "pat"}`。**角色 = 创建时会话的最终角色快照**（D-82 下 IdP 可能不带 `groups`、admin 走白名单，快照最终角色对两种形态都成立）。吊销 / 过期即时生效（查库）；角色变化需重建令牌，快照腐化由 TTL 上界兜底 |
 | 过期 | `expires_at` 到期即 401 `UNAUTHENTICATED`；上限 `AG_PAT_MAX_TTL_DAYS`（默认 90 天） |
 | `last_used_at` | 鉴权成功后回写，但**每小时最多一次**（避免每请求写放大；列表页展示用） |
 | 审计 | `token_created` / `token_revoked`（`03 §4.6.1`）；吊销失败（他人 / 不存在）也记 `rejected` |
 | dev 模式 | 端点照常注册（属 `/api/v1`），但 dev 鉴权只认 `Bearer <subject>`，**不消费 PAT**（行为不变） |
+| Web 入口 | 当前用户菜单在 `oidc` 模式显示「访问令牌」；`oauth2` 可由已登录会话 + CSRF 调 `POST /tokens`，但 UI 不提供该入口；dev 不显示 |
 | 已接受的风险 | 用户离开公司后 IdP 账号失效但 PAT 仍可用至过期 / 吊销——内网平台以 TTL 上界 + admin 应急吊销 + 审计兜底；不自建用户生命周期（§12.1 裁决：不自建账号体系） |
 
 ---
@@ -219,14 +220,19 @@ Content-Type: application/yaml
 task:
   name: qwen3-32b-daily
   deploy:                        # 与 service 二选一（互斥；都填或都不填 400）
-    provider: genet
-    spec: |
+    runner: genet-deploy
+    version: "<genet-deploy-version>"
+    input: |
+      replicaCount: 1
       model: Qwen3-32B
-      replicas: 1
-      resources: { gpu: 8 }
+      model_path: /models/Qwen3-32B
+      package_type: stack
   precheck: auto
-  env: { LOG_LEVEL: info }
-  secrets: { ENDPOINT_API_KEY: endpoint/prod-qwen }
+  env:
+    AG_GENET_BASE_URL: http://genet-backend.genet.svc:8080
+    LOG_LEVEL: info
+  secrets:
+    GENET_API_KEY: <genet-secret-reference>
   runners:
     - name: accuracy-dataset-a
       runner: aisbench-acc
@@ -251,10 +257,10 @@ task:
 **提交体字段**（嵌套 `task:`，D-40；ARCHITECTURE §10.1）：
 
 - `name`：Task 名称，展示用，≤200 字符（D-58）；**可选（D-78）**，缺省由平台取 Task ID 作为名称（202 应答与详情里的 `name` 即为生成值，`tasks.manifest` 保持提交原文）。
-- `deploy` XOR `service`：互斥，都填或都不填 → 400 `VALIDATION_ERROR`（D-27）。`deploy` 内容是 Genet 部署描述（`provider` + `spec` YAML 原文，平台不解析语义），由内置 service-deploy runner 消费；`service` 直接给 `url` / `model_name` / `model_path`（外接模式，静态值视为"序号 0 的导出"注入全部 runner）。
+- `deploy` XOR `service`：互斥，都填或都不填 → 400 `VALIDATION_ERROR`（D-27）。`deploy` 当前为 `runner` / `version` / `input`，按注册表选择内置 deploy Runner；`genet-deploy` 的 input 是 YAML 部署描述，`exist-deploy` / `mock-deploy` 的 input 是 JSONL。`service` 是兼容路径，直接给 `url` / `model_name` / `model_path`，新提交推荐 `deploy + exist-deploy`。
 - `precheck`：`auto`（默认）/ `off` / 显式对象。`auto` 取注册表里唯一 `role: pre_check` 的 Runner 注入为第一个测试类 runner（0 个或多个都拒绝提交）。
 - `env` / `secrets`：Task 级；`secrets` 只填引用名。
-- `runners[]`：**至多 200 条**（D-77、§12.7）；严格串行执行。字段只有 `name`（可选，Task 内唯一）、`runner` + `version`（必填，必须命中已注册白名单；`role: deploy/clean` 不可引用——它们由平台自动配对注入）、`execution.profile`、`input`（输入原文，格式按该 Runner 的 `input_format`）、`on_failure`（`continue|abort_task`，不能弱化 Runner 声明）、`timeout_seconds`。**没有** `args`、**没有** `retry`、**没有** `cleanup.policy`（D-66/D-69/D-70）。`name` 缺省（D-78）由平台按解析出的注册表 Runner 名派生执行行名（重名追加 `-2`、`-3`…序号，避开用户显式名与 `precheck` 等注入行保留名）；显式给名时的唯一性 / 保留名约束不变。
+- `runners[]`：**可为 0、至多 200 条**（D-77、§12.7）；严格串行执行。字段只有 `name`（可选，Task 内唯一）、`runner` + `version`（必填，必须命中已注册白名单；`role: deploy/clean` 不可引用——它们由平台自动配对注入）、`execution.profile`、`input`（输入原文，格式按该 Runner 的 `input_format`）、`on_failure`（`continue|abort_task`，不能弱化 Runner 声明）、`timeout_seconds`。**没有** `args`、**没有** `retry`、**没有** `cleanup.policy`（D-66/D-69/D-70）。`name` 缺省（D-78）由平台按解析出的注册表 Runner 名派生执行行名（重名追加 `-2`、`-3`…序号，避开用户显式名与 `precheck` 等注入行保留名）；显式给名时的唯一性 / 保留名约束不变。
 
 **平台校验**（全部 400 `VALIDATION_ERROR`，错误带行号 + 字段名）：
 
@@ -274,18 +280,18 @@ task:
   "task": { "id": "t-20261110-0001", "status": "queued",
             "submitted_at": "2026-11-10T01:00:00Z", "current_attempt": 0 },
   "runners": [
-    { "seq": 1, "name": "service-deploy", "runner": "service-deploy", "role": "deploy", "status": "pending" },
+    { "seq": 1, "name": "genet-deploy", "runner": "genet-deploy", "role": "deploy", "status": "pending" },
     { "seq": 2, "name": "precheck", "runner": "endpoint-probe", "role": "pre_check", "status": "pending" },
     { "seq": 3, "name": "accuracy-dataset-a", "runner": "aisbench-acc", "role": "test", "status": "pending" },
     { "seq": 4, "name": "performance-sweep", "runner": "aisbench-perf", "role": "test", "status": "pending" },
-    { "seq": 5, "name": "service-clean", "runner": "service-clean", "role": "clean", "status": "pending" }
+    { "seq": 5, "name": "genet-clean", "runner": "genet-clean", "role": "clean", "status": "pending" }
   ]
 }
 ```
 
 ### 4.3 外接模式与部署模式
 
-同一提交端点、同一 `task:` 结构，差异只在 `deploy` XOR `service` 二选一：部署模式平台自动前置 deploy runner、按其 `clean_runner` 声明追加 clean（用户不手动添加，不可注册，D-70）；外接模式**推荐**走内置 `exist-deploy`（D-79：探 `{url}/models`、校验模型存在、导出四件套，因此管道里有真实的 runner 行与日志），`service` 三元组保留为兼容路径（不拉 runner，三个公共参数由平台静态注入）。两者都走 `POST /tasks`，没有独立的"独立提交"端点。
+同一提交端点、同一 `task:` 结构，差异只在 `deploy` XOR `service` 二选一：部署模式平台自动前置 deploy runner、按其 `clean_runner` 声明追加 clean（用户不手动添加，不可注册，D-70）；外接模式**推荐**走内置 `exist-deploy`（D-79/D-85：探 `{url}/models`、未填时补全模型名；已填 `model_name` 不强制要求在列表中，导出四件套，因此管道里有真实的 runner 行与日志），`service` 三元组保留为兼容路径（不拉 runner，三个公共参数由平台静态注入）。两者都走 `POST /tasks`，没有独立的"独立提交"端点。
 
 > **重试形态**（§7.8）：`POST /tasks/{id}/retry` 产生**同一 Task 内的新 attempt**（`attempt_no + 1`，全量重跑含
 > fresh deploy）；不是新 Task。跨 Task 续跑（`retry_of` 关联、复用未失败 runner）是 P1 能力，仅限外接模式（§7.7）。
@@ -361,7 +367,7 @@ task:
   "error": null,
   "current_attempt": 1,
   "attempts": [ { "attempt_no": 1, "status": "running", "trigger": "initial" } ],
-  "runners": [ { "seq": 1, "name": "service-deploy", "role": "deploy", "status": "succeeded" },
+  "runners": [ { "seq": 1, "name": "genet-deploy", "role": "deploy", "status": "succeeded" },
                { "seq": 2, "name": "precheck", "role": "pre_check", "status": "succeeded" },
                { "seq": 3, "name": "accuracy-dataset-a", "role": "test", "status": "running" } ]
 }
@@ -577,8 +583,8 @@ data: {"seq":43,"type":"runner_finished","task_id":"t-20261110-0001","attempt_no
 
 ## 10. OpenAPI 与契约测试
 
-- `server/api/openapi.yaml` 是唯一机器契约；`oapi-codegen` 生成服务端接口，`openapi-typescript` 生成前端类型（生成物入库）。
-- CI：`spectral lint` + 重生成后 `git diff --exit-code`；生成失败或 diff 非空即阻断。
+- `server/api/openapi.yaml` 是唯一机器契约；服务端与前端按它实现最小 DTO，当前不使用 oapi-codegen/openapi-typescript 生成门禁。
+- CI：Redocly lint + `tools/contract --mode spec` + `make sync-spec` 后检查 diff；契约解析、检查失败或副本漂移即阻断。
 - 每个错误码至少一个 handler 测试断言 `code` 与 HTTP 状态；`tools/contract` 对错误码枚举做文档↔契约↔`domain/codes.go` 三方比对（本仓没有独立 `schemas/` 目录，样例校验直接走 openapi 定义的 schema）。
 - 新增字段属兼容变更；删改字段、改枚举值属破坏性变更，走 ARCHITECTURE §15 并升版本。
 

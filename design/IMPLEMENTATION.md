@@ -5,7 +5,7 @@
 > **文档类型：** 实现方案（Implementation Plan）
 > **文档效力：** 本文不新增设计裁决。凡与 [`ARCHITECTURE.md`](ARCHITECTURE.md) 冲突，以 ARCHITECTURE 为准；实现中发现文档有缺口或自相矛盾，记入本文 §12，按 ARCHITECTURE §15 先改文档再改代码，不做"代码先行"。
 > **变更规则：** 本文随实现演进而改，不涉及契约字段，不需要升 `schema_version`。
-> **适用范围：** P0（ARCHITECTURE §14.1 的 17 项验收）。P1 只在 §13 预留扩展点，不提前实现。
+> **适用范围：** P0 核心平台及已交付的 `argus` CLI / MCP Server。§13 仅保留仍未交付的扩展点；历史 P1 标记不再表示 CLI/MCP 尚未实现。
 
 ---
 
@@ -17,7 +17,7 @@
 |---|---|---|---|
 | 设计裁决 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | 系统边界、契约、语义：必须 / 不得 / 应该 | 冲突时以此为准 |
 | 实现方案 | 本文 + 三份分册 | 用什么技术、怎么分层、数据怎么存、流程怎么跑、如何验收 | 实现层取舍，可改 |
-| 现场事实 | 代码、`schemas/`、`api/openapi.yaml`、测试 | 唯一可执行的真相 | 与文档不一致即为缺陷 |
+| 现场事实 | 代码、`server/api/openapi.yaml`、测试 | 可执行实现与唯一机读契约 | 与文档不一致即为缺陷；本仓没有独立 `schemas/` 目录 |
 
 本文只写"怎么落 ARCHITECTURE 的裁决"，不复述裁决本身。
 
@@ -27,7 +27,7 @@
 |---|---|
 | [`impl/control-plane.md`](impl/control-plane.md) | 数据模型、状态机、调度与并发、编排流程（管道推进 / exports 收割 / clean finally）、API 契约、SSE、认证授权、配置 |
 | [`impl/execution.md`](impl/execution.md) | Job 渲染、挂载、生命周期观测、超时取消、清理、日志采集、产物校验、内置 deploy/clean runner 与 Genet 交互契约（deploy-state.json）、Registry、Volcano 可见性 |
-| [`impl/agent-integration.md`](impl/agent-integration.md) | `argus` CLI 与 MCP Server（P1）：子命令、工具表、SSE 等待、`next_action`、泄漏重放入口 |
+| [`impl/agent-integration.md`](impl/agent-integration.md) | 已交付的 `argus` CLI 与 MCP Server：子命令、13 个工具、SSE 等待、`next_action`、泄漏重放入口 |
 | [`impl/web-and-delivery.md`](impl/web-and-delivery.md) | Web UI 落地、样式复用、构建集成、镜像与 CI、Helm、可观测性、测试策略、环境与灰度、P1 扩展点 |
 | [`views/`](views/) | **4+1 设计视图**：用例 / 逻辑（状态机与接口）/ 数据表 / 进程时序 / 开发视图 / 部署视图 / API 契约（开发基线） |
 
@@ -50,7 +50,7 @@
 
 ```text
                       ┌──────────────────────────────┐
-  Web UI / CLI(P1)    │  api：REST + SSE，无状态      │
+  Web UI / CLI / MCP  │  api：REST + SSE，无状态      │
   Jenkins / Agent ───►│  只做鉴权、校验、读写投影      │
                       └──────────────┬───────────────┘
                                      │
@@ -112,7 +112,7 @@
 |---|---|---|
 | 控制面语言 | **Go 1.23+** | client-go informer / workqueue、静态二进制、并发模型；K8s 是第一公民 |
 | HTTP 框架 | `chi` + 中间件 | 轻、贴近 net/http；不引重量级框架 |
-| 契约 | **OpenAPI 3.1 spec-first**，`oapi-codegen` 生成 server 接口与类型 | 与 "Contract Driven"、API First 一致；错误码与附录 D 同源 |
+| 契约 | **OpenAPI 3.1 spec-first**，Go/TypeScript 最小 DTO + `tools/contract` 与 Redocly | 与 "Contract Driven"、API First 一致；当前无 oapi-codegen 生成门禁，错误码与附录 D 同源 |
 | 存储 | **PostgreSQL 16**，`pgx/v5` + `sqlc` + `golang-migrate` | §12.5 已裁决；显式 SQL 便于控制事务与锁 |
 | K8s | `client-go`（typed + dynamic） | Job/Pod/Lease 用 typed；Volcano CRD 用 dynamic |
 | 日志 | `log/slog`（JSON） | 无额外依赖；字段含 task_id / attempt_no / runner_seq |
@@ -191,13 +191,13 @@
 | api 崩溃 | 请求 5xx/探针摘除 | 多副本自动摘流；SSE 客户端自动重连并按 `Last-Event-ID` 回放 |
 | DB 不可用 | 读写失败 | `/readyz` 失败；controller 暂停推进；Job 继续跑，恢复后按状态对账 |
 | K8s API 不可达 | 无法建/查 Job | 当前 runner 停在 PREPARING，记 `EXECUTOR_UNAVAILABLE`（可重试错误，用于 §9.3 重放与告警分级）；不误判 runner 失败 |
-| NFS 不可写 | 产物写不进 | 创建 attempt 输入落档前做可写探测；失败即 `EXECUTOR_UNAVAILABLE`；Profile 挂载缺失才是 `MOUNT_UNAVAILABLE`（不可重试，E-3.4） |
+| NFS 不可写 / Pod 挂载失败 | 产物写不进或 Job 无法挂载 | 输入落档前的存储失败记 `EXECUTOR_UNAVAILABLE`；Job 创建后的共享/Runner 挂载失败经 Pod 条件与事件记 `MOUNT_UNAVAILABLE`（不可重试，E-3.4） |
 | Genet 不可用 | 部署失败 | 由 service-deploy runner 在其内部判定：Genet 调用失败 → `DEPLOY_FAILED`（Task `failed`）；受理但未就绪/超窗 → `DEPLOY_BLOCKED`（`service_unavailable`）。平台不直连 Genet，只读 deploy-state.json（D-70） |
 | collector 崩溃 | 日志断档 | 恢复后写 `log gap` 标记，允许丢日志、不允许伪造连续（§8.6） |
 
 ### 4.4 部署形态
 
-Helm chart（`deploy/helm/argus/`）：Deployment + Service + Ingress + ConfigMap/Secret + ServiceAccount/RBAC + PVC（RWX NFS）+ NetworkPolicy + PDB。PostgreSQL 作为外部依赖只给连接参数，chart 不内置数据库（K-9）。资源清单见 web-and-delivery §9。
+Helm chart（`deploy/charts/argus/`）：Deployment + Service + Ingress + ConfigMap/Secret + ServiceAccount/RBAC + PVC（生产推荐既有 RWX claim）+ NetworkPolicy + PDB。PostgreSQL 作为外部依赖只给连接参数，chart 不内置数据库（K-9）。资源清单见 web-and-delivery §9。
 
 ---
 
@@ -205,31 +205,25 @@ Helm chart（`deploy/helm/argus/`）：Deployment + Service + Ingress + ConfigMa
 
 ```text
 server/
-├── cmd/argusd/            # 唯一入口：角色由 --role 决定
-├── cmd/argus/                 # P1：CLI（P0 不建）
-├── api/openapi.yaml           # 契约源头（OpenAPI 3.1）
+├── cmd/argusd/              # 控制面入口：角色由 --role 决定
+├── cmd/argus/               # CLI 与内嵌 MCP Server
+├── api/openapi.yaml         # 唯一机读契约（OpenAPI 3.1）
 ├── internal/
-│   ├── api/                   # 路由、中间件、handler、SSE、错误映射
-│   ├── domain/                # 纯类型与规则：状态枚举、转移表、校验规则（零 IO）
-│   ├── store/                 # pgx + sqlc 生成代码、事务与锁、事件写入
-│   ├── orchestrator/          # 提交校验、管道组装（deploy/precheck/clean 注入）、Task 推进、exports 收割、abort、clean finally
-│   ├── scheduler/             # 待执行 runner 选取、外接模式端点槽位、全局并发、超时 watchdog
-│   ├── executor/k8s/          # Job 渲染、informer、对账、取消与清理
-│   ├── executor/storage/      # 目录预创建、subPath、配额统计
-│   ├── executor/artifacts/    # 产物契约校验（D-74 三选一）、产物候选清单
-│   ├── registry/              # runners/ 扫描、Schema 校验、版本不可覆盖
-│   ├── deploystate/           # deploy-state.json 解析与归档（v2 平台不再直连 Genet；genet-local 假后端供联调）
-│   ├── logcollect/            # Pod 日志跟随、分段、重启/gap 标记
-│   ├── schedview/             # Volcano / Node 只读视图（waiting_reason 输入）
-│   ├── report/                # Task / runner report、report.md 模板
-│   ├── events/                # state_events → events.jsonl / SSE 广播
-│   ├── auth/                  # OIDC、会话、RBAC、服务令牌
-│   ├── copy/                  # 用户可见中文文案（状态/错误码），前端字体子集采集源
-│   ├── webui/                 # go:embed 前端产物
-│   ├── config/                # 配置结构与校验
-│   └── metrics/               # Prometheus collector
-├── migrations/                # golang-migrate，只加不删
-└── schemas/                   # runner.schema.json / result.schema.json / manifest.schema.json
+│   ├── api/                 # 路由、中间件、handler、SSE、错误映射
+│   ├── domain/              # 纯类型与规则：状态枚举、转移表、校验规则
+│   ├── store/               # PostgreSQL、事务与锁、事件写入
+│   ├── orchestrator/        # 提交校验、管道组装与推进、重试、exports、clean
+│   ├── executor/            # Job 渲染、观测、挂载、取消、日志与清理
+│   ├── k8s/                 # Kubernetes / Volcano 只读视图
+│   ├── registry/            # runners/ 扫描、契约校验、版本不可覆盖
+│   ├── deploystate/         # deploy-state.json 解析与归档
+│   ├── logcollect/          # Pod 日志跟随、分段、重启/gap 标记
+│   ├── report/              # Task / Runner 报告与产物索引
+│   ├── auth/                # OIDC/OAuth2、会话、PAT、RBAC
+│   ├── mcp/                 # MCP 工具、REST client 与 SSE 等待
+│   ├── webui/               # go:embed 前端产物
+│   └── config/              # 配置结构与校验
+└── migrations/              # 只前向迁移
 ```
 
 **依赖方向（单向，禁止反向）：**
@@ -289,7 +283,7 @@ domain 不依赖任何包；api 不得直接调 executor；executor 不写 tasks
 
 | 里程碑 | 内容 | 演示 / DoD | 对应 §14.1 |
 |---|---|---|---|
-| **M0 骨架与契约** | 仓库布局、`api/openapi.yaml` 骨架、迁移、配置、`/healthz`、`/readyz`、CI（lint/test/build） | `make dev` 起服务 + 迁移成功；OpenAPI 可 lint | API 契约（部分） |
+| **M0 骨架与契约** | 仓库布局、`server/api/openapi.yaml` 骨架、迁移、配置、`/healthz`、`/readyz`、CI（lint/test/build） | `make dev` 起服务 + 迁移成功；OpenAPI 可 lint | API 契约（部分） |
 | **M1 提交与状态机** | Manifest 校验（deploy XOR service、exports/consumes、input 结构校验）、Task/attempt/task_runners 落库、状态机与事件、SSE、Registry 同步、Runner 目录 | 提交外接模式（`service`）Task；非法 Manifest 返回字段级错误（带行号）；runner 停在 PENDING（尚无 Executor）；SSE 能收到事件 | Task 提交、runner 状态机、Registry、API |
 | **M2 Executor** | Job Spec 2.0 渲染（args 恒空、input/output 挂载、AG_* env）、informer、runner 执行记录生命周期、产物校验、exports 收割、超时与取消 | kind 里跑 `endpoint-probe` 对 mock OpenAI 服务：成功/失败/超时/取消四态可复现；删除 Job 后 Pod 消失 | K8s Executor、Runner 契约、exports、产物持久化、超时取消 |
 | **M3 内置 runner 与编排闭环** | service-deploy / service-clean 内置 runner（genet-local 联调）、precheck 自动注入、串行管道推进、abort_task、clean finally、整 Task 重试（新 attempt）、Task 终态、Task/runner report | genet-local 全链路：`succeeded` / `failed` / `service_unavailable` / `canceled` 四终态各一例 + 泄漏重放 `argus clean --task` 各一例 | 部署模式、Pre-Check、失败策略、报告、失败隔离、泄漏重放 |
@@ -392,16 +386,16 @@ domain 不依赖任何包；api 不得直接调 executor；executor 不写 tasks
 
 ---
 
-## 13. P1 扩展点
+## 13. Agent 接口状态与后续扩展
 
-| P1 能力 | 预留方式 | 状态 |
+| 能力 | 实现 / 预留方式 | 状态 |
 |---|---|---|
-| MCP Server | 复用同一 OpenAPI 生成的客户端；MCP 只是另一层 adapter，无独有逻辑 | 🟢 进行中（v1 已交付最小可用，v2 需同步工具名与 `/tasks` 端点）：`server/internal/mcp`，stdio + JSON-RPC 2.0，工具名 `argus_*`（见 agent-integration 分册） |
-| CLI `argus` | 同上；命令与 API 一一对应（submit / status / logs / clean / retry，子命令式） | 🟢 进行中（v1 已交付最小可用，v2 需同步为 `/tasks` 端点 + `clean`/`retry` 语义）：`server/cmd/argus` |
+| MCP Server | REST 薄 adapter，stdio + JSON-RPC 2.0，共享 SSE 等待与错误提示 | ✅ 已交付 13 个 `argus_*` 工具：`server/internal/mcp` |
+| CLI `argus` | 与 REST 一一对应的子命令，支持 PAT、`--json`、等待、报告与产物下载 | ✅ 已交付：`server/cmd/argus` |
 | 跨 Task 续跑（P1，仅外接模式） | `tasks.retry_of` + 复用校验五元组（§7.7）；v1 的同 Run 追加 Attempt 与 `reused/` 目录机制随 v2 取消（重试 = 新 attempt 全量重跑） | 🔄 v1 实现需按 §7.8 重写（`api/retry.go`、`store/retry.go`） |
 | Task 对比 | 读 `result.json` 的 UI 层能力（按指标名 + labels + workload 对齐）；P1 可依赖 MongoDB 指标集合 | ⬜ 之后 |
 | 指标索引（跨 Task 查询） | P0 只存 `result.json` 文件；P1 可写 **MongoDB**（`metrics` 集合：task/attempt/runner_seq/name/statistic/unit/value/labels），查询接口不变；也可先加 PostgreSQL `metrics_index` 表过渡 | ⬜ 之后 |
-| Matrix 展开 | 提交前的纯函数变换（`args` 展开为多个 Task），不改变调度与契约 | ⬜ 之后 |
+| Matrix 展开 | 提交前的纯函数变换（由输入参数生成多个 Task），不改变调度与契约 | ⬜ 之后 |
 | 看板 | `GET /queue-status` + Volcano 只读快照（E-11），前端独立路由 | ⬜ 之后 |
 
 ---
@@ -409,9 +403,9 @@ domain 不依赖任何包；api 不得直接调 executor；executor 不写 tasks
 ## 14. 文档维护
 
 - 本文与四份分册随实现更新；契约字段变化一律先改 ARCHITECTURE（§15）。
-- v2.0 落地期间（feat/argus-v2-runner-rename）：状态机、数据表、API 三处同步改造的要求同样适用（ARCHITECTURE §15 第 5 条）。
-- 每个实现 PR 在描述里写：对应 §14.1 的验收项、是否触及 §12 的缺口项、是否改 `api/openapi.yaml`。
-- `schemas/` 与 `api/openapi.yaml` 是机器可校验的真相；文档与它们不一致时，先修文档再修代码。
+- v2 当前实现仍须遵守状态机、数据表、API 三处同步修改的要求（ARCHITECTURE §15 第 5 条）。
+- 每个实现 PR 在描述里写：对应 §14.1 的验收项、是否触及 §12 的缺口项、是否改 `server/api/openapi.yaml`。
+- `server/api/openapi.yaml` 是唯一机读契约；本仓没有独立 `schemas/` 目录。文档与代码或契约不一致时，先确认权威语义，再同步修正所有受影响面。
 
 ---
 
@@ -470,7 +464,7 @@ domain 不依赖任何包；api 不得直接调 executor；executor 不写 tasks
 | # | 偏差 | 处置 |
 |---|---|---|
 | 1 | 不提供 `POST /runners` 运行时注册 | 符合 K-3；自发现=启动/周期扫描（D-38），`07-api.md` 端点表本就无此端点 |
-| 2 | 错误体为**扁平** `{code,message,detail,retryable,trace_id}` | 以 `07-api.md §3` 为准（D-39）；`api/openapi.yaml` 同步 |
+| 2 | 错误体为**扁平** `{code,message,detail,retryable,trace_id}` | 以 `07-api.md §3` 为准（D-39）；`server/api/openapi.yaml` 同步 |
 | 3 | 提交体以**嵌套** `run:` 为唯一形态（v2 已改为嵌套 `task:`，D-40/D-66） | v1 以 `07-api.md §4.1` 为准（D-40）；v2 提交体顶层为 `task:`（ARCHITECTURE §10.2） |
 | 4 | 产物 PVC 名统一 `argus-storage` | 06 §2（`-storage-root`）与 execution §2.2（`-artifacts`）待回写（D-41） |
 | 5 | 开发种子 `cluster-01` + `k8s-npu` 由进程启动时插入 | 03 §9 原为"Helm values 首次 seed"（D-42）；MVP 简化为进程内 seed |

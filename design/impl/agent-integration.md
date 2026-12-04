@@ -1,6 +1,6 @@
 # Agent 接入实现（agent-integration）
 
-> **范围：** P1 的 Agent 亲和入口：`argus` CLI 与 MCP Server（stdio / JSON-RPC 2.0），以及与 REST 的关系、`wait --follow` 的 SSE 策略、`next_action` 错误提示、退出码、测试方式。
+> **范围：** 已交付的 Agent 亲和入口：`argus` CLI 与 MCP Server（stdio / JSON-RPC 2.0），以及与 REST 的关系、`wait --follow` 的 SSE 策略、`next_action` 错误提示、退出码、测试方式。
 > **不在范围：** REST 契约本身（[`views/07-api.md`](../views/07-api.md)）、状态机与编排（[`control-plane.md`](control-plane.md)）、执行层（[`execution.md`](execution.md)）、Web UI。
 > **基线：** [`server/api/openapi.yaml`](../../server/api/openapi.yaml)（**v2 契约**：路径全面 `/tasks` / `/runners` 化，D-73）+ [`IMPLEMENTATION.md`](../IMPLEMENTATION.md) §13。
 > **代码：** [`server/cmd/argus`](../../server/cmd/argus)、[`server/internal/mcp`](../../server/internal/mcp)。
@@ -12,7 +12,7 @@ Argus 的定位是 **AI Agent 友好**：Agent 要在**不写代码**的前提�
 
 | 摩擦 | 现象 | 本轮解法 |
 |---|---|---|
-| 工具调用 | Agent 运行时通常只会「调工具」，不会拼 HTTP、管 headers、解 SSE | MCP server 把 11 个高频动作注册成工具 |
+| 工具调用 | Agent 运行时通常只会「调工具」，不会拼 HTTP、管 headers、解 SSE | MCP server 把 13 个高频动作注册成工具 |
 | 结局判定 | HTTP 200 只表示「查到了」，不表示 Task 成功；Agent 需要解析状态枚举 | CLI 把 Task 结局映射成退出码；MCP 返回 `outcome` 字段 |
 | 等待成本 | 轮询有延迟，长 Task（部署模式可达数小时）浪费调用次数 | `wait --follow` 用 SSE（`Last-Event-ID` 续传、断线重连），不可用时自动降级轮询 |
 | 失败后怎么办 | 错误码只说明「哪里错」，不说明「下一步做什么」 | 共享 `next_action` 映射（CLI stderr / MCP `error.next_action`） |
@@ -61,7 +61,7 @@ Argus 的定位是 **AI Agent 友好**：Agent 要在**不写代码**的前提�
 | `files <task_id> <path>` | `argus_get_file`（摘要） | `GET /tasks/{id}/files?path=` | `--range` 透传 `Range`；`--out` 落盘并打印 sha256 |
 | `runners` | `argus_list_runners` | `GET /api/v1/runners` | `role` / `orphaned` 过滤 |
 | `queue` | `argus_queue_status` | `GET /api/v1/queue-status` | 三个视图**不可相加**（07 §5.3、D-49） |
-| `profiles` | `argus_list_profiles` | `GET /api/v1/profiles` | P1 已实现，返回 Profile + `mounts` |
+| `profiles` | `argus_list_profiles` | `GET /api/v1/profiles` | 返回 Profile + `mounts` |
 
 **不变的事实**（不随接入方式改变）：
 
@@ -140,7 +140,7 @@ argus files t-20261110-0001 report.json | jq .
 ```
 
 - `sha256` 是**本次收到的字节**的哈希；`sha256_scope` 为 `full`（status 200 或整文件）或 `partial`（206 且未取全），不要把它当整文件指纹；
-- `path` 直接接受 `artifacts` 返回的写法（`<task_id>/attempts/...`）或 Task 目录内相对路径（`attempts/...`，相对 `<storage-root>/<task_id>/`）；CLI 自动剥离 `<task_id>/` 前缀，JSON 里的 `api_path` 是实际发给 `/files?path=` 的值；
+- 当前 `artifacts` 返回的 `path` 与 `/files?path=` 同为 Task 目录相对路径（D-87，如 `runners/<runner>/result.json`），可直接透传；旧 `<task_id>/` 前缀和 `attempts/...` 历史路径仅作兼容输入，CLI 会在需要时剥离 Task ID，JSON 的 `api_path` 是实际发送值；
 - `--out` 会自动创建父目录（`MkdirAll`）；`--out -` 表示 stdout；
 - `--json` 只输出元数据，**必须**配 `--out`，否则 64 用法错误——避免把二进制混进 JSON。
 
@@ -371,7 +371,7 @@ argus logs "$task_id" --attempt 1 --runner-seq 3 --tail 200
 
 ```json
 {
-  "task_id": "t-1", "path": "t-1/runners/accuracy-dataset-a-a1b2c3/logs/stdout.log",
+  "task_id": "t-1", "path": "runners/accuracy-dataset-a-a1b2c3/logs/stdout.log",
   "api_path": "runners/accuracy-dataset-a-a1b2c3/logs/stdout.log",
   "http_status": 206, "content_type": "text/plain; charset=utf-8",
   "size_bytes": 1024, "total_size_bytes": 10485760,
@@ -381,7 +381,7 @@ argus logs "$task_id" --attempt 1 --runner-seq 3 --tail 200
 }
 ```
 
-- `path` 接受 `argus_list_artifacts` 返回的写法（含 `<task_id>/` 前缀）或 Task 目录内相对路径；`api_path` 是实际发给 `/files?path=` 的值；
+- `path` 直接接受当前 `argus_list_artifacts` 返回的 Task 目录相对路径；旧 `<task_id>/` 前缀仅作兼容输入，`api_path` 是实际发给 `/files?path=` 的值；
 - 默认用 `Range: bytes=0-1048575` 取前 1 MiB；请求大小受 `max_bytes`（≤32 MiB）约束；
 - `sha256` 是**收到字节**的哈希，`sha256_scope=full|partial` 标明范围；完整文件请走 HTTP 下载（CLI `files`）；
 - 文本（合法 UTF-8、无控制字符）→ `encoding=text` + `preview`；否则 `encoding=base64` + `preview_base64`（前 2KB）。
@@ -389,7 +389,7 @@ argus logs "$task_id" --attempt 1 --runner-seq 3 --tail 200
 执行失败（控制面返回 4xx/5xx）：
 
 ```json
-{"content":[{"type":"text","text":"{\"error\":{\"http_status\":404,\"code\":\"NOT_FOUND\",\"message\":\"Run 不存在\",\"retryable\":false,\"trace_id\":\"01J...\",\"next_action\":\"核对 ID 与资源是否存在…\"}}"}]}
+{"content":[{"type":"text","text":"{\"error\":{\"http_status\":404,\"code\":\"NOT_FOUND\",\"message\":\"Task 不存在\",\"retryable\":false,\"trace_id\":\"01J...\",\"next_action\":\"核对 ID 与资源是否存在…\"}}"}]}
 ```
 
 `isError=true`，但 JSON-RPC 层仍是**成功应答**——MCP 规范把「工具执行失败」与「协议错误」分开，Agent 需要能拿到结构化原因继续决策。`error.next_action` / `error.hint` 来自 §6 的共享映射；`notifications` 不用于报错。
@@ -471,7 +471,7 @@ argus --base-url http://127.0.0.1:8080 --token dev --stdio
 | `EXECUTOR_UNAVAILABLE` | 是 | 等 30–60s 后重试 wait / 重新提交 | 执行器暂不可用 |
 | `EXECUTOR_POD_ERROR` | 否 | 看 `k8s_reason`，调 `resources` 后整 Task retry | OOM/Evicted/NodeLost |
 | `IMAGE_PULL_FAILED` | 否 | 核对镜像/registry 凭据后提交 | 看执行记录与事件 |
-| `MOUNT_UNAVAILABLE` | 否 | 对照 profile.mounts 补挂载能力 | 不是 Runner 参数问题 |
+| `MOUNT_UNAVAILABLE` | 否 | 检查共享挂载 / Runner `mounts` 的 PVC 与 K8s 挂载事件 | Job 创建后的运行期事实，不是 Runner 参数问题 |
 | `ENDPOINT_UNREACHABLE` | 是 | 等服务就绪后重试；部署模式看 `/deploy-state` 的 phase 与水位 | 先看 pre_check runner 日志 |
 | `PRECHECK_FAILED` | 否 | 检查健康检查/端口/模型名；看 pre_check runner 日志 | pre_check 是管道第一个测试类 runner（串行） |
 | `RUNNER_TIMEOUT` | 否 | 调大 `runners[].timeout_seconds` / `AG_RUNNER_TIMEOUT` | 先确认没卡外部资源 |
@@ -520,10 +520,10 @@ argus --base-url http://127.0.0.1:8080 artifacts <task_id>
 5. **列表类命令不分页**：`runners` / `artifacts` / `profiles` 只取默认页（后两者本身不分页）；需要翻页直接用 REST。
 6. **`wait` 遇控制面 4xx/5xx 立即失败**：不无限重试；只有 SSE 断线做 3 次短退避重连，之后降级轮询。
 7. **MCP 只做 tools**：没有 resources / prompts / sampling / elicitation，也不发 `notifications/progress`。
-8. **不处理 OIDC/CSRF**：token 由外部注入（`$AG_TOKEN`）；dev 模式默认 `dev`。生产的取 token 方式是 **PAT（D-83）**：用户在 Web「访问令牌」入口创建 `ag_pat_…` 令牌后注入 `$AG_TOKEN` / `--token` 即可（Bearer 免 CSRF），CLI/MCP 不做 OIDC、不做凭据代理；device flow 仍不做（D-83 以 PAT 起步，见 §9）。
+8. **不处理 OIDC/CSRF**：token 由外部注入（`$AG_TOKEN`）；dev 模式默认 `dev`。生产使用 **PAT（D-83）**：OIDC 下用户在 Web「访问令牌」入口创建 `ag_pat_…` 后注入 `$AG_TOKEN` / `--token`；OAuth2 当前可能无此 UI 入口，由维护者通过已登录会话 + CSRF 调 `POST /tokens` 协助，CLI/MCP 不索取 Cookie、不做 OIDC 或凭据代理。
 9. **不复用 `internal/api` 的 DTO**：字段是本地最小投影，响应新增字段不会破坏解析，但也不会自动出现在 CLI 输出里。
 10. **`files` 不校验服务端 sha256**：控制面不返回整文件哈希；Agent 若需完整性校验，应在下载后自行比对产物清单里的 `sha256`（若已计算）。
-11. **产物路径有前缀差异**：`/tasks/{id}/artifacts` 返回的 `path` 是 storage-root 相对（含 `<task_id>/`），而 `/tasks/{id}/files?path=` 要 Task 目录内相对路径（openapi 描述与实现不一致）。CLI/MCP 统一在客户端剥离 `<task_id>/` 前缀并回显 `api_path`；理想修复在 API 侧，届时 adapter 可直接透传。
+11. **旧产物路径仅作兼容**：当前 artifacts 与 files 共用 Task 目录相对路径（D-87）；CLI/MCP 仍可接受旧 `<task_id>/` 前缀并回显实际 `api_path`，新 Agent 不应再手拼 `attempts/...` 路径。
 
 ## 9 下一步（按 ROI）
 
@@ -535,7 +535,7 @@ argus --base-url http://127.0.0.1:8080 artifacts <task_id>
 | 4 | 更完整的产物 | `artifacts --verify`（比对清单 sha256）；`files --dir` 按 kind 批量下载；MCP `argus_get_file` 支持 `format=full`（base64 上限内） |
 | 5 | SSE 事件时间线 | `argus events <task_id>`（`events/history` + `--follow`），供 Agent 解释「为什么失败」而不只是结局（含 runner 管道粒度） |
 | 6 | 契约门禁 | 表驱动单测：每个 CLI 子命令 / MCP 工具 ↔ openapi operationId，防止只改 REST 不改 adapter |
-| 7 | 鉴权体验（PAT 已裁决，D-83） | 机器凭据 = Web「访问令牌」入口创建的 `ag_pat_` 令牌（07 §2.5），注入 `$AG_TOKEN` / `--token`，CLI/MCP **零改动**；可选后续：`argus login` 只做"打开令牌入口 + 写本地凭据文件"的引导（仍不做 device flow / 凭据代理） |
+| 7 | 鉴权体验（PAT 已交付，D-83） | OIDC 机器凭据 = Web「访问令牌」入口创建的 `ag_pat_` 令牌（07 §2.5），注入 `$AG_TOKEN` / `--token`；OAuth2 的 UI 入口尚不完整。可选后续：统一 OAuth2 令牌入口，或让 `argus login` 只打开令牌页（不做 device flow / 凭据代理） |
 
 ## 10 文件清单
 

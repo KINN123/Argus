@@ -53,7 +53,7 @@
 
 ```bash
 cd runners/exist-deploy
-docker build -f build/Dockerfile -t ghcr.io/ucm-system/argus-runner-exist-deploy:1.0.3 .
+docker build -f build/Dockerfile -t ghcr.io/ucm-system/argus-runner-exist-deploy:<version> .
 ```
 
 `mock-deploy` 是本 Runner 的预设条目（逻辑同源；1.2.5 起恢复**独立镜像**，见 `runners/mock-deploy/`）。

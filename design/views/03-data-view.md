@@ -488,10 +488,14 @@ CREATE INDEX audit_object_idx ON audit_log (object_type, object_id);
 {
   "task": {
     "name": "qwen3-32b-daily",
-    "deploy": { "provider": "genet", "spec": "model: Qwen3-32B\nreplicas: 1\n" },
+    "deploy": {
+      "runner": "genet-deploy",
+      "version": "1.0.4",
+      "input": "replicaCount: 1\nmodel: Qwen3-32B\nmodel_path: /models/Qwen3-32B\npackage_type: stack\n"
+    },
     "precheck": "auto",
-    "env": { "LOG_LEVEL": "info" },
-    "secrets": { "ENDPOINT_API_KEY": "endpoint/prod-qwen" },
+    "env": { "AG_GENET_BASE_URL": "http://genet-backend.genet.svc:8080", "LOG_LEVEL": "info" },
+    "secrets": { "GENET_API_KEY": "<genet-secret-reference>" },
     "runners": [
       { "name": "accuracy-dataset-a", "runner": "aisbench-acc", "version": "1.0.0",
         "execution": { "profile": "k8s-npu" }, "on_failure": "continue",
@@ -515,7 +519,7 @@ CREATE INDEX audit_object_idx ON audit_log (object_type, object_id);
 {
   "precheck": { "injected": true, "runner": "endpoint-probe", "version": "1.0.0" },
   "runners": [
-    { "seq": 1, "name": "service-deploy", "runner": "service-deploy", "role": "deploy", "injected": true },
+    { "seq": 1, "name": "genet-deploy", "runner": "genet-deploy", "version": "1.0.4", "role": "deploy", "injected": true },
     { "seq": 2, "name": "precheck", "runner": "endpoint-probe", "role": "pre_check", "injected": true },
     { "seq": 3, "name": "accuracy-dataset-a", "runner": "aisbench-acc", "version": "1.0.0",
       "profile": "k8s-npu", "timeout_seconds": 14400, "on_failure": "continue",
@@ -556,15 +560,15 @@ CREATE INDEX audit_object_idx ON audit_log (object_type, object_id);
 v2 里平台**不再直连 Genet**（D-70）：部署动作由内置 service-deploy runner 执行，它周期改写
 `deploy-state.json`（`genet_status` / `phase ∈ queued|accepted|deploying|ready|blocked` / `reason` /
 `waited_seconds` / `pod_count` / `label_selector` / `pods[]` / `exports`），平台按 attempt 归档副本。
-`tasks.deploy` 因此是两部分的合成：**提交时冻结的部署描述**（service-deploy 的输入）+ **最新归档的部署状态副本摘要**。
+`tasks.deploy` 因此是两部分的合成：**提交时冻结的 deploy Runner 引用与输入** + **最新归档的部署状态副本摘要**。
 
 ```jsonc
 {
-  // ---- 提交冻结（service-deploy 的输入，平台不解析语义）----
-  "provider": "genet",
-  "spec": "model: Qwen3-32B\nreplicas: 1\nresources: { gpu: 8 }\n",   // 原文落档 input/<deploy_seq>/
+  // ---- 提交冻结（deploy Runner 引用与输入，平台不解析 input 语义）----
+  "runner": "genet-deploy",
+  "version": "1.0.4",
+  "input": "replicaCount: 1\nmodel: Qwen3-32B\nmodel_path: /models/Qwen3-32B\npackage_type: stack\n",
   "spec_digest": "sha256:…",
-  "package_type": "stack",                  // stack | pd → POST /api/open/helm/uc-packages/{type}/releases
 
   // ---- 定位（平台派生，D-44）----
   "namespace": "argus",                     // Genet API Key 绑定，调用方不能指定
@@ -583,7 +587,7 @@ v2 里平台**不再直连 Genet**（D-70）：部署动作由内置 service-dep
   "queue": {"phase": "Inqueue", "pending": 3, "inqueue": 2, "running": 12, "position": null},
 
   // ---- Endpoint（deploy exports 收割后回填；§4.3）----
-  "endpoint": {"url": "http://141.111.32.68:23345", "model_name": "Qwen3-32B",
+  "endpoint": {"url": "http://10.0.0.10:8000/v1", "model_name": "Qwen3-32B",
                "model_path": "/models/Qwen3-32B", "protocol": "http"},
 
   // ---- 时间线（取自 deploy-state.json）----
@@ -678,10 +682,10 @@ v2 里平台**不再直连 Genet**（D-70）：部署动作由内置 service-dep
 {
   "attempt_no": 1,
   "harvested": [
-    { "seq": 1, "name": "service-deploy",
-      "keys": { "AG_SERVED_URL": "http://141.111.32.68:23345", "AG_SERVED_MODEL_NAME": "Qwen3-32B",
+    { "seq": 1, "name": "genet-deploy",
+      "keys": { "AG_SERVED_URL": "http://10.0.0.10:8000/v1", "AG_SERVED_MODEL_NAME": "Qwen3-32B",
                 "AG_MODEL_PATH": "/models/Qwen3-32B", "AG_DEPLOY_REF": "arg-3f9c1a2b7d40" },
-      "ref": "exports/service-deploy-a1b2c3.exports.env" }
+      "ref": "exports/genet-deploy-a1b2c3.exports.env" }
   ],
   "static": { "source": "service", "keys": { "AG_SERVED_URL": "http://10.0.0.10:8000/v1" } },
   "injection_order": ["static", "seq:1"]

@@ -37,13 +37,13 @@ pwsh deploy/docker/build-push.ps1 -Push
 pwsh deploy/docker/build-push.ps1 -Component web -Push
 
 # Runner（endpoint-probe）
-pwsh deploy/docker/build-push.ps1 -Component runner:endpoint-probe -Push
+pwsh deploy/docker/build-push.ps1 -Component runner:endpoint-probe -Tag '<version>' -Push
 
 # 多架构（两个平台都真的构建；arm64 走 qemu，较慢）
 pwsh deploy/docker/build-push.ps1 -Platforms linux/amd64,linux/arm64 -Push
 
 # 指定版本号
-pwsh deploy/docker/build-push.ps1 -Tag v0.2.0 -Platforms linux/amd64,linux/arm64 -Push
+pwsh deploy/docker/build-push.ps1 -Tag '<tag>' -Platforms linux/amd64,linux/arm64 -Push
 
 # 本地 kind 验证：构建后导入集群（见下方"kind 的坑"）
 pwsh deploy/docker/build-push.ps1 -KindCluster argus
@@ -54,7 +54,7 @@ pwsh deploy/docker/build-push.ps1 -KindCluster argus
 
 | tag | 用途 |
 |---|---|
-| `:<Tag>` | 默认 `git describe --tags --always --dirty`（CI 的 tag push 时就是 `v0.2.0`），人读方便 |
+| `:<Tag>` | 默认 `git describe --tags --always --dirty`（CI 的 tag push 时就是 `<tag>`），人读方便 |
 | `:sha-<12 位 git sha>` | **回滚按 sha 拉**（W-8）。`<Tag>` 会被重打，sha tag 不会 |
 
 推送后脚本打印 digest，Helm chart 的 `image.digest` 填它：
@@ -122,7 +122,7 @@ docker run --rm --read-only --tmpfs /tmp -p 18097:8080 ghcr.io/ucm-system/argus-
 （ARCHITECTURE §5.2），非 root `10001`，参数只接受 `--key=value`。
 
 ```powershell
-pwsh deploy/docker/build-push.ps1 -Component runner:endpoint-probe -Push
+pwsh deploy/docker/build-push.ps1 -Component runner:endpoint-probe -Tag '<version>' -Push
 docker run --rm ghcr.io/ucm-system/argus-runner-endpoint-probe:<tag>   # 无参 → status=failed 缺少 --url
 ```
 
@@ -199,8 +199,8 @@ Helm chart 的 `image.digest`、Runner 的 `runner.yaml` 都用它。
 ```
 
 **严禁**只改 `image:` 不改 `version:`——那会让"同一个版本号"对应两份不同内容，历史 Run 无法复现。
-（本仓库当前的 `runners/endpoint-probe/runner.yaml` 仍指向旧的 `registry.dev.huawei.com/...:1.0.0`，
-等 G-15 落地后由 Runner 维护者按上面流程一次性升级。）
+当前 `runners/*/runner.yaml` 已统一指向 GHCR 的 `argus-runner-<name>:<version>`；历史 Task
+仍保留其提交时冻结的 Runner 版本与镜像引用，不因当前命名更新而改写。
 
 ## kind 的坑（本机实测）
 

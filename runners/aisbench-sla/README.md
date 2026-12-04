@@ -273,16 +273,16 @@ aisbench_cmd）。`metadata` 记录工具名、工具版本（`aisbench-sla 0.7.
 ## 构建与推送（只发生在 CI）
 
 **构建上下文是 Runner 目录本身**（`runners/aisbench-sla`），不是仓库根。这是**发版路径**：
-`.github/workflows/release.yml` 的矩阵给每个 Runner 的 `context` 就是 `runners/<name>`、
+`.github/workflows/runner.yml` 的矩阵给每个 Runner 的 `context` 就是 `runners/<name>`、
 dockerfile 是 `runners/<name>/build/Dockerfile`（与 `endpoint-probe` 同一约定）。Dockerfile
 的 `COPY` 全部相对这个目录：
 
 ```bash
-# 发版路径（= release.yml 矩阵的 context）
+# 发版路径（= runner.yml 矩阵的 context；<version> 取 runner.yaml.version）
 docker build -f runners/aisbench-sla/build/Dockerfile \
-  -t registry.dev.huawei.com/argus/aisbench-sla:0.6.0 \
+  -t ghcr.io/ucm-system/argus-runner-aisbench-sla:<version> \
   runners/aisbench-sla
-docker push registry.dev.huawei.com/argus/aisbench-sla:0.6.0
+docker push ghcr.io/ucm-system/argus-runner-aisbench-sla:<version>
 # 把镜像引用回填 runner.yaml 的 image 字段（tag 或 digest 均可）
 ```
 
@@ -310,7 +310,7 @@ parse.py 依赖的汇总表格式在该版本解析正常（stub 冒烟锁住）
 | `:<version>` | `build/Dockerfile` | **唯一发布镜像**：真 `ais_bench`，生产/真实 SLA 结论用它 |
 | `:<version>-stub`（自建，不进矩阵） | `tests/Dockerfile.stub` | 离线冒烟：python slim + `tool/tests/stub_aisbench.py`，不需要 6.4 GB 基镜像 |
 
-发版矩阵只扫 `runners/<name>/build/Dockerfile*`，所以 `tests/Dockerfile.stub` **不会**进发布
+发版工作流只发布 `runners/<name>/build/Dockerfile`，所以 `tests/Dockerfile.stub` **不会**进发布
 （这是有意的：stub 只证明入口与结果映射，不证明模型能力）。
 
 镜像内容：python:3.10-slim + CPU torch + pip ais_bench 20260630 + `/runner/run.sh`+`/runner/report.py` + `/runner/tool`（vendored）+ `/runner/fixtures`；
@@ -328,7 +328,7 @@ parse.py 依赖的汇总表格式在该版本解析正常（stub 冒烟锁住）
 ```bash
 # 构建（context = Runner 目录，与发版矩阵一致）
 docker build -f runners/aisbench-sla/build/Dockerfile \
-  -t registry.dev.huawei.com/argus/aisbench-sla:<version> \
+  -t ghcr.io/ucm-system/argus-runner-aisbench-sla:<version> \
   runners/aisbench-sla
 
 # 关键断言：镜像里真的有 ais_bench，且跑在 uid 10001
@@ -374,7 +374,7 @@ echo '{"sla":["ttft.avg:100000"],"input_len":64,"output_len":4,"data_num":4,
 docker run --rm --add-host host.docker.internal:host-gateway \
   -v "$PWD/.data/aisbench-real/out:/workspace/output" \
   -v /tmp/params.jsonl:/workspace/input/params.jsonl:ro \
-  registry.dev.huawei.com/argus/aisbench-sla:0.6.0 \
+  ghcr.io/ucm-system/argus-runner-aisbench-sla:<version> \
   /runner/run.sh --url http://host.docker.internal:18090/v1 --model_name mock-llm --model_path /models/Qwen3-0.6B
 ```
 
@@ -404,7 +404,7 @@ task:
   runners:
     - name: sla-search-real
       runner: aisbench-sla
-      version: "0.5.0"
+      version: "<version>"       # 取当前 runner.yaml.version
       execution: { profile: k8s-npu }
       on_failure: continue
       input: >-
@@ -421,7 +421,7 @@ task:
 
 1. `precheck: auto` 会注入 `endpoint-probe`，它的镜像必须在节点里：
    ```bash
-   cd runners/endpoint-probe && docker build -f build/Dockerfile -t registry.dev.huawei.com/argus/endpoint-probe:1.0.0 .
+   cd runners/endpoint-probe && docker build -f build/Dockerfile -t ghcr.io/ucm-system/argus-runner-endpoint-probe:<version> .
    ```
    注意 endpoint-probe 的构建上下文是 **Runner 目录本身**（`runners/endpoint-probe`），不是仓库根；
    用仓库根做上下文会 `COPY run.sh: not found`。
@@ -495,10 +495,10 @@ bash runners/aisbench-sla/tests/smoke.sh
 ```bash
 # 在 stub 镜像里跑（发布镜像不带 stub，所以冒烟用 tests/Dockerfile.stub 构建的镜像）：
 docker build -f runners/aisbench-sla/tests/Dockerfile.stub \
-  -t registry.dev.huawei.com/argus/aisbench-sla:stub runners/aisbench-sla
+  -t argus-runner-aisbench-sla:stub runners/aisbench-sla
 docker run --rm --entrypoint bash \
   -v "$PWD/.data/sla-runner/smoke:/workspace/output" \
-  registry.dev.huawei.com/argus/aisbench-sla:stub /runner/tests/smoke.sh
+  argus-runner-aisbench-sla:stub /runner/tests/smoke.sh
 ```
 
 冒烟用的那串输入（与 `tests/smoke.sh` 里一致；业务参数走 JSONL 文件，公共参数走 CLI）：
@@ -535,7 +535,7 @@ task:
   runners:
     - name: sla-search-stub
       runner: aisbench-sla
-      version: "0.5.0"
+      version: "<version>"       # 取当前 runner.yaml.version
       execution: { profile: k8s-npu }
       on_failure: continue
       input: >-
@@ -545,7 +545,7 @@ task:
          "aisbench_cmd":"/runner/tool/tests/stub_aisbench.py","work_path":"/tmp/aisbench-ws"}
 ```
 
-> v2 里没有 `cleanup.policy`（clean 由内置 service-clean runner 承担，finally 语义，§9）。
+> v2 里没有 `cleanup.policy`（clean 由内置 genet-clean runner 承担，finally 语义，§9）。
 > `input` 是 JSONL 原文（这里单行对象），平台做词法/结构校验后原样落盘到
 > `/workspace/input/params.jsonl` 并注入 `AG_PARAMS_FILE`（§5.3、§5.4）。
 
@@ -569,7 +569,7 @@ docker run --rm --add-host=host.docker.internal:host-gateway \
   -e AG_TASK_ID=local \
   -v /tmp/sla-out:/workspace/output \
   -v /tmp/params.jsonl:/workspace/input/params.jsonl:ro \
-  registry.dev.huawei.com/argus/aisbench-sla:0.6.0 \
+  ghcr.io/ucm-system/argus-runner-aisbench-sla:<version> \
   /runner/run.sh --url http://host.docker.internal:8000/v1 --model_name Qwen3-32B \
   --model_path /models/Qwen3-0.6B
 ```
@@ -628,7 +628,7 @@ py -3.11 runners/aisbench-sla/tests/test_report.py
 py -3.11 runners/aisbench-sla/tests/validate_result_schema.py
 # 5) 镜像离线冒烟（构建上下文 = Runner 目录，与发版矩阵一致）
 docker build -f runners/aisbench-sla/build/Dockerfile \
-  -t registry.dev.huawei.com/argus/aisbench-sla:0.6.0 runners/aisbench-sla
+  -t ghcr.io/ucm-system/argus-runner-aisbench-sla:<version> runners/aisbench-sla
 bash runners/aisbench-sla/tests/smoke.sh
 ```
 

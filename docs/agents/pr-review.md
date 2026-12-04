@@ -1,11 +1,9 @@
 # PR 自动评审（agent 版）
 
 本文件既是**评审标准**，也是自动评审 agent 的**提示词模板**。
-`scripts/agents/pr-review-dispatch.ps1` 会把本文件的前半段（规则）连同 PR 上下文一起
-交给 `dsh --profile headless`，由后者产出一份评审意见。
+`scripts/agents/pr-review-dispatch.ps1` 会把本文件**整份**作为 rubric，与 PR 上下文拼接后通过 stdin 交给 `-AgentCmd` 指定的 agent 命令。默认值是 `dsh --profile headless -`，但可替换成其他能从 stdin 接收任务并遵守输出契约的命令，不要求本机安装 `dsh`。
 
-它是**机器判不了的那一半**：机械项（三处同步、危险模式、凭据、产物、原型禁列）
-由同一套脚本里的便宜检查兜住，能判死的就不交给模型。
+脚本负责创建隔离 worktree、调用 agent、发布 PR 评论和 commit status；评审判断以本文件为准。
 
 ## 输出契约（必须严格遵守）
 
@@ -30,8 +28,7 @@ REASON: <一句话说明为什么要改>
 ## 评审怎么做
 
 1. 先读 `AGENTS.md`、`CONTRIBUTING.md`、`design/views/README.md` 的阅读路径。
-2. 用**仓库外的隔离 worktree**看代码（脚本已经建好并告诉你路径），
-   **不要**在主工作区 `git checkout`，那里可能有别人的未提交改动。
+2. 用脚本创建的**独立 worktree**看代码（不是主工作树；路径为 `$RepoRoot/.data/pr-review/wt-<PR>`，结束时由脚本清理），所有读代码和测试都在其中进行。**不要**在主工作树 `git checkout`，那里可能有别人的未提交改动。
 3. diff 用 `git diff <merge-base>...<head>`，别用 `main..head`（base 分支后来的提交会被算进来）。
 4. 按下面五类逐条过，**找到什么写什么，找不到就写"未发现"**——不要为了凑字数编问题。
 
@@ -47,7 +44,7 @@ REASON: <一句话说明为什么要改>
 
 ### 2. 设计一致性
 
-- 状态机（`02`）、数据表（`03`）、API（`07` + `openapi.yaml`）三处是否真的一起动了
+- 状态机（`02`）、数据表（`03`）、API（`07` + `server/api/openapi.yaml`）三处是否真的一起动了
 - 文档里的**数字与清单**是否与代码一致（"25 operations"、"x/y 通过"、"未实现"清单）
 - 新增裁决（D-xx）是否进了附录表、是否升版本号
 - 有没有"文档说 A、代码做 B"的对冲（尤其 `IMPLEMENTATION.md`、`acceptance.md`、`README`）

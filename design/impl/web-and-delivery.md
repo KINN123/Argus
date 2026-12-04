@@ -14,7 +14,7 @@
 | 构建 | Vite 7，`build.target=chrome110` | 内网 Chrome，无需 polyfill |
 | 路由 | TanStack Router（文件式路由 + `beforeLoad` 取会话） | 类型安全 search params：`?node=runner:3&attempt=1` 可分享、可前进后退 |
 | 服务端状态 | TanStack Query v5，`staleTime` 30s，终态对象 `Infinity` | 不做全局 store：Architecture 要求 UI 不持有 API 之外的状态（§2） |
-| API 客户端 | `openapi-typescript` 生成 `types.d.ts` + `openapi-fetch`（~4KB gz） | 生成物入库，CI 校验"重生成后 diff 为空"；不用 orval（不引入第二个 schema 源） |
+| API 客户端 | 手写最小 TypeScript DTO + `fetch` 封装，MSW/Playwright 请求契约测试 | 与 `server/api/openapi.yaml` 同源；当前没有 openapi-typescript/openapi-fetch 生成门禁 |
 | 样式 / 组件 | **Tailwind CSS v4 + shadcn/ui**（Radix 底座，CSS 变量主题） | 决策 K-2：原型只作风格参考；主题色板从原型 tokens 映射，交互与可访问性用 shadcn 现成实现 |
 | 图标 | `lucide-react`（shadcn 默认） | 与组件库同源，避免第二套图标集 |
 | 虚拟滚动 | `@tanstack/react-virtual` | 日志与长表格，见 §6 |
@@ -378,7 +378,7 @@ CI 阶段（单流水线，按 `paths` 过滤触发）：
 
 | 阶段 | 命令 | 门禁 |
 |---|---|---|
-| lint / openapi | `golangci-lint run`、`eslint --max-warnings=0`、`prettier --check`；`spectral lint api/openapi.yaml` + 重生成后 `git diff --exit-code` | 阻断（spec 是实现唯一源） |
+| lint / openapi | `golangci-lint run`、`eslint --max-warnings=0`、`prettier --check`；`npx --yes @redocly/cli@latest lint server/api/openapi.yaml` + `tools/contract --mode spec` + `make sync-spec` 后 `git diff --exit-code` | 阻断（spec 是实现唯一源） |
 | test / schema | `go test -race ./...`、`pnpm vitest run`；`runner.yaml` 校验（复用 registry 校验器）+ `result.json` 附录 A golden 校验 | 覆盖率 gate（views/05 §7.2）：`domain ≥85%`、`orchestrator ≥70%`、`executor/k8s ≥70%`、总体 ≥60% |
 | build / image | `go build` + `pnpm build` + 体积 budget 检查；buildx 多架构（amd64/arm64）→ push → 打 digest | budget 超 10% 阻断；image 仅 `main` 与 tag 推送 |
 | helm | `helm lint` + `helm template` + `ct lint` + `helm package` | 阻断 |
@@ -389,7 +389,7 @@ Runner 镜像流水线（独立 workflow）：`runners/*/` 变化触发矩阵，
 
 ### 9 Helm chart
 
-`deploy/helm/argus/`，values 骨架：
+`deploy/charts/argus/`，values 骨架：
 
 ```yaml
 image: { repository: registry.internal/argus/argusd, tag: "", digest: "", pullPolicy: IfNotPresent }
@@ -461,7 +461,7 @@ RBAC（最小集，`Role` 限定在 `execution.namespace`）：
 
 **OIDC 参数**：只用标准 discovery（`<issuer>/.well-known/openid-configuration`），JWKS 缓存 10min；服务调用走 `Authorization: Bearer <JWT>`，`aud` 必须等于 `clientId`，`exp/nbf` 容许 60s 偏移；不实现密码模式、不实现 token 透传到 Runner。
 
-**OAuth2 参数（`AG_AUTH_MODE=oauth2`）**：不拉 discovery、不验 id_token（因此**不接受 Bearer**），三个端点手填；授权跳转只带 `response_type/client_id/redirect_uri/scope/state`（**不带** nonce/PKCE）；token 与 userinfo 均为 `POST application/json`，响应体上限 1MiB，只有 HTTP ≥500 算传输层失败。userinfo 支持 `data/user/profile/userInfo` 信封，并按可配字段（`AG_OAUTH2_SUBJECT_FIELD` / `_DISPLAY_FIELD` / `_GROUPS_FIELD`）归一化身份；角色仍走 `AG_ROLE_MAP`（未命中默认 `operator`，`*` 为通配）。登录成功只记 `subject/display/groups/role`，不记 token 与档案原文。
+**OAuth2 参数（`AG_AUTH_MODE=oauth2`）**：不拉 discovery、不验 id_token（因此**不接受非 PAT 的 Bearer JWT**；`ag_pat_…` 仍按 D-83 查库鉴权），三个端点手填；授权跳转只带 `response_type/client_id/redirect_uri/scope/state`（**不带** nonce/PKCE）；token 与 userinfo 均为 `POST application/json`，响应体上限 1MiB，只有 HTTP ≥500 算传输层失败。userinfo 支持 `data/user/profile/userInfo` 信封，并按可配字段（`AG_OAUTH2_SUBJECT_FIELD` / `_DISPLAY_FIELD` / `_GROUPS_FIELD`）归一化身份；角色仍走 `AG_ROLE_MAP`（未命中默认 `operator`，`*` 为通配）。登录成功只记 `subject/display/groups/role`，不记 token 与档案原文。
 
 **角色默认值**：映射未命中时默认 `operator`（不再是 `viewer`）；`AG_ROLE_MAP` 形如 `ag-admins=admin,ag-ops=operator`，`*=admin` 仅用于临时/内网环境，正式环境应写明确名单并删除 `*`。
 
@@ -513,7 +513,7 @@ RBAC（最小集，`Role` 限定在 `execution.namespace`）：
 | e2e | kind + in-cluster NFS server Pod（提供 RWX） | 提交 Task → service-deploy（genet-local：`queued→ready`、`DEPLOY_BLOCKED`、`DEPLOY_FAILED`）→ pre_check → tests → service-clean → 报告 全链路（串行管道）；`abort_task` 的 SKIPPED/CANCELED 区分；排队中取消（clean 兜底）；整 Task 重试新 attempt；`argus clean --task` 泄漏重放 | 性能 |
 | 外部替身 | genet-local（假 Genet：install/get/uninstall/queue，httptest 注入 401/5xx/超窗）、fake OpenAI（`/v1/models`、`/v1/chat/completions`，可注入 429/5xx/慢响应） | pre_check 的"未就绪 vs 不可重试"判定 | 真实模型 |
 | Runner 独立运行 | CI：在无平台的 runner 上 `docker run <image> <entry> --params-file … --url=…`（§5.10） | 产物自足（三选一产物至少其一，D-74）、`AG_OUTPUT_DIR` 可覆盖、元信息缺省为 `local` | 平台链路 |
-| 契约 / OpenAPI | golden 文件 + `-update` flag（`result.json` 附录 A v2、`report.json` §8.4、Job Spec 附录 B v2、错误对象附录 D v2）；`oapi-codegen` + `openapi-typescript` 重生成 diff 为空 | spec ↔ 实现 ↔ 前端类型一致 | 语义正确性 |
+| 契约 / OpenAPI | golden 文件（`result.json` 附录 A v2、`report.json`、Job Spec 附录 B v2、错误对象附录 D v2）+ `tools/contract` + Redocly + OpenAPI 静态副本同步检查 | spec ↔ 实现 ↔ 前端请求一致 | 语义正确性 |
 | 前端 / e2e | Vitest + MSW；Playwright | Query key 失效粒度、SSE reducer（去重/乱序/回放）、错误码→呈现映射、指标分组；提交（部署 XOR 外接两形态）→ 详情（管道时间线）→ 日志跟随 → 取消/重试弹窗（"将重新部署"确认）、键盘 Tab 顺序、`prefers-reduced-motion` | 真后端、视觉回归（P1） |
 | 压测 | k6 | `GET /tasks`、`GET /tasks/{id}` P95 < 300ms（§12.7），1k 并发的 SSE 长连接 | — |
 | 故障注入 | chaos 脚本 | ①删 Job ②`kill -9` 控制面后重启对账 ③NFS 抖动（暂停 nfs-server 30s）④删部署 Pod | — |
@@ -543,4 +543,4 @@ RBAC（最小集，`Role` 限定在 `execution.namespace`）：
 | 跨 Task 续跑（仅外接模式） | `tasks.retry_of` 列 + 复用校验五元组（§7.7）在 P0 的表结构里已具备 | 详情页「续跑失败的 Task」按钮（P1） | P0 的 retry = 新 attempt 全量重跑（§7.8），无部分复用 |
 | 看板 | `GET /queue-status` 与 `queue_depth{reason}` 指标 P0 就产出（详情页 `waiting_reason` 要用；P1 的 `/board` 复用同一数据源） | `/dashboard` 路由保留、导航按 flag 隐藏 | P0 不实现看板 UI |
 
-**落地顺序**：先定 `api/openapi.yaml`（v2 契约：`/tasks`、`/runners` 路径 + `events` 信封 + `waiting_reason` 枚举）→ 生成前后端类型 → 前端用 MSW 对着 spec 做静态页（对齐截图）→ 后端按 `control-plane.md` / `execution.md` 补实现 → 最后接 Helm 与 CI。**spec 先行**是唯一不可跳的一步：前端一旦手写类型，生成客户端与双向校验就都失效了。
+**落地顺序**：先定 `server/api/openapi.yaml`（v2 契约：`/tasks`、`/runners` 路径 + `events` 信封 + `waiting_reason` 枚举）→ 前后端按同一契约实现最小 DTO 与请求客户端 → 前端用 MSW 做静态页和请求契约测试 → 后端按 `control-plane.md` / `execution.md` 实现 handler 与编排 → 最后接 Helm 与 CI。当前仓库不使用 oapi-codegen/openapi-typescript 生成门禁；`make sync-spec` / `pnpm --dir web sync-spec` 只同步静态 OpenAPI 副本，`tools/contract`、Redocly、Go/TypeScript 测试共同防止漂移。

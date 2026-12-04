@@ -1,31 +1,60 @@
 # Argus
 
-> LLM 服务评测流水线平台：把"部署或外接服务 → 严格串行的 runner 管道（service-deploy? → pre_check? → tests → service-clean?）→ 报告与产物归档"整条链路自动化；状态经 SSE 可订阅，产物按 attempt 落档可追溯，重试以 Task 为单位（新 attempt 全量重跑）。
+> LLM 服务评测流水线平台：把“部署或接入已有服务 → 严格串行的 Runner 管道 → 报告、日志与产物归档”自动化。REST、CLI 与 MCP 共用同一套 API 和 RBAC；平台记录事实，不替 Agent 做 Gate 判定。
+
+## First: ask for the endpoint and credentials
+
+开始调用前，先向用户确认控制面地址 `AG_BASE_URL` 与机器凭据 `AG_TOKEN`。不要默认生产服务在 localhost，不要索取浏览器 Cookie，也不要把任何密钥写进 Task Manifest、日志、Issue 或 PR。
+
+### OIDC deployment: how the user gets a token
+
+请告诉用户按以下步骤创建 Argus 个人访问令牌（PAT）：
+
+1. 登录 Argus Web，打开顶栏用户菜单，选择「访问令牌」。
+2. 创建一个有明确用途名称的令牌；需要提交、取消或重试 Task 的账号至少要有 `operator` 角色，`viewer` 只能读取。
+3. 立即复制 `ag_pat_…`。完整明文只在创建成功时出现一次，之后只能看到 preview；丢失或过期时创建新令牌，旧令牌可在同一入口吊销。
+4. 将令牌安全地注入 Agent/CLI 的运行环境：`AG_TOKEN=ag_pat_…`，并设置 `AG_BASE_URL=https://<argus-host>`。CLI 也支持全局 `--token`，但应优先使用环境变量或 Secret 注入，避免进入命令记录。
+
+验证身份：
+
+```bash
+curl -sS "$AG_BASE_URL/api/v1/me" -H "Authorization: Bearer $AG_TOKEN"
+```
+
+PAT 走 Bearer 鉴权，不需要 CSRF 头。401 时检查地址、令牌是否完整、过期或吊销；403 时检查账号角色，不要原样重试。
+
+`AG_AUTH_MODE=oauth2` 的部署目前不一定在 Web 显示 PAT 入口。此时请让管理员或维护者协助，通过用户已登录的浏览器会话和 CSRF 流程调用 `POST /api/v1/tokens`；不要把 `ag_session` Cookie 交给 Agent。OAuth2 不接受非 PAT 的 Bearer JWT。
+
+本地开发只有在服务端明确设置 `AG_AUTH_MODE=dev` 时，才可使用 `Authorization: Bearer <subject>`（常见默认值是 `dev`）。dev subject 不是生产令牌，dev 模式也不消费 PAT。
+
+### Other keys are not Argus PATs
+
+- **Genet 部署**：`genet-deploy` / `genet-clean` 需要 Genet Open API Key。让用户提供已登记的 Secret 引用名，并在 Task 级 `secrets` 中配置，例如 `GENET_API_KEY: <secret-reference>`；不要让用户把 `gk_…` 明文粘进 Manifest。Argus PAT 不能代替 Genet Key。
+- **已有服务鉴权**：Runner 声明的 `ENDPOINT_API_KEY` 等 Secret 同样只填引用名。
+- **部署管理员配置**：`AG_OIDC_CLIENT_SECRET`、`AG_SESSION_KEY` 和控制面观测用的 `AG_GENET_API_KEY` 属于运维配置，不是 Agent 调 Argus API 的用户凭据。
 
 ## Integrate
 
-- **REST**：base `/api/v1`。鉴权与控制台一致（OIDC 会话 Cookie + 写操作 `X-CSRF-Token` 双提交；服务间调用 `Authorization: Bearer <JWT>`，`aud` = OIDC clientId）。错误体是**扁平结构**：`{code, message, detail?, retryable, trace_id}`；提交校验失败 `HTTP 400` + `detail.issues[]`（`{path, code, message, line?}`，jsonl 带 `line`）。机器分页用 `cursor`/`limit`，UI 分页用 `page`/`page_size`（互斥）。
-- **MCP**：stdio 传输，13 个 `argus_*` 工具（`argus_submit_task` / `argus_get_task` / `argus_wait_task` / `argus_cancel_task` / `argus_retry_task` / `argus_clean_task` / `argus_list_runners` / `argus_get_report` / `argus_get_logs` / `argus_list_artifacts` / `argus_get_file` / `argus_queue_status` / `argus_list_profiles`）。`inputSchema` 均为 `type=object` + `additionalProperties=false`；工具层错误按 MCP `isError=true` 返回，不杀进程。
-- **CLI**：`argus`（与 MCP 同一套 REST 语义：`submit` / `status` / `wait` / `cancel` / `retry` / `clean --task` / `report` / `logs` / `artifacts` / `files` / `runners` / `queue` / `profiles`）。
+- **REST**：base `/api/v1`。生产 Agent/CLI/MCP 使用 `Authorization: Bearer ag_pat_…`；OIDC 服务账号也可用身份源签发的 JWT（`aud` = OIDC clientId）。浏览器 Cookie 写操作另需 `X-CSRF-Token`。错误体是扁平结构 `{code, message, detail?, retryable, trace_id}`；提交校验失败为 HTTP 400 + `detail.issues[]`。机器分页用 `cursor`/`limit`，UI 分页用 `page`/`page_size`，二者互斥。
+- **MCP**：stdio 传输，13 个 `argus_*` 工具：`argus_submit_task`、`argus_get_task`、`argus_wait_task`、`argus_cancel_task`、`argus_retry_task`、`argus_clean_task`、`argus_list_runners`、`argus_get_report`、`argus_get_logs`、`argus_list_artifacts`、`argus_get_file`、`argus_queue_status`、`argus_list_profiles`。以 `tools/list` 返回的 `inputSchema` 为准。
+- **CLI**：`argus`，支持 `submit` / `status` / `wait` / `cancel` / `retry` / `clean --task` / `report` / `logs` / `artifacts` / `files` / `runners` / `queue` / `profiles`。全局 `--base-url`、`--token` 要放在子命令之前；也可用 `AG_BASE_URL`、`AG_TOKEN`。`argus mcp` 启动 MCP Server。
 
 ## Agent loop
 
-最小闭环（发现 → 组合 → 提交 → 等待 → 取报告）：
-
-1. **发现能力**：`GET /api/v1/runners`（只读目录）。每个条目给出 `role` / `input_format`（`jsonl` 默认做结构校验；`yaml`/`text` 只校语法）/ `parameters`（jsonl 的类型 + required 校验 schema）/ `placeholder`（与 input_format 同格式的输入示例）/ `consumes`（依赖的上游导出 key，如 `AG_SERVED_URL`）——**据此自查能不能组成一条管道**，不要靠记忆 Runner 名。
-2. **组合 Manifest**：顶层 `{"task": {...}}`；`deploy`（Genet YAML `spec`）与 `service`（外接 `url`/`model_name`/`model_path`）**二选一**；`runners[]` 1..200 条，每条只有 `name/runner/version/execution.profile/input/on_failure/timeout_seconds`——**没有 argv、没有 runner 级 retry、没有 cleanup.policy**。公共参数（`AG_SERVED_URL` 等）由平台注入，不要写进 input。
-3. **提交**：先 `POST /api/v1/tasks?dry_run=true` 只校验不落库；通过后去掉参数正式提交。提交**不做幂等**：每次 POST 都创建新 Task，超时重发就是两个 Task——收到 `400 VALIDATION_ERROR` 时按 `detail.issues[].path/line` 修复后**重试同一个请求体**，不要盲目重提。
-4. **等待**：轮询 `GET /api/v1/tasks/{id}`（看 `status` 与 `runner_counts`），或订阅 SSE `GET /api/v1/tasks/{id}/events`（`seq` 每 Task 单调、`Last-Event-ID` 续传、24h 回放窗口、越窗发 `resync_required` 需整页重建）。终态集合：`succeeded / failed / service_unavailable / canceled`（没有 `completed_with_errors`）。重试 = `POST /tasks/{id}/retry`（新 attempt 全量重跑含 fresh deploy；超限 `409 ATTEMPT_EXHAUSTED`）。
-5. **取报告**：`GET /tasks/{id}/report`（`report.json`，只做组织不聚合；未生成时 404 + `Retry-After`）、`/report.md`；产物清单 `GET /tasks/{id}/artifacts`，单文件 `GET /tasks/{id}/files?path=`，整包 `GET /tasks/{id}/bundle`。runner 级定位键是 `(task_id, attempt_no, seq)`。
+1. **确认能力**：调用 `GET /api/v1/meta`、`GET /api/v1/me`，再读 `GET /api/v1/runners` 与 `GET /api/v1/profiles`。每个 Runner 的 `role`、`input_format`、`parameters`、`placeholder`、`env`、`exports` 和 `consumes` 决定如何组合输入；不要靠记忆猜 Runner 名或版本。
+2. **组合 Manifest**：顶层是 `{"task": {...}}`。`deploy` 与兼容路径 `service` 二选一；新提交优先使用 `deploy`。`deploy` 当前结构是 `runner` / `version` / `input`，不是 `provider/spec`。已有服务用 `deploy.runner=exist-deploy`；Genet 用 `genet-deploy`。`runners[]` 可为 0、至多 200，每项只有 `name/runner/version/execution.profile/input/on_failure/timeout_seconds`。公共参数由平台注入，不要写进 Runner input。
+3. **先预检再提交**：`POST /api/v1/tasks?dry_run=true` 只校验不落库；通过后正式 `POST /api/v1/tasks`。提交不幂等，每次 POST 都创建新 Task；网络超时后不要盲目重发。400 `VALIDATION_ERROR` 时按 `detail.issues[].path/line` **修正请求体后重新提交**。
+4. **等待**：轮询 `GET /api/v1/tasks/{id}`，或订阅 SSE `GET /api/v1/tasks/{id}/events`。终态为 `succeeded/failed/service_unavailable/canceled`。重试是 `POST /tasks/{id}/retry`，新建 attempt 并全量重跑；`canceled` 不可重试，超限返回 409 `ATTEMPT_EXHAUSTED`。
+5. **取结果**：`GET /tasks/{id}/report`、`/report.md`、`/artifacts`。下载单文件时，把 artifacts 返回的 Task 目录相对 `path` 原样用于 `GET /tasks/{id}/files?path=`；整包下载用 `/bundle`。不要手工拼旧 `attempts/1/runners/...` 路径。Runner 执行定位键是 `(task_id, attempt_no, seq)`。
 
 ## Docs
 
-- [GLOSSARY](https://github.com/ucm-system/argus/blob/main/GLOSSARY.md) — 术语表（Task / runner / attempt / Endpoint …）
-- [Runner 接入规范](https://github.com/ucm-system/argus/blob/main/design/ARCHITECTURE.md) — ARCHITECTURE 附录 C（runner.yaml v2：entry exec 数组、input_format、parameters、exports/consumes）
-- [openapi.yaml](/openapi.yaml) — 机器可读契约（本站点静态提供；与 `server/api/openapi.yaml` 同源同步）
-- [argus-playbook](https://github.com/ucm-system/argus/blob/main/docs/runbook/argus-playbook.md) — Agent 操作手册（即将由后续提交提供，先占位）
+- [Agent 操作手册](https://github.com/ucm-system/Argus/blob/main/docs/agents/argus-playbook.md) — 凭据、Manifest、curl/CLI/MCP、等待、结果与错误分诊的完整流程
+- [GLOSSARY](https://github.com/ucm-system/Argus/blob/main/GLOSSARY.md) — Task / Runner / attempt / Endpoint 等术语
+- [openapi.yaml](/openapi.yaml) — 机器可读契约；与 `server/api/openapi.yaml` 同源同步
+- [Runner 接入规范](https://github.com/ucm-system/Argus/blob/main/design/ARCHITECTURE.md) — 架构裁决及附录中的 Runner 与结果契约
 
 ## Optional
 
-- [design/ARCHITECTURE.md](https://github.com/ucm-system/argus/blob/main/design/ARCHITECTURE.md) — 平台裁决全文（状态机、部署、并发与取消语义）
-- [部署指南](https://github.com/ucm-system/argus/blob/main/deploy/charts/argus/README.md) — Helm chart（argusd 单二进制 + 内嵌本前端；`/llms.txt` 与 `/openapi.yaml` 随静态资源一起服务）
+- [部署指南](https://github.com/ucm-system/Argus/blob/main/deploy/charts/argus/README.md) — Helm chart、OIDC 与管理员 Secret 配置
+- [本地 kind 手册](https://github.com/ucm-system/Argus/blob/main/docs/runbook/local-kind.md) — 可复现的本地开发环境

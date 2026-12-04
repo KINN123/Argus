@@ -70,7 +70,8 @@ Chart 会在**渲染期**直接失败并给出中文原因，不会让你部署�
 
 > oauth2 模式复用 `oidc.clientID` / `redirectURL` / `scopes` / `roleClaim` / `roleMap` /
 > `clientSecretRef` 与 `session.*`；只有三个端点与档案字段映射走 `oauth2.*`。
-> 该模式**不接受 Bearer 令牌**（没有 JWKS 可验签），只走浏览器会话 Cookie。
+> 该模式不接受非 PAT 的 Bearer JWT（没有 JWKS 可验签）；浏览器会话 Cookie 与 `ag_pat_…` PAT 仍可使用。
+> 当前 Web 的「访问令牌」入口只在 `oidc` 模式显示；`oauth2` 下需由维护者通过已登录会话 + CSRF 调 `POST /api/v1/tokens` 协助创建，不要把 Cookie 交给 Agent。
 > 角色映射未命中时默认 `operator`；`*=<role>` 是"未命中者一律"的通配，仅临时/内网环境使用，
 > 正式环境应写明确名单并删除 `*`。
 

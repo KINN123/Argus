@@ -103,7 +103,7 @@ spec:
                          seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: runner
-          image: registry.dev.huawei.com/argus/endpoint-probe:1.0.0
+          image: ghcr.io/ucm-system/argus-runner-endpoint-probe:1.0.5
           imagePullPolicy: IfNotPresent
           command: ["/runner/run.sh"]                     # = runner.yaml.entry（exec form 数组）
           # args 恒空：业务输入走 /workspace/input/params.jsonl + AG_PARAMS_FILE（D-66）
@@ -186,10 +186,15 @@ PVC 名统一 `argus-storage`（D-41；Profile 的 `output_pvc` 仅允许覆盖�
 | 为什么不用 initContainer | initContainer 与主容器共享同一 `subPath`，chown 不到父目录；平台侧预创建还能在建 Job 前失败 |
 
 ### 3.3 只读根文件系统与 `/workspace/output`
-根文件系统只读（§12.2），可写面仅三处：`/workspace/output`（PVC subPath）、`/tmp`（emptyDir）、Profile 挂载（只读）。`/workspace/input` 只读挂载（平台预写输入文件，runner 不得写入，§6.8）。`HOME=/tmp`：pip / python / jq 缓存会写 `$HOME`，否则只读根会变成"随机失败"。Runner 可写 `logs/`、`raw/`，与 collector 的 `logs/stdout.log`、`logs/stderr.log` 不冲突——**collector 只拥有这两个文件名**。
+根文件系统只读（§12.2）。固定可写面是 `/workspace/output`（PVC subPath）与 `/tmp`（emptyDir）；`/workspace/input` 只读（平台预写输入文件，§6.8）。统一共享挂载和 Runner 额外挂载按各自 `readOnly/read_only` 声明决定权限，数据集等确需写入的挂载必须显式配置为可写。`HOME=/tmp`：pip / python / jq 缓存会写 `$HOME`，否则只读根会变成"随机失败"。Runner 可写 `logs/`、`raw/`，与 collector 的 `logs/stdout.log`、`logs/stderr.log` 不冲突——**collector 只拥有这两个文件名**。
 
-### 3.4 Profile 挂载校验与 `MOUNT_UNAVAILABLE`
-渲染期（不是运行期）逐项检查 `runner.yaml.mounts`：Profile 存在同名供给（`required: false` 缺失则跳过并记 `mount_skipped`）；`path` 为绝对路径且不与平台保留路径（`/workspace/output`、`/workspace/input`、`/tmp`、`/runner`）冲突；挂载点之间不得前缀重叠；PVC 在目标 namespace 存在（一次 `GET`）。任一失败 → `MOUNT_UNAVAILABLE`（不可重试），**必须在创建 Job 之前暴露**，不能等 Pod 卡在 `ContainerCreating`。
+### 3.4 Runner 额外挂载校验与 `MOUNT_UNAVAILABLE`
+
+`runner.yaml.mounts` 的字段以 ARCHITECTURE 附录 C 和 `domain.MountSpec` 为准：`name` / `mount_path` / `read_only` / `source`。`source` 是 PVC 名，缺省使用平台产物 PVC；**没有 `required`、`path` 或“缺失则跳过并记 `mount_skipped`”语义**。
+
+渲染期只校验声明本身：`mount_path` 必须是绝对路径，且不得与平台保留路径、统一共享挂载或其它 Runner 挂载冲突；随后按声明生成 PVC `volume` 与 `volumeMount`。平台**不在创建 Job 前 GET PVC 判断可用性**，也不把 Profile 的 mounts 能力清单当作供给真源。模型、数据集等生产共享存储优先由平台级 `shared_mounts` 配置，不要在通用 Runner 中写死某个环境的 PVC。
+
+PVC 不存在、挂载失败等是 **Job 创建后的运行期事实**。执行层通过 `PodScheduled=False/Unschedulable` 的 volume/mount 信息和 `FailedMount` / `FailedAttachVolume` / `MountVolume.SetUp failed` 事件归类 `MOUNT_UNAVAILABLE`（不可重试），保留 K8s 原始 reason；不得再在规格中写成“渲染期失败”或“建 Job 前失败”。
 
 ### 3.5 NFS 权限风险
 | 风险 | 默认应对 |
@@ -321,7 +326,7 @@ GC 只删 Job/Pod/NetworkPolicy/Lease，不碰 NFS；`argus-` 前缀但 label �
 
 校验发生在落库**之前**，与结论同一次 `FinishRunnerRun` 提交，避免"先 SUCCEEDED 再补错误码"。
 
-### 8.2 schema 校验范围（附录 A / `schemas/result.schema.json`；仅当 `result.json` 产出时执行本表，D-74）
+### 8.2 `result.json` 校验范围（附录 A / `report.ValidateResult`；仅当 `result.json` 产出时执行本表，D-74）
 | 检查 | 级别 |
 |---|---|
 | `schema_version=="2.0"`、`task_id`、`attempt_no`、`runner_seq`、`runner{}`、`metrics` 存在 | 必须（附录 A v2 明示） |
@@ -538,13 +543,13 @@ func (s *Store) ArchiveDeployState(ctx, taskID string, attemptNo int, b []byte) 
 | 8 | `k8s` 仅允许 `node_selector`/`tolerations`/`security_context{run_as_user, fs_group}`；出现 `privileged`/`hostPath`/`hostNetwork`/`image`/`command` 即拒绝 |
 | 9 | `resources.cpu`/`memory` 是合法 quantity，`gpu.count >= 0`；`resources.shm` 可空，给了须是合法 quantity（渲染为 memory-backed `/dev/shm`，附录 C） |
 | 10 | `concurrency.endpoint_exclusive` 为布尔（**仅外接模式有效**，§6.7 / D-69；建议 pre_check 与性能类为 `true`，非强制） |
-| 11 | `mounts[].path` 绝对路径，不与平台保留路径（含 `/workspace/input`）冲突 |
+| 11 | `mounts[].mount_path` 绝对路径，不与平台保留路径（含 `/workspace/input`）或共享挂载冲突；`source` 缺省为平台产物 PVC |
 | 12–13 | `parameters` 显式存在（`input_format: yaml/text` 时必须 `[]`）且每项有中文 `description`；`env.*` 有 `required`/`secret`/`description`；`input_format ∈ {jsonl, yaml, text}`；`placeholder` 与 `input_format` 同格式（§5.4 / D-67） |
 | 14 | `exports` / `consumes` 为字符串数组（可空）；`consumes` 的 key 不得与本项目 `exports` 重复（组合期闭合校验见 C-5.1，注册期只查结构，§5.12） |
 | 15 | `entry[0]` 指向的文件存在且可执行位（embed 检查 `fs.ModePerm & 0111`） |
 | 16 | 目录内不得有 `*.yaml` 形态的 K8s 清单（`job.yaml`/`deployment.yaml` 等，§6.8） |
 
-- **JSON Schema：** `schemas/runner.schema.json`（2020-12），手写 schema 为唯一源；附录 C 字段表由 `make doc-fields` 从 schema 抽取后人工校对，CI 校验两边字段集合一致。校验顺序：先 schema（结构）再上表业务规则（语义）。
+- **结构与业务校验：** 以 ARCHITECTURE 附录 C 和 `internal/registry` 的 Go 校验器为准；本仓没有独立 `schemas/runner.schema.json`。`TestRepoRunnersDirLoads` 遍历仓库 Runner，CI 再跑 Registry 测试，先校结构，再校上表业务规则。
 - **版本不可覆盖：** `content_hash = sha256(规范化 runner.yaml + entry 文件字节)`。同 `name+version` 同 hash → **no-op**（不写库、不改 `updated_at`）；不同 hash → `RUNNER_VERSION_PINNED`（409，§5.7）并**拒绝整批**。新版本只新增行，不覆盖旧行。
 - **同步幂等与回滚：** 整批一个事务（upsert → insert 新版本 → 失败 `ROLLBACK`），重复调用得同一 diff；目录里消失的 Runner 不自动删，只标 `orphaned=true`，由 `admin` 显式下线。
 

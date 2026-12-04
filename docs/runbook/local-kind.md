@@ -18,16 +18,19 @@
 `kind` 的节点看不到宿主的 docker 镜像库，所以"灌"这一步永远不能省。
 
 ```powershell
-# 1+2 构建 + 灌进 kind 节点（一条命令；打 kind-local tag，values-kind.yaml 钉的就是它）。
-# 脚本内部走 docker save → ctr import：Docker Desktop 的 containerd image store 下
-# `kind load docker-image` 看不到 buildx 产物，别用。
-pwsh deploy/docker/build-push.ps1 -Component server -Tag kind-local -KindCluster argus
+# 1 构建。Kustomize 的 Deployment/Migrate Job 引用 argus-server:dev，不是 Helm 的 kind-local。
+pwsh deploy/docker/build-push.ps1 -Component server -Tag dev
+
+# 2 重打成清单的完整引用并导入节点；load-image 走 docker save → ctr import。
+docker tag ghcr.io/ucm-system/argus-server:dev argus-server:dev
+pwsh -NoProfile -File deploy/kind/load-image.ps1 -Image argus-server:dev
 
 # 3 应用清单（基础设施 + 控制面；只想要基础设施用 -k deploy/k8s）
 kubectl --context kind-argus apply -k deploy/overlays/with-control-plane
 
-# 4 确保副本是 1（有人排障时会 scale 到 0，避免双 controller）
+# 4 确保副本是 1，并重启以使用同名 tag 的新镜像层
 kubectl --context kind-argus -n argus scale deploy/argusd --replicas=1
+kubectl --context kind-argus -n argus rollout restart deploy/argusd
 
 # 5 看健康（三条都要过）
 kubectl --context kind-argus -n argus rollout status deploy/argusd --timeout=180s
@@ -46,7 +49,7 @@ kubectl --context kind-argus -n argus exec deploy/argusd -- wget -qO- http://127
    ```powershell
    kubectl --context kind-argus -n argus get pod -l app.kubernetes.io/name=argusd `
      -o jsonpath='{.items[0].status.containerStatuses[0].imageID}{"\n"}'
-   docker images ghcr.io/ucm-system/argus-server:kind-local --format '{{.ID}}{{"\n"}}'
+   docker images argus-server:dev --format '{{.ID}}{{"\n"}}'
    # 两个 digest 要一致；不一致 = Pod 还跑着旧镜像（这就是"改了代码但功能没变"的头号原因）
    ```
 
@@ -54,16 +57,10 @@ kubectl --context kind-argus -n argus exec deploy/argusd -- wget -qO- http://127
 > apply 一个 `replicas:1` 的 Deployment 也会拉起来——两条路径都要确认**只有一个** controller，
 > 否则两个 controller 同时 dispatch，Job 会被建两遍。
 
-**要用不可变引用（digest）时**：本地 dev 用 `:kind-local` 可变标签图方便，但"回滚到底跑了哪份代码"
-只有 digest 能回答（W-8）。验收/预发把清单换成 digest：overlay [`deploy/overlays/digest`](../../deploy/overlays/digest/kustomization.yaml)
-就是干这个的，或直接钉住运行中的 Deployment：
-
-```powershell
-docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/ucm-system/argus-server:kind-local  # 取 sha256:
-kubectl --context kind-argus -n argus set image deploy/argusd `
-  argusd=ghcr.io/ucm-system/argus-server@sha256:<64 位 digest>
-kubectl --context kind-argus -n argus rollout status deploy/argusd --timeout=180s
-```
+**要用不可变引用（digest）时**：本地 `argus-server:dev` 是可变标签，不能凭它回答“回滚到底跑了哪份代码”（W-8）。
+验收/预发应使用已发布镜像的 index digest（release job summary 或 `docker buildx imagetools inspect` 获取），
+overlay [`deploy/overlays/digest`](../../deploy/overlays/digest/kustomization.yaml) 用于替换清单引用。
+本地未推送的 `argus-server:dev` 没有可假设的 registry RepoDigest，不要用空的 `.RepoDigests` 拼部署命令。
 
 跑迁移（表结构变了才需要；正常启动不迁移）：
 
@@ -121,7 +118,7 @@ kubectl --context kind-argus apply -k deploy/k8s
 | `chown` 在容器里失败 / 静默无效 | Docker Desktop 的 Windows 绑定挂载是 drvfs，属主/权限语义不完整 | chown 只当优化；靠 `fsGroup` + 目录预创建 + Runner 自己 `mkdir -p` 兜底。实际观测：drvfs 上目录是 `0777 root:root`，任何 UID 都能写 |
 | 节点里 `/storage-root` 是空的 | `extraMounts` 只在 `kind create` 时生效 | 改 `deploy/kind/argus.yaml` 后必须 `kind delete cluster` + 重建 |
 | 重建集群后产物不见了 | 宿主目录其实还在，是 PVC/PV 没了 | 数据在 `<仓库根>\.data\storage`；`apply -k` 重建 PVC（PV `Retain`，重绑同一路径即可） |
-| Windows 路径写成反斜杠 | kind 的 `hostPath` 走 docker `-v`，反斜杠会被当转义 | 用正斜杠：`D:/Project/TestPalne/.data/storage` |
+| Windows 路径写成反斜杠 | kind 的 `hostPath` 走 docker `-v`，反斜杠会被当转义 | 用正斜杠：`<仓库根>/.data/storage`，不要写死某台机器的盘符或克隆位置 |
 
 ---
 
@@ -187,10 +184,10 @@ kubectl --context kind-argus -n argus exec deploy/argusd -- env | Select-String 
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| `crictl images` 里没有刚 build 的镜像 | buildx 产物在宿主 containerd/docker 里，不在 kind 节点 | 用 `build-push.ps1 ... -KindCluster argus`（save → ctr import），再 `docker exec argus-control-plane crictl images` 确认 |
+| `crictl images` 里没有刚 build 的镜像 | buildx 产物在宿主 containerd/docker 里，不在 kind 节点 | Kustomize 按 §0 重打 `argus-server:dev` 并用 `load-image.ps1` 导入；Helm 才用 `build-push.ps1 ... -KindCluster argus` 导入 `kind-local`，最后用 `crictl images` 确认 |
 | `kind load` 报 `content digest sha256:... not found` | buildx 默认给镜像加 provenance/SBOM attestation，导出的 manifest list 里有节点侧没有的 digest | `docker build --provenance=false --sbom=false ...` 重建；或兜底 `docker save <img> \| docker exec -i argus-control-plane ctr -n k8s.io images import -` |
-| Pod `ErrImagePull` 去拉 `registry.dev.huawei.com/...` | 节点上没有那个引用 | 本地构建后**多打一个 tag**，名字等于 `runners/<name>/runner.yaml` 里的引用（见 `deploy/README.md`）；`runners/` 不改 |
-| 改了镜像重新 load，Pod 还是跑旧的 | `imagePullPolicy: IfNotPresent` + 同名同 tag，节点缓存命中 | 用带唯一 tag 的镜像（`<img>:dev-<shortsha>`），别复用 tag；或 `kind delete cluster` 重来 |
+| Pod `ErrImagePull`，节点上没有 `runner.yaml.image` 的完整引用 | 本地构建镜像名与 Runner 声明不一致，或尚未导入 | 本地构建后**多打一个 tag**，名字等于 `runners/<name>/runner.yaml` 里的引用，再用 `load-image.ps1` 导入（见 `deploy/README.md`） |
+| 改了镜像重新 load，Pod 还是跑旧的 | `imagePullPolicy: IfNotPresent` + 同名同 tag，旧 Pod 仍握着旧镜像层 | 按 §0 重打并导入清单所引用的完整名字，`rollout restart deploy/argusd`，再比较运行中 Pod 的 imageID 与宿主镜像 |
 | `docker build` 找不到 `server/go.sum` 之类 | 构建上下文是**仓库根**，路径要写全 | 用 `-f deploy/docker/server.Dockerfile .`（末尾那个 `.` 是仓库根） |
 
 ### 4.1 重打镜像的标准动线（tag 不变时最容易踩）
@@ -198,7 +195,10 @@ kubectl --context kind-argus -n argus exec deploy/argusd -- env | Select-String 
 完整五步见本文 [§0 标准重灌动线](#0-标准重灌动线改了-server-代码后唯一正确的顺序)。这里只强调最容易漏的两点：
 
 ```powershell
-pwsh deploy/docker/build-push.ps1 -Component server -Tag kind-local -KindCluster argus
+pwsh deploy/docker/build-push.ps1 -Component server -Tag dev
+docker tag ghcr.io/ucm-system/argus-server:dev argus-server:dev
+pwsh -NoProfile -File deploy/kind/load-image.ps1 -Image argus-server:dev
+kubectl --context kind-argus apply -k deploy/overlays/with-control-plane
 kubectl --context kind-argus -n argus rollout restart deploy/argusd
 kubectl --context kind-argus -n argus get pods      # 看新的 ReplicaSet 起来
 ```
@@ -238,7 +238,7 @@ kubectl -n argus get pod -l app.kubernetes.io/name=argusd-migrate `
 
 | 现象 | 处理 |
 |---|---|
-| 不知道动了谁的集群 | 所有 kubectl 命令显式 `--context kind-argus`；别人的：`claw-fleet`、`unitest-k3s`、`docker-desktop` |
+| 不知道动了谁的集群 | 所有 kubectl 命令显式使用目标 context（本手册示例为 `kind-argus`）；操作前先用 `kubectl config current-context` 与 `get nodes` 核对，不列举或猜测别人机器上的集群名 |
 | 5432 起不来 | 别人可能占了端口；`Get-NetTCPConnection -State Listen -LocalPort 5432` 确认，换 5433 并同步 DSN（Secret `argus-db` 的 `dsn` 键） |
 | 误删别人的容器 | 别用 `docker system prune` / `docker rm -f $(docker ps -aq)`；只按名字删 `argus-pg`、`argus-control-plane` |
 | 8080 冲突 | 控制面在集群内监听 8080，宿主不映射；用 `kubectl port-forward svc/argus 8080:8080 -n argus`，冲突就换左边那个本地端口 |

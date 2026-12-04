@@ -1,10 +1,11 @@
-# TestPlane · P0 验收记录（快照 + 指针）
+# Argus · 历史 P0 验收记录（2026-11-05 TestPlane v1 快照）
 
-> **本文不是第二份验收数据。** 为避免"两处状态漂移"（评审 [#30](https://github.com/ucm-system/testplane/issues/30) 指出的问题），
-> 验收的**唯一权威**是 [`scripts/e2e/acceptance-matrix.md`](../../scripts/e2e/acceptance-matrix.md)：
-> 17 项逐项状态 + 证据（Run ID、断言数、脚本名、镜像 digest）。
+> **历史证据，不是当前能力状态。** 本页保留 TestPlane v1 当时的 Run/Task/Tester 术语、环境、计数与结论，
+> 用于追溯，不应作为 Argus v2 的验收清单或操作入口。当前架构与术语见 `design/ARCHITECTURE.md`、`GLOSSARY.md`，
+> 当前测试入口见 `design/views/05-development-view.md` 与各 workflow。
 >
-> 本文只保留两件事：① 口径（哪 17 项、什么算通过）；② 当前快照（一行一项，明细指向矩阵）。
+> 当时的明细矩阵保存在 [`scripts/e2e/acceptance-matrix.md`](../../scripts/e2e/acceptance-matrix.md)；其中旧证据同样需要按快照阅读。
+> 本文只保留当时的验收口径和一行一项的历史快照，不再持续回填“当前状态”。
 
 ## 口径
 
@@ -13,7 +14,7 @@
 - 状态图例：**做过**（有可复跑证据）/ **🟡**（形态通、真依赖未接）/ **⬜**（未做；必须写明是否 MVP 明确排除）；
 - 复跑方式见 [`scripts/e2e/README.md`](../../scripts/e2e/README.md)（脚本都支持 `-BaseUrl` 与 `-DryRun`）。
 
-## 当前快照（明细与证据在矩阵）
+## 历史快照（2026-11-05，明细与证据在矩阵）
 
 | # | 验收项 | 状态 |
 |---|---|---|

@@ -116,8 +116,8 @@ const (
 	defaultLatestTag = "latest"
 )
 
-// 渲染期错误。这些错误都在创建 Job 之前暴露（§3.4），不可重试，映射到平台侧
-// 校验错误（VALIDATION_ERROR / MOUNT_UNAVAILABLE / CONFLICT）。
+// 渲染期错误在创建 Job 之前暴露（§3.4），映射到 VALIDATION_ERROR / CONFLICT。
+// MOUNT_UNAVAILABLE 不在此列：PVC 与挂载可用性是创建后的 Pod 运行期观测。
 var (
 	// ErrSpecInvalid 表示 JobSpec 字段缺失或不合法（不可重试）。
 	ErrSpecInvalid = errors.New("executor: invalid job spec")

@@ -236,7 +236,7 @@ sequenceDiagram
 | EX-04 | runner 超过 `timeout_seconds` | watchdog 每 10s 扫描 → 删 Job → `failed` / `RUNNER_TIMEOUT`；**无 runner 级重试**（v2 取消 `retry_on`），只能整 Task 重试成新 attempt | 节点 FAILED + 超时说明；重试入口给"整 Task 新 attempt"确认（含"将重新部署"提示） |
 | EX-05 | 取消与自然结束同时到达 | CAS + 先落库者胜；失败方 `ErrConflict` 后重读，不覆盖 | 终态以先落库的为准；clean finally 执行后落 `canceled`，不悬挂在 `CANCELLING` |
 | EX-06 | K8s API 不可达 | 建/查 Job 失败：runner 停在 `queued` / `preparing`，由对账按平台内部操作安全重试；持续不可达告警 `EXECUTOR_UNAVAILABLE`（可重试标记用于告警分级），不判 runner 失败 | 内联错误码 + "平台执行层不可达"；区分平台侧故障与测试失败 |
-| EX-07 | NFS 不可写 | 预创建目录前做可写探测，失败保持 `queued` + `EXECUTOR_UNAVAILABLE`；仅 Profile 挂载缺失才是 `MOUNT_UNAVAILABLE`（不可重试） | "存储不可写，稍后重试"；不会出现"跑完了但产物没落盘" |
+| EX-07 | NFS 不可写 / Pod 挂载失败 | 预创建目录前做可写探测，失败保持 `queued` + `EXECUTOR_UNAVAILABLE`；Job 创建后的共享挂载或 Runner 额外挂载失败，经 Pod 条件与事件归类 `MOUNT_UNAVAILABLE`（不可重试） | 存储不可写与 Pod 挂载失败分别给出真实错误码与 K8s reason，不混为测试失败 |
 | EX-08 | 控制面崩溃（单副本） | Lease 15s 过期后新 leader 接管，`preparing` / `running` 全部进对账；Job 不存在且已过 90s 需连续 3 次确认才判失败；clean 未被调度的 attempt 进 §9.3 重放清单（UC-13） | 页面短暂停更后恢复；**绝不**"凭空 SUCCEEDED"，也不直接假定失败 |
 | EX-09 | 日志断档：Pod 重启 / collector 崩溃 | 续写同一文件并插 `--- [container restarted #3 ...] ---`；collector 恢复后写 `--- [log gap: ...] ---`；超 200MB 分段 | 页签角标显示重启次数；缺口用红虚线框标出，不伪造连续 |
 | EX-10 | 镜像拉取失败 | runner `failed` / `IMAGE_PULL_FAILED`；**无自动重试**（`retryable: true` 仅用于告警分级） | 内联错误码 + 镜像引用；历史 attempt 保留 |

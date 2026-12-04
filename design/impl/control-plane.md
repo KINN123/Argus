@@ -796,7 +796,7 @@ Job 侧另有 `activeDeadlineSeconds = timeout + 60s` 兜底（E-5），但**权
 
 **exports.env 收割校验**在 runner 成功（exit 0）后进行（C-5.4）：词法不合格 → `EXPORT_INVALID`，runner 改判 `failed`。三件事分开：产物三选一管"结果可取"，`result.json` 管"结构化指标可读"，`exports.env` 管"注入链路可信"。
 
-校验器放 `report.ValidateResult`，用 `schemas/result.schema.json` 做结构校验 + 代码补充唯一性/一致性规则。
+校验器放 `report.ValidateResult`，直接按 ARCHITECTURE 附录 A 的 schema 2.0 做结构与一致性校验；本仓没有独立 `schemas/result.schema.json`。
 
 ### C-7.2 报告生成
 
@@ -847,7 +847,7 @@ Task `report.json` 严格按 §8.4：`attempt_no` + runner 汇总（`seq`/`name`
 - 分页：**不透明 `cursor`**（`?cursor=<opaque>&limit=50`，上限 200），服务端编码 `(submitted_at DESC, id DESC)`；客户端不解析。
 - 请求体上限 1 MiB（Manifest 本身也限制，见 C-5.1）；`runners[].input` 单框原文计入其中。
 - **v2 路径更名（D-73）**：`/runs`→`/tasks`、`/testers`→`/runners`、`/runs/{id}/tasks/{tid}`→`/tasks/{id}/runners/{seq}`；旧路径不保留兼容别名（内部工具，一次切换）。
-- OpenAPI 3.1 为唯一契约源，`oapi-codegen` 生成 server 接口；前端用 `openapi-typescript` 生成类型。
+- OpenAPI 3.1 为唯一契约源；服务端和前端按它实现最小 DTO，当前没有 oapi-codegen/openapi-typescript 生成门禁。
 
 ### C-8.2 端点表
 
@@ -903,7 +903,7 @@ Task `report.json` 严格按 §8.4：`attempt_no` + runner 汇总（`seq`/`name`
 
 ### C-8.3 Manifest 校验实现
 
-- `schemas/manifest.schema.json`（JSON Schema 2020-12）由附录 B/C 与 §10.1 手工维护，CI 校验它与 OpenAPI 一致；
+- Manifest 结构直接由 `server/api/openapi.yaml` 的 `TaskManifest` 及附录 B/C 定义；本仓没有独立 `schemas/manifest.schema.json`。`tools/contract` 校验 OpenAPI 与设计端点、错误模型一致，业务校验在 Go 代码中执行；
 - 业务校验（引用、冲突、配额、env）在 `orchestrator.Validate`，返回 `[]ValidationIssue{field, code, message}`，HTTP 400 + `code: VALIDATION_ERROR`，`detail.issues` 列表；
 - 字段路径用 JSON Pointer 风格（`runners[2].input`），UI 直接定位到对应输入。
 
@@ -944,10 +944,10 @@ runner Job 的 env 由**同一套注入通道**合成（附录 B v2：env 全 `A
 
 ### C-8.6 契约测试
 
-- CI 对 `api/openapi.yaml` 跑 `spectral` lint；
-- 生成客户端编译通过（防止 spec 破坏后端）；
+- CI 对 `server/api/openapi.yaml` 跑 Redocly lint；
+- `tools/contract` 的 spec 模式校验设计端点、operation、错误模型和 `$ref`；
 - 每个错误码至少一个 handler 测试，断言 `code` 与 HTTP 状态（附录 D）；
-- `schemas/` 用 `ajv`/`gojsonschema` 双向校验样例。
+- Manifest、Runner 与 result 样例直接由 Go 校验器及 Registry/Report/API 测试覆盖，不引用不存在的 `schemas/`。
 
 ---
 
@@ -987,7 +987,7 @@ runner Job 的 env 由**同一套注入通道**合成（附录 B v2：env 全 `A
 
 - **UI**：OIDC authorization code + PKCE；会话 Cookie（`HttpOnly; Secure; SameSite=Lax`）；写操作要求 `X-CSRF-Token`（双提交）。
 - **服务调用**（Jenkins 等可配 client_credentials 的服务账号）：`Authorization: Bearer <JWT>`，由统一身份源签发，平台用 JWKS 校验；无匿名路径。
-- **Agent / CLI / MCP（PAT，D-83）**：企业 IdP 没有给普通用户的非交互签发口子（无 client_credentials / device flow），机器侧用 Web 登录后自助创建的 PAT——`ag_pat_` 前缀、服务端只存 SHA-256（明文只显示一次）、TTL 上界 `AG_PAT_MAX_TTL_DAYS`（默认 90 天）、随时可吊销。`FromRequest` 顺序：Cookie → Bearer JWT → PAT（固定前缀分流，命中按哈希查库，`revoked_at IS NULL` 且未过期）；**角色 = 创建时会话的最终角色快照**（D-82 下 IdP 可能不带 `groups`、admin 走白名单，快照最终角色对两种形态都成立）；Bearer 免 CSRF；`last_used_at` 每小时最多回写一次。**不做"永久不可吊销 JWT"**（不可吊销 + claims 腐化，Genet R5 教训）；端点与口径见 07 §2.5，表结构见 03 `api_tokens`。
+- **Agent / CLI / MCP（PAT，D-83）**：企业 IdP 没有给普通用户的非交互签发口子（无 client_credentials / device flow），机器侧用 Web 登录后自助创建的 PAT——`ag_pat_` 前缀、服务端只存 SHA-256（明文只显示一次）、TTL 上界 `AG_PAT_MAX_TTL_DAYS`（默认 90 天）、随时可吊销。`FromRequest` 顺序：Cookie → Bearer PAT（固定前缀优先分流，命中按哈希查库，`revoked_at IS NULL` 且未过期）→ 非 PAT JWT（仅 oidc）；**角色 = 创建时会话的最终角色快照**（D-82 下 IdP 可能不带 `groups`、admin 走白名单，快照最终角色对两种形态都成立）；Bearer 免 CSRF；`last_used_at` 每小时最多回写一次。**不做"永久不可吊销 JWT"**（不可吊销 + claims 腐化，Genet R5 教训）；端点与口径见 07 §2.5，表结构见 03 `api_tokens`。
 - **开发模式**：`--auth=dev` 显式开启，默认角色来自配置；生产镜像构建时该模式默认关闭并在 `/healthz` 里打印警告。
 - **RBAC**（§12.1）：`viewer` 读；`operator` 提交/取消/重试/泄漏重放（`POST /tasks/{id}/clean`）；`admin` 另加 Profile/Cluster/Secret 维护与审计查询。**Runner 注册不在运行时进行**：只随平台镜像发布，由 CI 校验（K-3）。组到角色的映射放配置（`groups:role`），不在代码里硬编码。
 - **审计**：所有写操作在事务内写 `audit_log`（actor、role、action、object、detail），失败也记录尝试。

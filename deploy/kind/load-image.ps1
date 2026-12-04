@@ -1,6 +1,6 @@
 # Argus · 把宿主镜像灌进 kind 节点（docker save → docker cp → ctr import）
-# 比 `kind load docker-image` 稳（kind.exe 拿不到 Docker Desktop 引擎的镜像列表）。
-# 用法：pwsh deploy/kind/load-image.ps1 -Image argus-server:dev-logo [-Node argus-control-plane]
+# 用于需要 docker save → ctr import 的环境（例如 Docker Desktop containerd image store 下 kind load 不可见）。
+# 用法：pwsh deploy/kind/load-image.ps1 -Image argus-server:dev [-Node argus-control-plane]
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Image,

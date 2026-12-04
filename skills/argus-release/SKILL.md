@@ -7,11 +7,21 @@ description: Argus 发版流程——chart 版本三件套、tag 触发多架构
 
 ## 五步（沿 v0.1.2/#85、v0.2.0/#106 实证流程）
 
-1. **发布 PR**（main 有分支保护，只走 squash-merge）：
+1. **发布 PR**（main 有分支保护，只走 PR；允许 squash 或 rebase，二者都保持线性历史，不开 merge commit）：
    - `deploy/charts/argus/Chart.yaml`：`version` 与 `appVersion` 一起改（只改一个是历史事故源）；
    - `deploy/charts/argus/values.yaml`：主镜像 `tag` 改到新版本；**digest 不动**（还没有的值不能先写）；
    - `docs/runbook/release-X.Y.Z.md`：发布说明（镜像表 digest 留占位）；
-   - 验证：`.tools/helm.exe lint deploy/charts/argus` + `helm template argus -f values-kind.yaml`（应渲染 `:kind-local`）。
+   - 按 Makefile 与 CI 的实际入口验证（chart 路径和 values 路径都写全）：
+
+     ```bash
+     helm lint deploy/charts/argus -f deploy/charts/argus/values-production.example.yaml
+     helm template argus deploy/charts/argus -n argus \
+       -f deploy/charts/argus/values-production.example.yaml
+     helm template argus deploy/charts/argus -n argus-helm \
+       -f deploy/charts/argus/values-kind.yaml
+     ```
+
+     kind values 应渲染 `:kind-local`；生产模板必须通过必填项校验。
 2. **合并后打 tag**：`git tag vX.Y.Z origin/main && git push origin vX.Y.Z` →
    `.github/workflows/release.yml` 自动发 **3 镜像 × amd64/arm64**（server、web、mock-llm）。
    mock-llm 的构建上下文是**上游 GPT-Zero 直链**（D-85）：ref 钉在
@@ -79,5 +89,5 @@ job summary 与 artifact `release-notes-vX.Y.Z` 有同款清单，发布前逐�
 - **镜像名随 v2 更名是 `argus-*`**；改名/换代时旧 ghcr 路径停在最后版本不再更新——升级说明必须写。
 - chart 版本没发过的号可以跳过（v0.1.3 从未发版，直接 0.1.3 → 0.2.0）；
   mock-llm 子 chart 的版本独立维护，别顺手改。
-- 平台镜像**不打 `:latest`**（W-8）；tag 指向发布 PR 的 squash commit；后续 digest 回填 PR
-  不追改 tag（v0.1.2/v0.2.0 同款口径）。
+- 平台镜像**不打 `:latest`**（W-8）；tag 指向发布 PR 合入后的 main 提交（squash 或 rebase 均可）；后续 digest
+  回填 PR 不追改 tag（v0.1.2/v0.2.0 同款口径）。

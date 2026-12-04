@@ -222,46 +222,29 @@ kubectl --context kind-argus -n argus delete job argus-storage-smoke
 `kind` 的节点看不到宿主的 docker 镜像库，所以要 `kind load docker-image` 灌进去。
 两个镜像都**不打 `:latest`**（W-8），并按 dev 约定在本地构建。
 
-### 5.1 Runner 镜像 `endpoint-probe:1.0.0`
+### 5.1 Runner 镜像 `argus-runner-endpoint-probe:<version>`
 
-构建上下文 = **Runner 目录**（不是 `build/`），用现成的 `build/Dockerfile`：
+`<version>` 取 [`runners/endpoint-probe/runner.yaml`](../runners/endpoint-probe/runner.yaml) 当前的
+`version`。构建脚本会使用 **Runner 目录**作为上下文（不是仓库根，也不是 `build/`），本地构建后不推送；
+再用 kind 导入脚本把同一个 GHCR 引用灌进节点：
 
 ```powershell
-Push-Location runners\endpoint-probe
-docker build -f build/Dockerfile `
-  -t argus/endpoint-probe:1.0.0 `
-  -t registry.dev.huawei.com/argus/endpoint-probe:1.0.0 .
-Pop-Location
-
-# 两个 tag 都灌（同一镜像 ID，只多一层 tag，不占两份空间）
-& .\.tools\kind.exe load docker-image `
-  argus/endpoint-probe:1.0.0 `
-  registry.dev.huawei.com/argus/endpoint-probe:1.0.0 `
-  --name argus
+$RunnerImage = 'ghcr.io/ucm-system/argus-runner-endpoint-probe:<version>'
+pwsh deploy/docker/build-push.ps1 -Component runner:endpoint-probe -Tag '<version>'
+pwsh deploy/kind/load-image.ps1 -Image $RunnerImage
 
 # 验证（在节点里看 containerd 的镜像库）
 docker exec argus-control-plane crictl images | Select-String endpoint-probe
 ```
 
-> **为什么打两个 tag —— 这是 `runner.yaml` 的 image 引用问题，别再想别的招**
->
-> [`runners/endpoint-probe/runner.yaml`](../runners/endpoint-probe/runner.yaml) 里写的是
-> `image: registry.dev.huawei.com/argus/endpoint-probe:1.0.0`（CI 推内部仓库的形态）。
-> 平台把 `image` **原样透传**给 K8s（E-2.1、§5.6 不解析 tag/digest），所以本地要么能推到那个
-> 仓库，要么让节点上"已经有这个引用"。
->
-> 做法：本地构建后**多打一个 tag**，名字正好等于 `runner.yaml` 里的引用，再 `kind load`。
-> 因为 tag 不是 `:latest`，`imagePullPolicy` 是 `IfNotPresent`（E-2.4），kubelet 发现本地已有
-> 该引用就直接用，不会去 `registry.dev.huawei.com` 拉。
->
-> **收益：`runners/` 里的文件一个字都不用改**（改了就是动契约 + 可能被注册表校验拦住）。
-> 代价：这个 tag 是本地约定，换个 registry 域名要重打——写在本文第 5 步，别散落在聊天里。
->
-> 备选（不推荐）：把 `runners/endpoint-probe` 换成别的镜像名 → 属于改契约，需 Lead 裁决；
-> 或者用 `AG_RUNNERS_DIR` 挂一个改过的 `runner.yaml` → 多一份漂移源，dev 不值得。
+> 平台把 `runner.yaml.image` **原样透传**给 K8s（E-2.1、§5.6 不解析 tag/digest），所以 `$RunnerImage`
+> 必须与该字段逐字一致。当前字段使用 `ghcr.io/ucm-system/argus-runner-endpoint-probe:<version>`。
+> 因为 tag 不是 `:latest`，`imagePullPolicy` 是 `IfNotPresent`（E-2.4），节点已有该引用时 kubelet
+> 就直接使用本地镜像，不需要推送 GHCR，也不用为本地环境另造一套 `runner.yaml`。
 
-已核验：用 `registry.dev.huawei.com/argus/endpoint-probe:1.0.0` 起一个
-`restricted` 的 Job，运行用户 `uid=10001`、`/runner/run.sh` 可执行、无外网拉取。
+验收时确认用上述引用启动的 `restricted` Job 满足：运行用户 `uid=10001`、`/runner/run.sh`
+可执行，且无需外网拉取。
+
 
 ### 5.2 控制面镜像 `argus-server:dev`
 

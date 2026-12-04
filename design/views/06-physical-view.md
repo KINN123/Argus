@@ -20,10 +20,10 @@ flowchart LR
   POD -->|"HTTPS 6443"| KAPI["K8s API"]
   POD -->|"HTTPS 443"| OIDC["OIDC IdP / JWKS"]
   KAPI -->|"创建 Job"| JOB["Runner Job Pod<br/>argus-t-0007-1-3"]
-  JOB -.->|"由 kubelet 拉取 443"| REG[("镜像仓库 registry.dev.huawei.com/argus/...")]
+  JOB -.->|"由 kubelet 拉取 443"| REG[("GHCR ghcr.io/ucm-system/argus-runner-<name>")]
   JOB -.->|"subPath 挂载"| NFS
   JOB -->|"HTTP(S) AG_SERVED_URL"| SVCX["被测 LLM 服务"]
-  JOB -->|"service-deploy / service-clean：HTTPS 443"| GEN["Genet"]
+  JOB -->|"genet-deploy / genet-clean：HTTPS 443"| GEN["Genet"]
 ```
 
 | 链路 | 端口 / 协议 | 说明 |
@@ -33,13 +33,13 @@ flowchart LR
 | 控制面 → PostgreSQL | 5432 / TCP + TLS（`sslmode=require`） | 状态、事件、租约、注册表；外部实例（K-9） |
 | 控制面 → NFS | 2049 / TCP（NFSv4） | 报告、日志、目录预创建 |
 | 控制面 → K8s API | 6443 / HTTPS（in-cluster 走 Service） | Job/Pod/Lease + Volcano 只读 |
-| 控制面 → Genet | **无**（v2） | 与 Genet 的全部交互由内置 service-deploy / service-clean runner 执行，平台不直连（§9.1、D-70） |
-| service-deploy / service-clean Pod → Genet | 443 / HTTPS | 部署受理、状态轮询、OpenAPI DELETE 卸载（D-53、D-54） |
+| 控制面 → Genet | **无**（v2） | 与 Genet 的全部交互由内置 genet-deploy / genet-clean runner 执行，平台不直连（§9.1、D-70） |
+| genet-deploy / genet-clean Pod → Genet | 443 / HTTPS | 部署受理、状态轮询、OpenAPI DELETE 卸载（D-53、D-54） |
 | 控制面 → OIDC IdP | 443 / HTTPS | discovery + JWKS（缓存 10min） |
 | kubelet → 镜像仓库 | 443 / HTTPS | 拉 Runner 镜像；**不是 Pod 的出站流量** |
 | Runner Pod → 被测服务 | 由 `AG_SERVED_URL` 决定（常见 `http://host:8000/v1`） | 平台不限制地址（§9.1） |
 | Runner Pod → NFS | **无** | NFS 由 kubelet 挂载，Pod 内不发起 NFS 流量 |
-| 部署窗口（默认 72h） | 不占 HTTP 连接 | Genet 轮询在 service-deploy runner 进程内，`deploy-state.json` 落档，SSE 只推事件（K-6、§9.1）；因此 Ingress 超时按 SSE 调，不按部署调 |
+| 部署窗口（默认 72h） | 不占 HTTP 连接 | Genet 轮询在 genet-deploy runner 进程内，`deploy-state.json` 落档，SSE 只推事件（K-6、§9.1）；因此 Ingress 超时按 SSE 调，不按部署调 |
 
 ## 2 K8s 对象清单
 
@@ -79,7 +79,7 @@ flowchart LR
 | 单位 | 并发 permit 计数（默认 20） | 资源配额（卡 / CPU / 内存） |
 | 归责 / 动作 | 平台内（等独占 runner 结束、调 `AG_CONCURRENCY_MAX`） | 集群侧（找管理员扩卡 / 开队列 / 调 `minMember`） |
 | 可用性 | 永远可读 | 可能 `scheduler_unavailable` |
-| 第三类（部署排队） | 由 service-deploy 的 `deploy-state.json` 承载（水位 + 已等待时长，无位次，D-46），在 Task 详情呈现，**不进本端点** | — |
+| 第三类（部署排队） | 由 genet-deploy 的 `deploy-state.json` 承载（水位 + 已等待时长，无位次，D-46），在 Task 详情呈现，**不进本端点** | — |
 
 合成一张卡或一个"总排队 N"是**错的**：它会让"队列 Open 但本 runner 实际卡在端点独占"这种情况
 把用户支去扩队列。UI 上两张卡并列、标题带归属（`平台槽位（Argus）` / `Volcano 队列（只读快照，15s）`），
@@ -167,7 +167,7 @@ Helm release 存量和它自己的 OpenAPI 控制态冲突（启动 FATAL），�
 1. **API Key 与 namespace 1:1**，且该 namespace **必须事先不存在**——Genet 创建它时会打身份标签，已存在会 409；
 2. 真 Genet 的 release **只能由 Genet 自己卸载**：直接 `helm uninstall` 会被 admission webhook 拒绝
    （`Helm release storage is managed exclusively by the Genet backend`），因此**只能**走
-   `DELETE /api/open/helm/releases/{name}`（D-54）——v2 起这个动作由内置 service-clean runner 执行（D-70）；
+   `DELETE /api/open/helm/releases/{name}`（D-54）——v2 起这个动作由内置 genet-clean runner 执行（D-70）；
 3. 独占池（D-52）：Argus 的 key 落在独占池里，其 namespace 内的服务不受 Genet 每日 23:00 回收影响；
 4. 跨 namespace **不能共享 PVC**（PVC 是 namespaced）：Runner 在 `argus`、被测服务在 `argus-svc`，
    两者只能通过 Service DNS（`<svc>.<ns>.svc.cluster.local`）通信，这也是"外接模式/部署模式"都只依赖 `AG_SERVED_URL` 的原因。
@@ -182,14 +182,14 @@ Helm release 存量和它自己的 OpenAPI 控制态冲突（启动 FATAL），�
 └── t-20261110-0007/                        # task_id
     ├── report.json  report.md  metadata.json
     ├── events.jsonl                        # 派生文件：库为准，可按 seq 重建
-    ├── deploy-state.json                   # service-deploy 产出的最新部署状态副本（平台同步归档）
+    ├── deploy-state.json                   # genet-deploy 产出的最新部署状态副本（平台同步归档）
     ├── input/
     │   └── accuracy-dataset-a-a1b2c3/
     │       └── params.jsonl                # 提交输入原文（只读挂载源；名称 = 可读执行名 + 防碰撞短哈希）
     ├── exports/
     │   └── accuracy-dataset-a-a1b2c3.exports.env
     └── runners/
-        ├── service-deploy-b2c3d4/
+        ├── genet-deploy-b2c3d4/
         │   ├── deploy-state.json           # runner 产出原件（其余 runner 无此文件）
         │   └── logs/<pod>.log              # 部署 Pod 日志：一 Pod 一文件，测试期间持续追加（§8.6）
         └── accuracy-dataset-a-a1b2c3/
@@ -260,7 +260,7 @@ Helm release 存量和它自己的 OpenAPI 控制态冲突（启动 FATAL），�
 | 控制面 | NFS server | 2049 | 产物、报告、目录预创建 | 预创建失败 → 保持 `queued` + 可重试 `EXECUTOR_UNAVAILABLE` |
 | Runner Pod | 被测服务 | 由 `AG_SERVED_URL` 决定 | 测试流量 | runner 失败（`ENDPOINT_UNREACHABLE` 等） |
 | Runner Pod | kube-dns | 53 | 域名解析 | 解析失败 |
-| service-deploy / service-clean Pod | Genet | 443 | 部署 / 状态 / 卸载（Genet OpenAPI，凭据走 Task 级 secret） | `DEPLOY_FAILED`（Task `failed` 平台侧）或 `DEPLOY_BLOCKED` |
+| genet-deploy / genet-clean Pod | Genet | 443 | 部署 / 状态 / 卸载（Genet OpenAPI，凭据走 Task 级 secret） | `DEPLOY_FAILED`（Task `failed` 平台侧）或 `DEPLOY_BLOCKED` |
 | Runner Pod | 互联网 | 任意 | — | **默认拒绝**（§12.2） |
 
 ### 4.3 Runner Pod 的出站策略
@@ -268,7 +268,7 @@ Helm release 存量和它自己的 OpenAPI 控制态冲突（启动 FATAL），�
 | 项 | 规则 |
 |---|---|
 | 渲染 | 每个 Job 渲染一条同名 NetworkPolicy，label 与 Job 一致，随 Job 删除（E-2.1） |
-| 缺省允许 | `egress_allow` = 目标服务网段（默认 `10.0.0.0/8`）+ kube-dns；service-deploy / service-clean 另含 Genet API（附录 B） |
+| 缺省允许 | `egress_allow` = 目标服务网段（默认 `10.0.0.0/8`）+ kube-dns；genet-deploy / genet-clean 另含 Genet API（附录 B） |
 | 明确不放行 | 互联网、其他 namespace、K8s API（`automountServiceAccountToken: false`，即使放行也调不动；runner 不绑 ServiceAccount，§12.2） |
 | 需外网时 | 由维护者在 Execution Profile 显式加网段并评审；平台不默认放开 |
 | 依据 | `AG_SERVED_URL` 不限制地址，**可达性由策略决定**（§12.2）；平台不做地址白名单 |
@@ -286,7 +286,7 @@ Helm release 存量和它自己的 OpenAPI 控制态冲突（启动 FATAL），�
 |---|---|---|
 | `secrets get/list/watch`（**除 D-55 的窄例外**：`resourceNames` 限定的 `get`，仅限已登记项，见上方注记） | 日志明文不脱敏，平台无需读明文；凭据由 kubelet 在创建 Pod 时注入 | K-5、W-9、D-55 |
 | `pods/exec`、`pods/attach`、`pods/portforward` | 平台不代执行命令，Runner 只走 Job | §5.10、§6.4 |
-| 创建/修改 Deployment / Service / Ingress | 部署归 Genet（经内置 service-deploy），平台只建 Job | §9.1 |
+| 创建/修改 Deployment / Service / Ingress | 部署归 Genet（经内置 genet-deploy），平台只建 Job | §9.1 |
 | 对 Genet 资源设置 ownerReferences | Job 回收的级联删除会杀掉活着的被测服务；进程生命周期 ≠ 资源生命周期 | §9.3、D-72 |
 | `nodes` 写、`nodes/drain`、`nodes/evict` | 只读可见性，不替运维做节点决策 | §6.9 |
 | Volcano 写（权重/抢占/删 PodGroup） | 平台没有调度决策权 | §6.9 |

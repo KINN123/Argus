@@ -404,7 +404,7 @@ runners/
 
 **注册扫描规则：** 只认 Runner 根目录下的 `runner.yaml`；entry 文件的存在性由 CI 保证（§5.6）。`build/`、`tests/`、`.local/` 等子目录不参与扫描与校验。
 
-**构建不做规范**：平台不规定 Runner 用什么构建脚本。唯一要求是构建方式能被读懂，镜像由 CI 产出并发布到 `registry.dev.huawei.com/argus/...`（§6.2）。
+**构建不做规范**：平台不规定 Runner 用什么构建脚本。唯一要求是构建方式能被读懂，镜像由 CI 产出并发布到 GHCR 的 `ghcr.io/ucm-system/argus-runner-<name>:<version>`（§6.2）；私有环境可通过 Runner `image` 指向自己的镜像仓库，但仓库文档不绑定某个内部 registry。
 
 `runner.yaml` 的字段定义见附录 C。
 
@@ -509,7 +509,7 @@ docker run --rm \
   -e AG_OUTPUT_DIR=/workspace/output \
   -v /tmp/out:/workspace/output \
   -v /tmp/params.jsonl:/workspace/input/params.jsonl:ro \
-  registry.dev.huawei.com/argus/endpoint-probe:1.0.0 \
+  ghcr.io/ucm-system/argus-runner-endpoint-probe:<version> \
   /runner/run.sh --url http://10.0.0.10:8000/v1 --model_name Qwen3-32B
 
 # 或 SSH 登录一台主机，在已有镜像/环境里跑
@@ -1369,7 +1369,7 @@ Argus 是对内工具，但**对内部网络与生产主机拥有执行能力**�
   "runner": {
     "name": "aisbench-perf",
     "version": "1.0.0",
-    "image_ref": "registry.dev.huawei.com/argus/aisbench-perf:1.0.0"
+    "image_ref": "ghcr.io/ucm-system/argus-runner-aisbench-perf:1.0.0"
   },
   "status": "succeeded",
   "started_at": "2026-11-10T10:00:00+08:00",
@@ -1439,7 +1439,7 @@ Argus 是对内工具，但**对内部网络与生产主机拥有执行能力**�
   "attempt": 1,
   "seq": 3,
   "executor": "kubernetes",
-  "image": "registry.dev.huawei.com/argus/aisbench-perf:1.0.0",
+  "image": "ghcr.io/ucm-system/argus-runner-aisbench-perf:1.0.0",
   "command": ["/runner/run.sh"],
   "args": [],
   "env": {
@@ -1470,7 +1470,7 @@ Argus 是对内工具，但**对内部网络与生产主机拥有执行能力**�
       "storage_path": "<storage-root>/t-20261110-0001/runners/accuracy-dataset-a-a1b2c3", "sub_path": true },
     { "name": "dataset", "type": "profile_mount", "profile_mount": "dataset-nfs", "mount_path": "/data", "read_only": true }
   ],
-  "network": { "egress_allow": ["registry.dev.huawei.com", "10.0.0.0/8"] },
+  "network": { "egress_allow": ["ghcr.io", "10.0.0.0/8"] },
   "node_selector": {},
   "tolerations": [],
   "security_context": { "run_as_non_root": true, "read_only_root_filesystem": true },
@@ -1535,7 +1535,7 @@ on_failure: continue          # continue | abort_task；pre_check 与内置 depl
 entry: ["/runner/run.sh"]     # exec form 数组；文件名不限（§5.2）
 input_format: jsonl           # jsonl（默认）| yaml | text（§2.1 / §5.4）
 
-image: registry.dev.huawei.com/argus/aisbench-perf:1.0.0
+image: ghcr.io/ucm-system/argus-runner-aisbench-perf:1.0.0
 
 resources:
   cpu: "4"
@@ -1752,7 +1752,7 @@ placeholder: |
 | **D-77** | **runners 可为 0**：「测试服务能否启动」（deploy 拉起 + precheck 探活 + 按声明 clean，无任何测试 runner）是常用操作，`runners[]` 下限从 1（D-57）改为 0；`deploy` XOR `service` 必填其一不变（管道永远非空），`maxItems: 200` 不变。提交页允许空 runner 列表直接提交 | openapi.yaml、impl/control-plane.md 提交校验表 |
 | **D-78** | **提交名称可选，缺省自动生成**：`task.name` 与 `runners[].name` 从必填改为可选——Task 名缺省取 Task ID；未命名 runner 的执行行名按解析出的注册表 Runner 名派生（`aisbench-acc`、`aisbench-acc-2`…重名追加序号），派生集合避开用户显式名与注入行保留名（`precheck` / deploy / clean runner 名），显式名永远不被改写。派生名只进执行行（`task_runners` / `tasks.resolved`），`tasks.manifest` 保持提交原文不回填；显式给名时的唯一性、保留名、D-58 上限约束不变。提交页两个名称输入框去必填并提示"留空自动生成" | §10.1、views/07、views/03、openapi.yaml |
 | **D-82** | **Argus OIDC 配置对齐 Genet（同一账户体系）**：`AG_OIDC_ISSUER` 指向 Genet 的 `oidcProvider.issuerURL`（Genet 作为 OIDC Provider 代理企业统一身份源），取代 D-51"独立对接企业 IdP"的口径。Genet 侧硬约束决定 Argus 兜底：① 只接受 `oidcProvider.kubernetesClientID` 与 `oauth.clientID` 两个 client（secret 严格匹配），独立 client 需 Genet 侧加 `clients[]`；② ID token **不含 `groups`**，故新增 `AG_ADMIN_USERS` 用户名白名单兜底 admin，角色映射仍优先 `AG_OIDC_ROLE_CLAIM`（默认 `groups`）。Genet 补齐后 Argus 只改配置、不改代码 | §12.1、views/07、06 §6.1 |
-| **D-83** | **PAT 个人访问令牌（Agent / CLI / MCP 的机器凭据）**：企业 IdP 对普通用户无非交互签发口子（无 client_credentials / device flow，`docs/research/genet-oidc.md`），Agent 此前只能手动抠 `ag_session` Cookie。新增第三条鉴权通道：Web 登录后经 `POST /api/v1/tokens` 自助创建 `ag_pat_` 令牌（`ag_pat_` + 32B 随机，服务端只存 SHA-256 + 前 12 字符预览，**明文只显示一次**）；查库鉴权，吊销 / 过期即时生效；**角色 = 创建时会话的最终角色快照**（D-82 下 IdP 可能不带 groups、admin 走白名单，快照最终角色对两种形态都成立；角色变化需重建令牌，快照腐化由 TTL 上界兜底）；TTL 上限 `AG_PAT_MAX_TTL_DAYS`（默认 90 天）；`last_used_at` 每小时最多回写一次；admin 可全量查看与应急吊销（`/api/v1/admin/tokens*`）。**不做"永久 JWT"**——不可吊销 + claims 烤死（Genet R5 教训）；`FromRequest` 顺序 Cookie → Bearer JWT → PAT。服务间统一身份源 JWT 口径不变（那是可配 client_credentials 的服务账号，现经 Genet OIDC Provider 签发，D-82）；用户离职后 PAT 仍可用至过期 / 吊销是已接受风险（不自建账号体系，§12.1） | §12.1、views/07 §2.1/§2.5/§5.6、views/03 `api_tokens`、impl/control-plane C-2.2/C-8.2/C-10/C-11、openapi.yaml、impl/agent-integration §8/§9 |
+| **D-83** | **PAT 个人访问令牌（Agent / CLI / MCP 的机器凭据）**：企业 IdP 对普通用户无非交互签发口子（无 client_credentials / device flow，`docs/research/genet-oidc.md`），Agent 此前只能手动抠 `ag_session` Cookie。新增第三条鉴权通道：Web 登录后经 `POST /api/v1/tokens` 自助创建 `ag_pat_` 令牌（`ag_pat_` + 32B 随机，服务端只存 SHA-256 + 前 12 字符预览，**明文只显示一次**）；查库鉴权，吊销 / 过期即时生效；**角色 = 创建时会话的最终角色快照**（D-82 下 IdP 可能不带 groups、admin 走白名单，快照最终角色对两种形态都成立；角色变化需重建令牌，快照腐化由 TTL 上界兜底）；TTL 上限 `AG_PAT_MAX_TTL_DAYS`（默认 90 天）；`last_used_at` 每小时最多回写一次；admin 可全量查看与应急吊销（`/api/v1/admin/tokens*`）。**不做"永久 JWT"**——不可吊销 + claims 烤死（Genet R5 教训）；`FromRequest` 顺序 Cookie → Bearer PAT（固定前缀优先分流）→ 非 PAT JWT（仅 oidc）。服务间统一身份源 JWT 口径不变（那是可配 client_credentials 的服务账号，现经 Genet OIDC Provider 签发，D-82）；用户离职后 PAT 仍可用至过期 / 吊销是已接受风险（不自建账号体系，§12.1） | §12.1、views/07 §2.1/§2.5/§5.6、views/03 `api_tokens`、impl/control-plane C-2.2/C-8.2/C-10/C-11、openapi.yaml、impl/agent-integration §8/§9 |
 | **D-84** | **手动跳过单个 runner（含 `preparing` / `running`）**：此前一个 runner 卡住（等不到的 metrics 上报、死循环、被测服务抖动）只能取消整个 Task（C-6.1），前面跑完的结果全部作废。新增 `POST /api/v1/tasks/{id}/runners/{seq}/skip`（operator+；viewer 403）：① runner 状态机加两条边 `preparing → skipped` / `running → skipped`（Command `Skip`，与既有 `pending|queued → skipped` 同终态：释放租约、不收割 exports、写 `runner_finished` 事件）；② `status_reason` 加第三个取值 `manual_skip`（`task_runners_skipped_reason_ck` expand 阶段放宽，旧行不受影响）；③ Task 结局判定（`DecideTaskOutcome`）里 `skipped` 本就不计入 `executed`，被跳过的 runner 不影响 Task 成败；管道照常推进 `seq+1`——**即使跳过的是 `abort_task` 的 pre_check**（用户显式决定继续，是比策略更高的裁决）；④ `role: clean` 不可跳（收口动作，409 `CONFLICT detail.reason=clean_not_skippable`）；⑤ `running` / `preparing` 的先 foreground 删 Job 再落终态（与 watchdog 超时路径同款），随后到达的 Watch 回调 CAS 失败按幂等忽略；⑥ 审计 `runner.skip`（actor / task / attempt / seq / 原状态）。**不做"跳过后重跑"**：`skipped` 是终态，要重跑走整 Task retry（D-69，与 `failed` 同口径）。UI：runner 详情卡「跳过」按钮（二次确认），与「取消 Task」并列 | §7.3、views/02 §2.2（T11/T12）、views/03 §3.1（CHECK）、views/07 §5.2（skip 端点）、impl/control-plane C-5（编排）、openapi.yaml（`SkippedReason` + `skipTaskRunner`） |
 | **D-85** | **常驻 mock 换代 GPT-Zero；平台契约只留 Service 名+端口，模型名彻底解耦**：内网 0.5.0 部署两条链一起断——`mockLlm.enabled: false` 时 namespace 里没有 mock-llm 服务（runner Job `curl: (6) Could not resolve host`），部署侧只能用 `extraObjects` 手搭 gpt-zero 旁路；而 mock-deploy 预设钉死 `AG_ENDPOINT_MODEL`（旧 Go mock 的模型名 `mock-llm`、#187 换成 gpt-zero 的 `deepseek-r1`，两头都断），对端 `/models` 一对上就 `DEPLOY_FAILED: model_not_found`。裁决：① 常驻 mock 实现换代 **GPT-Zero**（上游 `Potterluo/GPT-Zero`，Apache-2.0；**镜像 `argus-mock-llm` 由 release.yml 发版期从上游仓直链构建**，ref 钉在 `deploy/docker/mock-llm-upstream.ref`——上游本就同队维护，不 fork 不 vendor、无漂移风险，参数/环境变量保持上游 `GPTZERO_*` 口径；三协议 + 真实 TTFT/TPOT/并发排队/prefix-cache/vLLM 风格 `/metrics`，SLA/压测离线可跑；镜像非 root UID 10001 与既有 securityContext 对齐；只读根文件系统补 /tmp、/data emptyDir）；② **平台契约 = Service 名 `mock-llm` + 端口 `18080`**，容器端口/探活路径（8090 + `/health`）是实现细节，走 `mockLlm.port` / `mockLlm.healthPath`，NetworkPolicy 放行跟随 Pod 端口；③ mock-deploy **不预填模型名**（1.2.3：留空 = 取 `/models` 首项，exist-deploy 镜像 1.0.1 已有该行为）——模型列表属于 mock 实现，钉任何默认值都会在换实现时断；**已填的模型名也不校验 /models**（exist-deploy 1.0.2 用户裁决 2026-12-02：不是所有服务都实现 `/models`，校验会把「服务正常、只是没这个端点」误判成 `DEPLOY_FAILED`——内网 t-20261202-7D41 即此；探测 404 按分支处置：已填 = 视为就绪 + WARN（可用性归 pre_check），未填 = 快速失败并提示填名，不白等窗口）；④ tools/mock-llm（Go）不删，职责收窄为**故障注入 fixture**（e2e `mock-llm-*` 变体 + 被测服务 chart `deploy/charts/mock-llm`），gpt-zero 无故障注入、不承接该职责；⑤ **mock-deploy 恢复独立镜像独立版本线**（`argus-runner-mock-deploy`，1.2.5 起解除 D-80「同镜像」约束）：mock 仅仅只是预填，共享镜像让两边版本互相绑架——exist-deploy 每次内容变更都牵动 mock 重发 + 内网重建 ConfigMap（1.2.3→1.2.4→1.2.5 连锁即痛点），且 mock 的预设语义（AG_MODEL_PATH 缺省）会漏进通用 runner 契约。逻辑拷贝自 exist-deploy 按预设裁剪（无 `--list-models`——那是目录服务 D-81 的职责）；行为矩阵以 exist-deploy README 为权威对齐，`registry_test` 断言镜像必须独立（防回退）。**⑤ 附带**：mock-deploy 预填 `AG_MODEL_PATH=/models/Qwen3-32B`（env 缺省 + placeholder 示例）——下游 aisbench-*/aiperf 靠它找 tokenizer 数 token，缺了会去连 HuggingFace（内网 t-20261202-13QR 的 TokenizerError 即此）；exist-deploy 同步支持 Task env `AG_MODEL_PATH` 兜底（参数优先，无声明缺省）。**不做**：把常驻 mock 的 Service 端口迁到 8090（全链引用面改动大、零收益）；给 mockLlm 块加故障注入（那是 fixture 的职责，混进来两头不讨好）；把上游代码 fork/vendor 进仓（同队维护的上游，直链钉 ref 足够，fork 只会制造第二份真相）。**配套版本闸**：runner.yaml 内容变更（含 description）必须同步升 version——Task 钉 `name@version`、retry 不重解析、同版本不同内容撞注册闸（#187 反例） | §9.1、views/06、impl/execution、deploy/docker（release.yml / build-push.ps1 / mock-llm-upstream.ref）、deploy/charts/argus `mockLlm`、skills/argus-local-dev |
 | **D-86** | **Runner /tmp emptyDir 上限可配，默认从 256Mi 放宽到 20Gi**：上限原是执行器编译期常量（`render.go` 的 `tmpSizeLimit`），chart values 的 `tmpSizeLimit` 只作用于控制面 Pod 自己的 `/tmp`，运维无法在不换二进制的情况下调整 Runner 侧。2026-12-02 SHW5：agentx runner 解 2.1GB 语料在 `/tmp` 落中间文件，9 分钟写满 256Mi，kubelet 以 `Evicted` 驱逐 Pod（`Usage of EmptyDir volume "tmp" exceeds the limit`），Task 失败。现改为 `AG_RUNNER_TMP_SIZE_LIMIT`（`internal/config` 唯一入口 → `executor.Options` → 渲染；空值回退环境变量再回默认；非法 quantity 渲染期拒绝，§3.4 口径），默认 20Gi。emptyDir 上限是写满才占用的护栏而非预留，放宽不常驻耗资源；控制面 chart 的 `tmpSizeLimit` 语义不变 | execution §2.1、views/06 §3.3、impl/control-plane.md C-11 |

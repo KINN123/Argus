@@ -1,217 +1,132 @@
 # Argus
 
-> 云原生、轻量化、AI Agent 友好的**模型评测流水线平台**（原名 TestPlane，v2.0 更名与术语对调见 [`GLOSSARY.md`](GLOSSARY.md)）。
+> 云原生、轻量化、AI Agent 友好的 **LLM 服务评测编排平台**（原名 TestPlane）。
 
-这是 Argus 的**主仓库**：契约、原型、Runner，以及控制面与 Web UI 都落在这里。
+Argus 把“部署或接入服务 → 严格串行的 Runner 管道 → 报告、日志与产物归档”串成一条可追溯流水线。仓库包含控制面、Web UI、REST API、CLI、MCP Server、Runner、Helm Chart 与设计文档；不再只是设计或原型阶段。
 
-当前处于**设计先行**阶段——先把契约与形态钉死，再按契约补实现。已经落地的几样东西不是"全部内容"，而是后续实现的**输入**：设计文档定裁决，原型定信息结构与状态谱，参考 Runner 定契约的落地样子。
+## 当前能力
 
-面向评审的两篇说明性设计文档：**[总体设计](docs/design/overall-design.md)**（平台整体形态、方案选型、技术原理与部署）与 **[Runner 设计](docs/design/runner-design.md)**（Runner 的模板、规约、注册、执行与版本，原名 `tester-design.md`）。两篇都**不新增设计裁决**（均对应 `ARCHITECTURE` v2.0）；与 `design/ARCHITECTURE.md` 冲突时以它为准。
-
-术语（Task / runner / Runner / attempt、role 四种、exports、输入文件契约、`AG_*` 资产名）以根目录 **[`GLOSSARY.md`](GLOSSARY.md)** 为准。
-
-## 进度
-
-| 部分 | 状态 | 位置 |
+| 能力 | 说明 | 入口 |
 |---|---|---|
-| 设计约束文档（系统边界 / 契约 / 语义） | ✅ 定稿（**v2.0**，Argus 更名与 Runner 化） | [`design/ARCHITECTURE.md`](design/ARCHITECTURE.md) |
-| 术语表（v1→v2 映射与命名消歧） | ✅ | [`GLOSSARY.md`](GLOSSARY.md) |
-| 可点击原型（6 个页面 + 全状态谱） | ✅ 可交互 | [`design/prototype/`](design/prototype/) |
-| 参考 Runner：endpoint-probe（Pre-Check） | ✅ 可运行（已改 v2 契约：`runner.yaml` + entry + jsonl 输入） | [`runners/endpoint-probe/`](runners/endpoint-probe/) |
-| 实际 Runner：aisbench-sla（前缀缓存 SLA 搜索） | ✅ 可运行（0.6.0：result.html 阶梯报告 + 前置校验；真实 SLA 需 ais_bench + 权重/tokenizer） | [`runners/aisbench-sla/`](runners/aisbench-sla/) |
-| 实际 Runner：agentx（长上下文 agentic 压测） | ✅ 可运行（真实压测需 1.85GB Weka 语料 + 被测服务；离线可跑 stub 冒烟） | [`runners/agentx/`](runners/agentx/) |
-| 实际 Runner：aisbench-prefix（前缀缓存性能测量 / 并发阶梯 + 命中率） | ✅ 可运行（0.1.4：kind 三点阶梯真跑通过；三观察面 json/html/csv；离线冒烟 55 项全绿） | [`runners/aisbench-prefix/`](runners/aisbench-prefix/) |
-| 实现技术方案（总览 + 三份分册） | 🟢 提案 v3（12 项决策已并入；v2 更名随代码改造对齐） | [`design/IMPLEMENTATION.md`](design/IMPLEMENTATION.md) |
-| 4+1 设计视图（场景 / 逻辑 / 数据 / 进程 / 开发 / 部署 / API） | 🟢 可开发基线（v2 修订中） | [`design/views/`](design/views/) |
-| 契约：OpenAPI 3.1 | ✅ 定稿（**v2**：`/tasks` / `/runners`，与代码一致） | [`server/api/openapi.yaml`](server/api/openapi.yaml) |
-| 控制面：API / 状态机 / 编排 / 存储 | ✅ **MVP 已实现**（v1 术语，更名改造进行中） | [`server/`](server/) |
-| Executor：K8s Job、超时与取消、日志采集 | ✅ **MVP 已实现**（真 Kind 集群跑通） | [`server/internal/executor/`](server/internal/executor/) |
-| Genet 适配：部署 / 状态查询 | 🟡 **MVP 为 mock**；v2 起全部交互由内置 service-deploy / service-clean runner 承载 | [`server/internal/genet/mocks/`](server/internal/genet/mocks/) |
-| Runner Registry：目录发现与校验 | ✅ **MVP 已实现**（启动 + 周期扫描） | [`server/internal/registry/`](server/internal/registry/) |
-| Web UI：列表 / 详情 / 报告 / 日志 / 提交 | ✅ **MVP 已实现**（6 路由） | [`web/`](web/) |
-| 部署与镜像（Kind / K8s 清单 / 镜像构建） | ✅ 可用 | [`deploy/`](deploy/) |
-| 测试：单测 / 契约测试 / 端到端 / 失败注入 | ✅ 可用 | [`tools/`](tools/)、[`scripts/e2e/`](scripts/e2e/) |
-| P1：MCP Server / CLI（`argus`）/ 跨 Task 续跑（仅外接模式）/ Task 对比 | ⬜ 之后 | 见 §14.2 |
+| Task 编排 | `deploy` 与兼容路径 `service` 二选一；Runner 严格串行，支持预检、取消、整 Task 重试和清理重放 | `server/internal/orchestrator/` |
+| 服务接入 | `genet-deploy`、`exist-deploy`、`mock-deploy`；clean 由 deploy Runner 的 `clean_runner` 声明决定 | `runners/` |
+| Runner Registry | 启动与周期扫描 `runner.yaml`，版本内容钉死；输入支持 JSONL、YAML、text | `server/internal/registry/` |
+| Kubernetes 执行 | Job 渲染、Execution Profile、共享挂载、日志与产物采集、失败观测 | `server/internal/executor/` |
+| Web 控制台 | 提交、列表、详情、报告、日志、文件与管理面；Runner 输入支持紧凑结构化编辑和展开原文编辑 | `web/` |
+| Agent 接口 | REST + SSE、`argus` CLI、13 个 MCP 工具；PAT 机器凭据与统一 RBAC | `server/cmd/argus/`、`server/internal/mcp/` |
+| 结果工作区 | `result.json/html/csv` 三选一、Runner 日志、产物清单、单文件与 zip bundle 下载 | `server/internal/report/` |
+| 部署与交付 | Helm 是受支持的生产部署形态；kustomize 清单用于本地 kind 调试 | `deploy/` |
 
-P0 的完整验收清单是 [`design/ARCHITECTURE.md`](design/ARCHITECTURE.md) §14.1（v2.0 共 18 项），上表只是按模块归了类；验收以那 18 项为准，不以本表为准。MVP 的逐项状态（做过 / mock / 未做）与偏差清单见 [`design/IMPLEMENTATION.md`](design/IMPLEMENTATION.md) §15 与 [`docs/runbook/acceptance.md`](docs/runbook/acceptance.md)。
+平台只编排和记录事实：测试算法归 Runner，资源调度归 Kubernetes/Volcano，Genet 操作由内置 deploy/clean Runner 执行。平台不替 Agent 做 Gate 判定。
 
-### 快速开始（本机 Kind，约 10 分钟）
+## 从哪篇文档开始
 
-> 下述命令按 **v2 命名**书写（控制面 `argusd`、namespace `argus`、`POST /api/v1/tasks`）；`server/`、`deploy/` 与目录更名均已落地，命令即现网命令。
+| 目的 | 文档 |
+|---|---|
+| 本地跑起来 | [本地 kind 手册](docs/runbook/local-kind.md) 或 [Helm Chart 本地验证](deploy/charts/argus/README.md#6-本地验证kind) |
+| 生产部署与 OIDC | [Helm Chart 指南](deploy/charts/argus/README.md) |
+| Agent 获取 PAT、提交 Task、取结果 | [Agent 操作手册](docs/agents/argus-playbook.md) 与站点 `/llms.txt` |
+| 开发 Runner | [Runner 开发技能](skills/argus-develop-runner/SKILL.md) 与 [endpoint-probe 示例](runners/endpoint-probe/) |
+| 理解架构与契约 | [设计阅读路径](design/views/README.md)、[ARCHITECTURE](design/ARCHITECTURE.md)、[GLOSSARY](GLOSSARY.md) |
+| 评审用说明 | [总体设计](docs/design/overall-design.md)、[Runner 设计](docs/design/runner-design.md) |
 
-前置：Docker Desktop 在跑、`kubectl` 在 PATH、Python/Go/Node 就绪。命令都在**仓库根**执行（PowerShell）。
+术语统一使用根目录 [GLOSSARY.md](GLOSSARY.md)；Task / Runner / attempt / `AG_*` 等名称不要沿用旧 v1 叫法。
+
+## 本地快速开始
+
+前置条件：Docker、kind、kubectl、Helm、PowerShell，以及构建脚本所需的工具。所有命令在仓库根目录执行。
+
+Helm + kind 的镜像构建入口：
 
 ```powershell
-# 0. 装 kind 到仓库内（.tools/ 已 gitignore）
-New-Item -ItemType Directory -Force -Path .tools | Out-Null
-Invoke-WebRequest -Uri 'https://kind.sigs.k8s.io/dl/v0.29.0/kind-windows-amd64' -OutFile '.tools\kind.exe' -UseBasicParsing
+# 构建控制面（内嵌 Web）并导入名为 argus 的 kind 集群；同时生成 values-kind.yaml 使用的 kind-local tag。
+pwsh deploy/docker/build-push.ps1 -Component server -Tag kind-local -KindCluster argus
 
-# 1. 基础设施：Kind 集群（含宿主 .data\storage → 节点 /storage-root 挂载）+ PostgreSQL 16 + 存储 PVC（argus-storage）+ RBAC
-#    kind 配置是模板（__STORAGE_HOST_PATH__ 占位符），先渲染再用；产物在 .data\ 下、不入库
-pwsh deploy\kind\render.ps1
-& .\.tools\kind.exe create cluster --config .data\kind-argus.yaml --wait 180s
-docker volume create argus-pg-data
-docker run -d --name argus-pg --restart unless-stopped `
-  -e POSTGRES_DB=argus -e POSTGRES_USER=argus -e POSTGRES_PASSWORD=argus `
-  -e TZ=Asia/Shanghai -p 5432:5432 -v argus-pg-data:/var/lib/postgresql/data postgres:16-alpine
-kubectl --context kind-argus apply -k deploy/k8s
-
-# 2. 构建镜像并灌进集群（kind 节点看不到宿主镜像库，必须 kind load）
-#    有 make 时用 `make build`；Windows 原生没有 make 时用下面几行等价命令
-pnpm --dir web install; pnpm --dir web build
-Remove-Item -Recurse -Force server\internal\webui\dist -ErrorAction SilentlyContinue
-Copy-Item -Recurse web\dist server\internal\webui\dist
-Push-Location server; $env:CGO_ENABLED=0; go build -trimpath -o ..\bin\argusd.exe ./cmd/argusd; Pop-Location
-docker build -f deploy/docker/server.Dockerfile -t argus-server:dev .
-& .\.tools\kind.exe load docker-image argus-server:dev --name argus
-
-# 3. 起控制面（启动时自动迁移；也可单独跑 migrate Job，见 runbook）
-kubectl --context kind-argus apply -k deploy/overlays/with-control-plane
-kubectl --context kind-argus -n argus scale deploy/argusd --replicas=1
-kubectl --context kind-argus -n argus rollout status deploy/argusd --timeout=180s
-
-# 4. 被测服务（mock LLM 顶替）+ 提交第一个 Task
-kubectl --context kind-argus apply -f scripts/e2e/kind/mock-llm.yaml
-kubectl --context kind-argus -n argus port-forward svc/argus 8080:8080   # 另开一个终端跑下面的提交
-
-#    提交体是嵌套 task: 结构：deploy（部署模式）与 service（外接模式）二选一；
-#    每个 runner 一个输入框（input 为输入原文，jsonl），平台校验后落盘传入。
-#    本例走外接模式：不写 deploy → 无 service-deploy / service-clean，只探活。
-$manifest = @'
-task:
-  name: smoke
-  service:
-    url: http://mock-llm.argus.svc:18080/v1
-    model_name: mock-llm
-    model_path: /models/mock-llm
-  precheck: auto
-  runners:
-    - name: probe
-      runner: endpoint-probe
-      version: "1.0.0"
-      execution: { profile: k8s-npu }
-      input: |
-        {"wait_timeout_seconds":60,"retry_interval_seconds":15,"max_tokens":1,"stream":true}
-'@
-curl -sS -X POST http://127.0.0.1:8080/api/v1/tasks -H 'Content-Type: application/yaml' --data-binary $manifest
+# 需要内置 GPT-Zero mock 服务时再构建 mock 镜像。
+pwsh deploy/docker/build-push.ps1 -Component mockllm -Tag kind-local -KindCluster argus
 ```
 
-**判据**：`kubectl -n argus get pods` 里 `argusd-*` 是 `1/1 Running`；
-`/healthz` 与 `/readyz` 都返回 `ok`；Task 从 `queued` 走到 `succeeded`，两个 runner（pre_check 注入的 endpoint-probe + probe）都成功。
+随后按 [Helm Chart 本地验证](deploy/charts/argus/README.md#6-本地验证kind) 创建数据库与 Secret、安装 `values-kind.yaml`。如果调试的是 `deploy/k8s` kustomize 清单，则改走 [本地 kind 手册](docs/runbook/local-kind.md) 的专用镜像标签与 apply 流程；**两种安装方式不要混在同一 namespace**。
 
-改了代码之后重灌集群是**五步**（构建 → load → apply → scale → 验健康），顺序不能换，见
-[`docs/runbook/local-kind.md`](docs/runbook/local-kind.md) §0；排障、ConfigMap 必填项、常见坑也在那里。
-P0 验收的逐项状态（做过 / mock / 未做 + 证据）见 [`docs/runbook/acceptance.md`](docs/runbook/acceptance.md)。
+安装完成后端口转发并验证：
 
-## 目录
+```bash
+kubectl --context kind-argus -n argus-helm port-forward svc/argus 8080:8080
+curl -sS http://127.0.0.1:8080/healthz
+curl -sS http://127.0.0.1:8080/readyz
+curl -sS http://127.0.0.1:8080/api/v1/me -H 'Authorization: Bearer dev'
+```
+
+`Bearer dev` 只适用于 chart 的本地 `AG_AUTH_MODE=dev` 配置，且 dev 模式下身份都是 admin；不要用于共享或生产环境。
+
+## 给 Agent / CLI / MCP 使用
+
+OIDC 生产部署中，用户登录 Web 后可在顶栏用户菜单的「访问令牌」里创建 `ag_pat_…` PAT。明文只显示一次；写操作至少需要 `operator` 角色。Agent 不应索取浏览器 Cookie。
+
+```bash
+export AG_BASE_URL='https://<argus-host>'
+# AG_TOKEN 由用户通过安全渠道注入。
+argus runners
+argus submit -f task.yaml --json
+argus wait "$TASK_ID" --follow
+```
+
+REST 前缀是 `/api/v1`，静态机器入口为 `/openapi.yaml` 与 `/llms.txt`。详细的密钥区分、Manifest、SSE、错误处理和产物下载见 [Agent 操作手册](docs/agents/argus-playbook.md)。
+
+> Genet Open API Key 不是 Argus PAT。Genet Runner 的 `GENET_API_KEY` 要在 Task 级 `secrets` 中填 **Secret 引用名**，不要把 `gk_…` 明文写进 Manifest。
+
+## Runner 契约速览
+
+一个 Runner 一个目录，最少包含 `runner.yaml` 与 entry：
 
 ```text
-design/               设计文档与可点击原型（已有）
-  ARCHITECTURE.md     设计裁决集合（v2.0，唯一裁决来源）
-  IMPLEMENTATION.md   实现技术方案：选型 / 模块 / 交付路线 / 待拍板项
-  impl/               实现分册：控制面、执行层、Web 与交付
-  views/              4+1 设计视图：用例、逻辑、数据、进程、开发、部署、API
-  prototype/          单文件原型 + 渲染截图 + 自托管字体
-
-docs/design/          评审用说明文（不新增裁决，对应 ARCHITECTURE v2.0）
-  overall-design.md   总体设计
-  runner-design.md    Runner 设计（原 tester-design.md）
-
-GLOSSARY.md           术语表：v2 术语定义、v1→v2 映射与命名消歧
-
-runners/              Runner 实现，一个目录一个 Runner
-  endpoint-probe/     Pre-Check；契约的参考实现，也是新 Runner 的模板
-  aisbench-sla/       实际 Runner：前缀缓存 SLA 搜索（最大并发 / 最高吞吐）；
-                      构建上下文 = Runner 目录（与发版矩阵一致）
-  agentx/             实际 Runner：长上下文 agentic 压测（Weka 真实 trace 回放）；
-                      同样以 Runner 目录为构建上下文
-  aisbench-prefix/    实际 Runner：前缀缓存性能测量（并发阶梯 + 命中率）；
-                      vendored aisbench_auto_tools_prefix，自打多架构镜像
-
-server/               控制面（API / 状态机 / 编排 / 存储；MVP 已实现）
-  cmd/argus/          P1：Agent 亲和 CLI（submit / status / logs / clean，子命令式）
-  internal/mcp/       P1：MCP Server（stdio + JSON-RPC 2.0）
-web/                  Web UI，按 design/prototype 落地（MVP 已实现）
-deploy/               镜像构建、K8s 清单、配置（helm chart 已更名 deploy/charts/argus/）
+runners/<name>/
+  runner.yaml        # role / version / entry / input_format / parameters / env / exports / consumes
+  run.sh             # 示例入口；实际文件名由 runner.yaml.entry 指定
+  build/Dockerfile   # 需要独立发布镜像时提供
+  run-local.sh       # 可选的本地联调入口
 ```
 
-> 目录与二进制更名（`testers/` → `runners/`、`cmd/testplaned` → `cmd/argusd`、`cmd/tpctl` → `cmd/argus`）已落地；本表与上面的进度表已同步为实际路径。
+关键规则：
 
-## 接口
+- `entry` 是 exec form 数组，平台不经 shell、不追加 argv；业务输入走 `AG_PARAMS_FILE`。
+- JSONL 每行一个完整 JSON 对象，平台按 `parameters` 校验类型与 required；YAML/text 只做相应语法检查，语义归 Runner。
+- 平台注入 `AG_TASK_ID`、`AG_ATTEMPT`、`AG_RUNNER_SEQ`、`AG_OUTPUT_DIR` 等环境变量；服务公共参数由 deploy/service 一处导出。
+- 结果写入 `AG_OUTPUT_DIR`，`result.json`、`result.html`、`result.csv` 至少有一个且非空；可另写 `raw/`、`logs/`、`exports.env`。
+- 任何 Runner 内容变化都要提升 `runner.yaml.version`；同一 `name@version` 不允许指向不同内容。
+- 用户 Runner 只能声明 `test` / `pre_check`；`deploy` / `clean` 仅内置。
 
-- API 前缀 `/api/v1`（Web 控制台调用的全部资源都在这下面；v2 资源路径为 `/tasks` / `/runners`，见 ARCHITECTURE D-73）
-- 元信息 `/api/v1/meta`
-- 健康检查 `/healthz`（不带版本前缀，供探针使用）
+完整规范以 [ARCHITECTURE](design/ARCHITECTURE.md) 和 [执行层方案](design/impl/execution.md) 为准。
 
-页面上不再有全局页脚展示这些入口：技术前缀属于部署与联调信息，放进本文档即可。
-
-## 设计文档：约束，不是需求
-
-[`design/ARCHITECTURE.md`](design/ARCHITECTURE.md) 是**设计裁决**的集合：
-
-- 写的是裁决（必须 / 不得 / 应该 / 可以），不是背景论证与用户画像；
-- 与实现冲突时**以文档为准**；确需变更时按 §15 追加裁决条目、升版本号并记录，不做静默修改；
-- 显式列出 Non-Goals（§13），防止实现蔓延。
-
-它曾以 `PRD.md` 命名，现已停用——需求类文档另行维护，不用设计文档代替需求基线。
-
-## 原型：双击就能看
-
-无需构建、无需服务器、无需联网：
+## 仓库结构
 
 ```text
-双击 design/prototype/index.html
+server/
+  api/openapi.yaml   唯一机读 API 契约
+  cmd/argusd/        控制面二进制
+  cmd/argus/         CLI 与内嵌 MCP Server
+  internal/          API、编排、执行、Registry、MCP、存储与报告
+web/                 Web UI；public/llms.txt 是 Agent 入口
+runners/             内置与评测 Runner，一个目录一个 Runner
+deploy/              Docker、Helm Chart、kind/kustomize 清单
+design/              架构裁决、4+1 视图与实现方案
+docs/                操作手册、Agent 指南、runbook 与评审说明
+skills/              提交 Task、开发 Runner、本地环境、发版的操作技能
+tools/               契约检查与测试工具
+scripts/             开发、E2E 与维护者自动化脚本
 ```
 
-- 单文件 HTML + vanilla JS，数据是 mock，刷新即还原；
-- 覆盖 6 个页面与完整状态谱：成功 / 失败（含部分失败） / 服务不可用 / 执行中 / 已取消 / 外接模式跑已有服务；
-- 截图在 [`design/prototype/screenshots/`](design/prototype/screenshots/)，设计说明在 [`design/prototype/README.md`](design/prototype/README.md)；
-- 字体自托管（`assets/fonts/`），离线也不回落系统字体。
+## 设计与契约纪律
 
-原型是**实现 Web UI 时的参照物**，不是可交付的产品——它没有后端、不做校验、所有操作只改内存。
-
-## Runner：契约的参考实现
-
-[`runners/endpoint-probe/`](runners/endpoint-probe/) 既是可用的 Pre-Check Runner，也是新 Runner 的模板：
-
-- 平台只认 `runner.yaml` + entry（`runner.yaml.entry` 以 exec form 声明，文件名不限），通过**输入文件 + 环境变量**调它，不关心内部怎么实现；argv 恒空，业务参数在 `input`（jsonl）里，公共参数走 `AG_SERVED_*` 注入；
-- 输出统一落 `/workspace/output`：产物**三选一**（`result.json` / `result.html` / `result.csv` 至少其一，由 Runner 决定，不强求 `result.json`，D-74）+ 可选 `exports.env`（平台收割注入下游）+ `raw/`、`logs/`；
-- 不依赖平台也能跑：`docker run <image> <entry> --params-file ... --url ...`，或本地 `./run-local.sh`（只 run 不 build）。
-
-新 Runner 从复制这个目录开始，改 `runner.yaml` 与 entry 即可；`role: deploy` / `role: clean` 仅内置（service-deploy / service-clean），用户注册会被拒绝。
-
-细节见[该目录的 README](runners/endpoint-probe/README.md)。
-
-## 实现阶段不能"顺手优化"的几条
-
-这些在文档里已经钉死，实现时最容易想当然地违反：
-
-| 约束 | 出处 |
-|---|---|
-| 公共参数（`AG_SERVED_URL` / `AG_SERVED_MODEL_NAME` / `AG_MODEL_PATH`）只从 `deploy` XOR `service` 一处来，恒由平台以环境变量注入；Runner 的输入文件与 `parameters` 里不得出现它们 | §5.4.1 |
-| 业务输入走**输入文件**（`AG_PARAMS_FILE`），平台对 jsonl 做**词法 + 结构校验**（类型 + required，报错带行号）后原样落盘；entry 由 yaml 声明、**argv 恒空**，语义归 Runner | §5.2–§5.4 |
-| Task 内 runner **严格串行**（线性管道）；**没有** `DEPLOYING` / `CLEANUP` / `PRECHECK` 平台阶段，部署排队可见性由 `deploy-state.json` 承载 | §7.4、§9.1 |
-| **runner 级不做平台重试**；重试 = 整 Task 新 attempt 全量重跑，**含 fresh deploy**（不得复用上次已部署服务） | §7.8 |
-| deploy / clean 是**内置 runner**（自动配对注入，用户不可注册不可手动添加）；clean 是 **finally 语义**，失败只打 `cleanup_failed`，泄漏用 `argus clean --task` 重放 | §9.1、§7.6、§9.3 |
-| `SKIPPED`（没跑）与 `FAILED`（跑了但失败）严格区分，不混用 | §7.1 |
-| test / pre_check 产物是**三选一**（`result.json` / `result.html` / `result.csv` 至少其一，不强求 `result.json`）；`RESULT_MISSING` = 三者全缺，`RESULT_INVALID` 仅在 `result.json` 产出但不合法时适用 | §5.3、D-74 |
-| 日志按 Pod 采集、与 Pod 生命周期解耦；测试期间日志还在长 | §8.6 |
-| 只有 K8s 一种 Executor，不做 SSH / Docker 执行后端 | §6.4、§13.1 |
-| 平台只产出事实，**不做 Gate 判定**、不替 Agent 下结论 | §13.1 |
-| **禁止**对 Genet 管理的资源设置指向 runner Job 的 K8s ownerReferences——进程生命周期 ≠ 资源生命周期 | §9.3 |
-| 契约字段（附录 A/B/C）变更属破坏性变更，必须升 `schema_version` 并给兼容期（v2 已升 2.0） | §15 |
-
-## 不属于 Argus 的部分
-
-部署归 Genet（Argus 连 Genet 调用都交给内置 service-deploy / service-clean runner），调度与执行归 K8s / Volcano，测试算法归 AISBench / EvalScope——平台只编排、只记录事实。完整 Non-Goals 见 §13。
+- [ARCHITECTURE.md](design/ARCHITECTURE.md) 记录设计裁决；[design/views/](design/views/) 给出状态机、数据、API 等细化视图；[design/impl/](design/impl/) 记录实现方案。
+- 状态机、数据表和 API 变更必须同步对应设计文档与 `server/api/openapi.yaml`。
+- `web/public/openapi.yaml` 是构建时分发副本，由 `make sync-spec` 从唯一契约同步，不单独维护。
+- 历史 release、research 与验收快照用于记录当时证据，不代表当前能力；当前使用入口以本 README 和通用 runbook 为准。
 
 ## 协作
 
-> ✅ `main` 已开分支保护：只能走 PR、线性历史、管理员也不能直推；另有 agent 自动评审（见 `docs/agents/pr-review.md`）。
+所有改动走分支 + PR，不直接推送 `main`。流程、检查项与合入方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
-流程见 [`CONTRIBUTING.md`](CONTRIBUTING.md)：所有改动走 PR，`main` 只接受 **squash / rebase** 合入（merge commit 已关闭），合并后源分支自动删除。
-
-- 文档改动请在 PR 描述里指出对应章节号（如 §6.7）；涉及术语先对 [`GLOSSARY.md`](GLOSSARY.md)；
-- 实现 PR 请在描述里对应到 §14.1 的验收项；
-- 不要提交运行产物、日志与任何凭据（见 `.gitignore`）；
-- 脚本与 Dockerfile 强制 LF（见 `.gitattributes`）。
+- 文档 PR 说明对应的当前行为或设计章节；不要混入无关格式化。
+- 通用文档不得写死个人绝对路径、临时任务 ID、本机密钥 preview 或某台机器的现场状态。
+- 不提交运行产物、日志、凭据与临时文件；脚本和 Dockerfile 使用 LF。

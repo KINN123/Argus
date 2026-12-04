@@ -41,20 +41,18 @@ git switch -c docs/workflow main
 - 评审意见必须先 **resolve** 才能合；
 - CI 的必需检查项在 [`ci.yml`](.github/workflows/ci.yml) 落地后启用（见该文件里的 job `name`）。
 
-## 自动评审
+## 可选：维护者本机自动评审
 
-每 15 分钟轮询一次打开的 PR，有新提交就起一个独立 agent 按
-[`docs/agents/pr-review.md`](docs/agents/pr-review.md) 评审，把意见贴成 PR 评论，
-并给 head 打一个 `agent-review` 的 commit status。
+维护者可选择在本机运行 `scripts/agents/pr-review-dispatch.ps1`，按 head SHA 去重评审打开的 PR，把意见贴成 PR 评论，并给 head 打一个 `agent-review` 的 commit status。**这只是可选的维护者自动化，不是所有贡献者的要求**；正常提 PR 不需要安装 headless agent、配置模型凭据或运行轮询。
+
+评审标准、完整 rubric 的传递方式、隔离 worktree 和可替换的 `-AgentCmd` 见专门文档 [`docs/agents/pr-review.md`](docs/agents/pr-review.md)。
 
 ```bash
 pwsh scripts/agents/pr-review-dispatch.ps1 -DryRun   # 看会评哪几张
 pwsh scripts/agents/pr-review-dispatch.ps1           # 立刻评一轮
 ```
 
-> 机制说明：GitHub 的 webhook 打不到本机，所以用「定时轮询 + 按 head SHA 去重」代替
-> webhook；语义相同——同一份提交只评一次。评审需要模型凭据，若 headless profile 里没有
-> （`MISSING_CREDENTIAL`），任务会落到 `.data/pr-review/pending/`，由有凭据的会话接手。
+脚本每次执行一轮。维护者如需持续运行，可自行配置每 15 分钟定时轮询，用「轮询 + 按 head SHA 去重」代替本机接收 webhook；同一份提交只评一次。默认 `dsh --profile headless -` 缺少模型凭据（`MISSING_CREDENTIAL`）时，任务会落到 `.data/pr-review/pending/`，由有凭据的会话接手。
 
 ## 不要提交
 

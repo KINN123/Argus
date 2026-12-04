@@ -171,7 +171,7 @@ sequenceDiagram
   Note over I,DB: 终态后由 report.writer 异步生成 runner report；串行放行 seq+1
 ```
 
-要点：**Job 创建在事务外**（C-2.5），失败走 `preparing→failed`（`IMAGE_PULL_FAILED` / `MOUNT_UNAVAILABLE` / `EXECUTOR_UNAVAILABLE`）；**没有重试回路**（v2 取消 `retry_on`，`FAILED` 是终态，§7.8）。**租约释放与终态同事务**（C-4.3，仅外接模式），否则崩溃会泄漏槽位。
+要点：**Job 创建在事务外**（C-2.5）。提交/创建 API 失败按 `EXECUTOR_UNAVAILABLE` 等平台错误处理；`IMAGE_PULL_FAILED` 与 `MOUNT_UNAVAILABLE` 是创建后的 Pod 运行期观测，不是建 Job 前的 PVC 预检。终态走 `preparing/running→failed`，**没有 runner 级重试回路**（§7.8）。**租约释放与终态同事务**（C-4.3，仅外接模式），否则崩溃会泄漏槽位。
 
 ### 2.3 取消与自然结束的竞态（含部署排队期取消）
 

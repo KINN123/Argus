@@ -1,4 +1,4 @@
-# service-clean：服务拆除（内置 clean Runner）
+# genet-clean：服务拆除（内置 clean Runner）
 
 回答一个二值问题：**这个 release 真的拆干净了吗？** 它是部署模式管道的最后一环（finally
 语义，§7.6）：成功/失败/取消/超时四条路径都会被排程执行；失败不改 Task 终态，只记
@@ -13,7 +13,7 @@
 ## 目录结构
 
 ```text
-service-clean/
+genet-clean/
 ├── runner.yaml               # 唯一权威：元数据 + entry + input_format: jsonl + consumes + env 声明
 ├── run.sh                    # 唯一执行入口（平台调它，独立运行也跑它）
 ├── build/
@@ -79,23 +79,25 @@ docker run --rm \
   -e AG_DEPLOY_REF=argus-svc/arg-9f3a1c2b7d40 \
   -e AG_OUTPUT_DIR=/workspace/output \
   -v /tmp/out:/workspace/output \
-  registry.dev.huawei.com/argus/service-clean:1.0.0
+  ghcr.io/ucm-system/argus-runner-genet-clean:<version>
 # 或便捷脚本：
-AG_GENET_BASE_URL=... GENET_API_KEY=... AG_DEPLOY_REF=argus-svc/arg-... ./run-local.sh
+AG_GENET_BASE_URL=... GENET_API_KEY=... AG_DEPLOY_REF=argus-svc/arg-... \
+IMAGE=ghcr.io/ucm-system/argus-runner-genet-clean:<version> ./run-local.sh
 ```
 
 ## 构建（只发生在 CI）
 
 ```bash
-cd runners/service-clean
-docker build -f build/Dockerfile -t registry.dev.huawei.com/argus/service-clean:1.0.0 .
-# 本地联调 tag：docker build -f build/Dockerfile -t argus-service-clean:dev .
+cd runners/genet-clean
+# <version> 与 runner.yaml.version 一致；正式推送由 .github/workflows/runner.yml 完成
+docker build -f build/Dockerfile -t ghcr.io/ucm-system/argus-runner-genet-clean:<version> .
+# 本地联调 tag：docker build -f build/Dockerfile -t argus-runner-genet-clean:dev .
 ```
 
 ## 本地冒烟（不需要集群）
 
 ```bash
-bash runners/service-clean/tests/run_tests.sh
+bash runners/genet-clean/tests/run_tests.sh
 ```
 
 覆盖任务验收三条路径 + 幂等补充：已干净（fallback + DELETE 404 → exit 0）/ 需删除

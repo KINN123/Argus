@@ -51,8 +51,8 @@ info:
       `POST /api/v1/tokens` 自助创建，明文只显示一次、服务端只存 SHA-256；查库鉴权（吊销 / 过期
       即时生效，TTL 上限 90 天）；同一套 RBAC，免 CSRF（07 §2.5）。
     - Web UI：OIDC authorization code + PKCE 或 OAuth2 授权码（无 discovery 的企业 IdP）→ 会话 Cookie；
-      写操作要求 `X-CSRF-Token`（双提交，值来自 `GET /api/v1/me`）。`AG_AUTH_MODE=oauth2` 只接受这条
-      通道，Bearer 一律 401（本地无 JWKS 可验签）。
+      写操作要求 `X-CSRF-Token`（双提交，值来自 `GET /api/v1/me`）。`AG_AUTH_MODE=oauth2` 也接受上述
+      `ag_pat_…` PAT；没有 JWKS，因此非 PAT 的 Bearer JWT 会返回 401。
     - 无匿名端点，`/healthz`、`/readyz` 除外（07 §2.1）。开发模式是服务端开关（`AG_AUTH_MODE=dev`，C-10），
       不是请求头，故不建模。
     - RBAC：`viewer` 读、`operator` 提交/取消/重试、`admin` 另加维护类操作（07 §2.2）；未命中角色映射
@@ -129,7 +129,7 @@ tags:
 
 security:
   # 凭据多选一（按模式）：Cookie 会话（浏览器）；JWT 服务账号（07 §2.1）；ag_pat_ PAT（D-83，
-  # Agent / CLI / MCP）；RBAC 同一套。例外：AG_AUTH_MODE=oauth2 只接受 Cookie（没有 JWKS 可验签 Bearer）。
+  # Agent / CLI / MCP）；RBAC 同一套。oauth2 没有 JWKS，只拒绝非 PAT 的 Bearer JWT，仍接受 Cookie 与 PAT。
   - bearerAuth: []
   - cookieAuth: []
 
@@ -725,8 +725,9 @@ paths:
         07 §8、ARCHITECTURE §7.8（D-69）：重试 = 整 Task 新 attempt，**全量重跑**，含重新部署（fresh deploy）；
         runner 级平台重试不存在（v1 的 runner 级 retry 端点已删除）。
 
-        前置为 **Task 终态**（`succeeded` / `failed` / `service_unavailable` / `canceled`）且 attempt 数未达上限
+        前置为 **Task 已终态且非 canceled**（`succeeded` / `failed` / `service_unavailable`）且 attempt 数未达上限
         （平台配置，默认 3，§12.7）；正在执行返回 409 `CONFLICT`；达到上限返回 409 `ATTEMPT_EXHAUSTED`。
+        `canceled` 是终局，不可重试（02 R9、§7.6）。
 
         行为：
         - `task_attempts` 追加一行：`attempt_no = current_attempt + 1`、`trigger='retry'`（历史 attempt 不覆盖）；
@@ -3164,8 +3165,8 @@ components:
            `iss` 严格匹配、`exp/nbf` 容差 60s；claims 里的 groups 经 `AG_ROLE_MAP` 映射成
            角色（未命中默认 `operator`；`*` 为“未命中者一律”通配），与浏览器会话走**同一套** RBAC。
            服务间调用（Jenkins/Agent/CLI）用这种方式，不需要 CSRF 头。
-           **`AG_AUTH_MODE=oauth2` 不支持 Bearer**（本地没有 JWKS）：携带 Bearer 返回 401
-           `UNAUTHENTICATED`，错误消息明确“oauth2 模式只支持浏览器会话 Cookie”。
+           **`AG_AUTH_MODE=oauth2` 不支持这种 JWT**（本地没有 JWKS）：非 PAT 的 Bearer JWT 返回 401
+           `UNAUTHENTICATED`；下述 `ag_pat_…` PAT 仍按哈希查库鉴权，可以使用。
         2) 平台自签 **PAT**（`ag_pat_` 前缀，Agent / CLI / MCP，D-83）：Web 登录后经
            `POST /api/v1/tokens` 自助创建，按哈希查库鉴权（吊销 / 过期即时生效），角色 =
            **创建时会话的最终角色快照**（兼容 D-82 白名单 admin）；同一套 RBAC，同样不需要 CSRF 头。
@@ -5399,7 +5400,7 @@ components:
         image:
           type: string
           description: 镜像引用（tag 或 digest 均可）；平台不解析、不限制形态（§5.6）
-          example: registry.dev.huawei.com/argus/aisbench-perf:1.0.0
+          example: ghcr.io/ucm-system/argus-runner-aisbench-perf:1.0.0
         resources:
           $ref: '#/components/schemas/ResourceRequest'
         concurrency:

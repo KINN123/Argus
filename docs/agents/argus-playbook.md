@@ -5,16 +5,41 @@
 > `GLOSSARY.md`（术语与 v1→v2 映射）、`design/ARCHITECTURE.md`（附录 A result.json / 附录 D 错误码）。
 > **Agent 没有特权路径**——与 Web UI / CLI 走同一套 REST 与鉴权（ARCHITECTURE §11.5）。
 >
-> 所有 curl 示例假定：`$API` 是控制面地址（默认 `http://127.0.0.1:8080`）、`$TOKEN` 是 Bearer 令牌
-> （dev 鉴权口径：`Authorization: Bearer <subject>`，subject 即用户名）。
-> 每个步骤末尾给出对应的 MCP 工具与 `argus` CLI 子命令。
->
-> **生产如何拿 `$TOKEN`（D-83，PAT）**：不要抠 `ag_session` Cookie——那是浏览器会话（8h、写操作还要 CSRF）。
-> 让用户在 Web 顶栏用户下拉的「访问令牌」入口创建 PAT：`POST /api/v1/tokens` 体 `{"name":"laptop-agent"}`，
-> 201 应答里的 `token` 字段（`ag_pat_…`）**只出现一次**，随后注入 `export AG_TOKEN=ag_pat_…`（或 CLI `--token`）。
-> 令牌可随时吊销（`DELETE /api/v1/tokens/{id}`），TTL 上限 90 天；到期 / 401 时重新创建一把即可。
+> 所有 curl 示例假定：`$API` 是控制面地址（对应 CLI 的 `AG_BASE_URL`）、`$TOKEN` 是 Bearer 令牌
+> （对应 CLI 的 `AG_TOKEN`）。每个步骤末尾给出对应的 MCP 工具与 `argus` CLI 子命令。
 
-## 0. 自举入口
+## 0. 先向用户确认地址与密钥
+
+**OIDC 生产部署（D-83，PAT）**：告诉用户登录 Argus Web，在顶栏用户下拉的「访问令牌」入口创建 PAT。
+201 应答里的 `token` 字段（`ag_pat_…`）**只出现一次**，之后只能看到 preview；让用户立即把它安全注入
+`AG_TOKEN`，或通过自己的 Secret 管理工具提供给 CLI `--token`。令牌可随时吊销，TTL 上限默认 90 天。
+提交、取消、重试等写操作至少需要 `operator`；`viewer` 只能读。Bearer 调用不需要 CSRF 头。
+
+- 401：检查控制面地址、令牌完整性、过期与吊销状态；不要原样重试。
+- 403：检查用户角色；需要写操作时请用户换用具备 `operator` 及以上角色的账号创建令牌。
+- 不要抠 `ag_session` Cookie：它是浏览器会话，写操作还要 CSRF，不是应交给 Agent 的机器凭据。
+- `AG_AUTH_MODE=oauth2` 的部署目前不一定在 Web 显示 PAT 入口。请让管理员/维护者协助，通过用户已登录会话与
+  CSRF 流程调用 `POST /api/v1/tokens`；不要索取 Cookie。OAuth2 只额外接受 PAT，不接受非 PAT 的 Bearer JWT。
+- 本地开发只有服务端明确为 `AG_AUTH_MODE=dev` 时，才可使用 `Authorization: Bearer <subject>`（常见默认值
+  `dev`）。dev subject 不是 PAT，dev 模式也不消费 PAT。
+
+**Runner 所需密钥不是 Argus PAT**：
+
+| 用途 | 怎么配置 | 不要做什么 |
+|---|---|---|
+| Genet 部署/拆除 | 让用户提供已登记的 Secret 引用名，Task 级 `secrets` 写 `GENET_API_KEY: <secret-reference>` | 不要把 `gk_…` 明文写进 Manifest，也不要拿 Argus PAT 代替 |
+| 已有服务鉴权 | 按 Runner `env` 声明，在 Task `secrets` 中给 `ENDPOINT_API_KEY` 等配置引用名 | 不在 input、日志或对话中回显 Secret 值 |
+| OIDC/Session/控制面观测 | `AG_OIDC_CLIENT_SECRET`、`AG_SESSION_KEY`、控制面观测用 `AG_GENET_API_KEY` 由部署管理员配置 | 不要把它们当普通 Agent 用户令牌 |
+
+CLI 全局选项放在子命令之前；通常直接设置环境变量最简洁：
+
+```bash
+export AG_BASE_URL="$API"
+# AG_TOKEN 由用户通过安全渠道注入，不要在命令记录里打印它。
+argus status "$TASK_ID" --json
+```
+
+## 0.1 自举入口
 
 | 入口 | 地址 | 用途 |
 |---|---|---|
@@ -60,42 +85,49 @@ MCP：`argus_list_runners`。CLI：`argus runners`。
 **没有** `args`（argv 恒空）、**没有** runner 级 `retry`（D-69）、**没有** `cleanup.policy`（D-70）。
 
 ```yaml
-# task.yaml —— 部署模式（deploy XOR service）
+# task.yaml —— Genet 部署模式。runner/version 必须用第 1 步发现的已登记值替换。
 task:
   name: qwen3-32b-daily
   deploy:
-    provider: genet
-    spec: |
+    runner: genet-deploy
+    version: "<genet-deploy-version>"
+    input: |
+      replicaCount: 1
       model: Qwen3-32B
-      replicas: 1
-      resources: { gpu: 8 }
+      model_path: /models/Qwen3-32B
+      package_type: stack
   precheck: auto          # auto（默认）/ off / 显式对象（C-5.2）
   env:
+    AG_GENET_BASE_URL: http://genet-backend.genet.svc:8080
     LOG_LEVEL: info
   secrets:
-    ENDPOINT_API_KEY: endpoint/prod-qwen   # 只填引用名，永不回显（C-10）
+    GENET_API_KEY: <genet-secret-reference>  # 只填引用名，永不回显（C-10）
   runners:
     - name: accuracy-dataset-a
-      runner: aisbench-acc
-      version: 1.0.0
-      execution:
-        profile: k8s-npu
-      on_failure: continue
-      input: |
-        {"dataset":"/data/dataset-a","limit":100}
-    - name: performance-sweep
-      runner: aisbench-perf
-      version: 1.0.0
+      runner: <discovered-test-runner>
+      version: "<discovered-version>"
       execution:
         profile: k8s-npu
       on_failure: abort_task
-      timeout_seconds: 14400
       input: |
-        {"input":512,"output":128,"concurrency":1}
-        {"input":512,"output":128,"concurrency":4}
+        {"dataset":"/data/dataset-a","limit":100}
 ```
 
-外接模式（不部署，已有服务直接测）：把 `deploy` 换成
+`deploy` 当前是 `runner/version/input`，不是旧版 `provider/spec`。`genet-deploy` 声明了
+`clean_runner: genet-clean`，所以平台会自动注入 clean；`exist-deploy` / `mock-deploy` 没有可拆除资源，
+不声明 clean Runner，静态 `service` 也不会注入 clean。
+
+已有服务接入（不部署）推荐使用 `exist-deploy`：
+
+```yaml
+  deploy:
+    runner: exist-deploy
+    version: "<exist-deploy-version>"
+    input: |
+      {"url":"http://10.0.0.10:8000/v1","model_name":"Qwen3-32B","model_path":"/models/Qwen3-32B"}
+```
+
+兼容路径 `service` 仍可使用，但新提交优先上面的显式 `deploy`：
 
 ```yaml
   service:
@@ -173,7 +205,7 @@ curl -N "$API/api/v1/tasks/$TASK_ID/events" \
 - 只发状态事实，不发日志正文、不发凭据（C-9.1）；日志走第 5 步的独立端点。
 - JSON 形态补齐：`GET /api/v1/tasks/{id}/events/history?since_seq=<seq>&limit=200`（≤1000）。
 
-MCP：`argus_wait_task`（SSE 优先、自动降级轮询，返回 `success|failed|canceled|timeout`，timeout 不是错误）。CLI：`argus wait --task-id $TASK_ID`。
+MCP：`argus_wait_task`（SSE 优先、自动降级轮询，返回 `success|failed|canceled|timeout`，timeout 不是错误）。CLI：`argus wait "$TASK_ID" --follow`。
 
 ## 5. 取结果
 
@@ -186,16 +218,18 @@ curl -sS "$API/api/v1/tasks/$TASK_ID/report.md"  -H "Authorization: Bearer $TOKE
 curl -OJ "$API/api/v1/tasks/$TASK_ID/bundle"     -H "Authorization: Bearer $TOKEN"
 ```
 
-细粒度（按 runner 定位，键 `(task_id, attempt_no, seq)`）：
+细粒度定位 runner 执行时用 `(task_id, attempt_no, seq)`；下载产物则使用 artifacts 清单实际返回的路径，二者不要混用：
 
 ```bash
 # runner 日志（text/plain；?stream=stdout|stderr，offset/limit 翻页，响应头 X-Log-Offset 续读）
 curl -sS "$API/api/v1/tasks/$TASK_ID/attempts/1/runners/3/logs?stream=stdout&limit=65536" -H "Authorization: Bearer $TOKEN"
 # runner 的 result.json（产物三选一 D-74：只产出 html/csv 时本端点 404，detail.produced[] 列实际产物）
 curl -sS "$API/api/v1/tasks/$TASK_ID/attempts/1/runners/3/result" -H "Authorization: Bearer $TOKEN"
-# runner / Task 级产物清单与文件下载
+# Task / runner 级产物清单
+curl -sS "$API/api/v1/tasks/$TASK_ID/artifacts" -H "Authorization: Bearer $TOKEN"
 curl -sS "$API/api/v1/tasks/$TASK_ID/attempts/1/runners/3/artifacts" -H "Authorization: Bearer $TOKEN"
-curl -OJ "$API/api/v1/tasks/$TASK_ID/files?path=attempts/1/runners/3/raw/perf.xlsx" -H "Authorization: Bearer $TOKEN"
+# 将清单返回的 Task 目录相对 path 原样传给 files；不要手工拼旧 attempts/... 路径。
+curl -OJ "$API/api/v1/tasks/$TASK_ID/files?path=<artifact.path>" -H "Authorization: Bearer $TOKEN"
 ```
 
 `result.json` 是附录 A schema 2.0：`schema_version / task_id / attempt_no / runner_seq / runner / status / metrics` 必填；
@@ -220,7 +254,7 @@ curl -sS -X POST "$API/api/v1/tasks/$TASK_ID/cancel" -H "Authorization: Bearer $
 curl -sS -X POST "$API/api/v1/tasks/$TASK_ID/clean" \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{}'
 #   请求体可选 {attempt: <n>}（缺省最后一个 attempt）、{force: true}（已有成功 clean 记录时才需要）；
-#   409 时 detail.reason ∈ {no_deploy, clean_already_verified, task_running, clean_replay_in_progress}
+#   409 时 detail.reason ∈ {no_deploy, nothing_to_clean, clean_already_verified, task_running, clean_replay_in_progress}
 ```
 
 MCP：`argus_retry_task` / `argus_cancel_task` / `argus_clean_task`。CLI：`argus retry` / `cancel` / `clean`。
@@ -278,8 +312,8 @@ MCP：`argus_retry_task` / `argus_cancel_task` / `argus_clean_task`。CLI：`arg
 | `argus_clean_task` | `POST /api/v1/tasks/{task_id}/clean` | §6 |
 
 MCP 走 stdio JSON-RPC 2.0：`argus mcp`（CLI 内嵌）或独立 MCP Server 二进制；
-`tools/list` 的 `inputSchema` 是每工具参数的唯一权威。bundle 无对应 MCP 工具时用 CLI
-`argus files` / HTTP 下载兜底；所有工具的语义与 REST 严格同源，不引入私有端点。
+`tools/list` 的 `inputSchema` 是每工具参数的唯一权威。bundle 没有对应 MCP 工具或 CLI 子命令，必须用
+HTTP `GET /tasks/{id}/bundle`；`argus files` 只用于逐文件下载。所有工具与 REST 严格同源，不引入私有端点。
 
 ## 9. 最小闭环伪代码
 

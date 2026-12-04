@@ -42,5 +42,6 @@
 > Task 钉 `name@version`、retry 不重解析，不升版本 = 服务修好了 retry 依旧失败。
 
 历史 Task 仍按 `mock-deploy@1.1.x` 从注册表解析（旧镜像与旧 runner 行都保留），
-新提交一律走 `mock-deploy@1.2.5`（独立镜像 `argus-runner-mock-deploy:1.2.5`；
-1.2.4 及更早的行引用的是 exist-deploy 共享镜像，历史行为不变）。
+新提交使用 `mock-deploy@<version>`（`<version>` 取当前 `runner.yaml.version`；独立镜像为
+`ghcr.io/ucm-system/argus-runner-mock-deploy:<version>`；1.2.4 及更早的行引用的是
+exist-deploy 共享镜像，历史行为不变）。

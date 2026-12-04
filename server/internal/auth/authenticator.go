@@ -48,8 +48,8 @@ type Config struct {
 }
 
 // Authenticator 把 OIDC / OAuth2 provider 与签名 Cookie 组合成 API 层要的两个能力：
-// 浏览器会话（含 CSRF）与 Bearer JWT。dev 模式下退化为"Bearer <subject> 即身份、角色 admin"。
-// oauth2 模式没有本地 JWKS，**不接受** Bearer 令牌。
+// 浏览器会话（含 CSRF）与 Bearer PAT/JWT。dev 模式下退化为"Bearer <subject> 即身份、角色 admin"。
+// oauth2 模式没有本地 JWKS，不接受非 PAT 的 Bearer JWT；ag_pat_… 仍查库鉴权。
 type Authenticator struct {
 	cfg      Config
 	provider *Provider
@@ -262,8 +262,8 @@ func (a *Authenticator) TxClearCookie() *http.Cookie {
 	return a.txCookie("", -1)
 }
 
-// FromRequest 解析请求身份：优先会话 Cookie（浏览器），其次 Bearer JWT（服务间）。
-// 两者都失败 → ErrUnauthenticated。dev 模式下退化为 `Bearer <subject>` 即 admin。
+// FromRequest 解析请求身份：优先会话 Cookie（浏览器），Bearer 中先分流 PAT，再校验非 PAT JWT（服务间）。
+// 各通道都失败 → ErrUnauthenticated。dev 模式下退化为 `Bearer <subject>` 即 admin。
 func (a *Authenticator) FromRequest(r *http.Request) (*Identity, error) {
 	now := a.now()
 	if a.cfg.Mode == "dev" {

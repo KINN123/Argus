@@ -7,7 +7,7 @@
 | 读者 | Runner 作者、平台评审、消费 Runner 目录与结果产物（`result.json` 等）的前端 / Agent 实现者 |
 | 状态 / 日期 | 评审稿 v1.1（重建版）/ 2026-11-09；v2.0 术语与机制同步 / 2026-11-10 |
 | 姊妹篇 | [`overall-design.md`](overall-design.md)（平台总体设计，同目录）。平台编排、状态机与部署细节以它为准 |
-| 事实基线 | ARCHITECTURE v2.0 §5 全文、附录 A / C、§6.7 / §6.8 / §7.3 / §9.1 / §12.3 / §12.4；《Runner 接入规范》（v2.0 规约）；`design/impl/execution.md` §10；`server/internal/registry/` 与控制面实现（MVP 落地于 v1 术语，命名随更名改造同步）；`runners/` 目录（现名 `testers/`，更名随代码改造）现存两个实例 |
+| 事实基线 | ARCHITECTURE v2.0 §5 全文、附录 A / C、§6.7 / §6.8 / §7.3 / §9.1 / §12.3 / §12.4；《Runner 接入规范》（v2.0 规约）；`design/impl/execution.md` §10；`server/internal/registry/` 与控制面实现（MVP 落地于 v1 术语，命名随更名改造同步）；`runners/` 目录现存实例 |
 | 覆盖 | 能力封装边界、目录模板、契约三通道（输入文件 / env / output）、参数声明与结构校验、注册与版本、结果归一化与导出收割、独立运行、使用方式 |
 | 不覆盖 | Task / runner 状态机、线性管道编排、Genet 部署与拆除、报告聚合口径、Web 页面细节——见姊妹篇与 ARCHITECTURE |
 
@@ -21,7 +21,7 @@
 
 **结论：Runner 已经是平台唯一感知"这一步怎么做"的边界，但"怎么造一个 Runner"仍只写在代码与两个实例里，缺一份面向作者的完整说明。**
 
-平台的核心职责里只有一条与测试算法有关：通过 Executor 在指定环境运行 runner 实例（ARCHITECTURE §1）。其余五条（内置 service-deploy 拉起被测服务、pre_check 前置门、按序执行 runner 管道、收割 exports 并收集结果生成报告、内置 service-clean 完成拆除——finally 语义）都只依赖 Runner 的**外部行为**，不依赖它内部用了什么工具。这条边界在 ARCHITECTURE §5 已经钉死，本文把它展开成作者可执行的东西。
+平台的核心职责里只有一条与测试算法有关：通过 Executor 在指定环境运行 runner 实例（ARCHITECTURE §1）。其余五条（内置 genet-deploy 拉起被测服务、pre_check 前置门、按序执行 runner 管道、收割 exports 并收集结果生成报告、内置 genet-clean 完成拆除——finally 语义）都只依赖 Runner 的**外部行为**，不依赖它内部用了什么工具。这条边界在 ARCHITECTURE §5 已经钉死，本文把它展开成作者可执行的东西。
 
 现存测试工具与它们的差异：
 
@@ -31,11 +31,11 @@
 | EvalScope | `evalscope eval --datasets gsm8k --limit 100` | Python 栈 + 数据集 | 工具自己的评测结果文件与 stdout |
 | 自研探活脚本 | 直接 `POST` 到 base URL 的 `/chat/completions` | 只需 bash / curl / jq | 由脚本自己决定 |
 
-同一次回归里，这三类东西要被同一条链路串起来：部署（内置 service-deploy 调 Genet）→ 就绪确认 → 性能 / 精度测试 → 结果收集 → 拆除（内置 service-clean）。平台侧现状是：
+同一次回归里，这三类东西要被同一条链路串起来：部署（内置 genet-deploy 调 Genet）→ 就绪确认 → 性能 / 精度测试 → 结果收集 → 拆除（内置 genet-clean）。平台侧现状是：
 
 | 事实 | 出处 |
 |---|---|
-| Runner 目录是平台镜像的一部分：构建时 `COPY runners/ /app/runners/`（MVP 现为 `testers/`，目录与环境变量更名随代码改造）；目录路径覆盖手段仅开发 / 灰度使用 | `deploy/docker/server.Dockerfile`、`deploy/charts/argus/templates/configmap.yaml` |
+| Runner 目录是平台镜像的一部分：构建时 `COPY runners/ /app/runners/`；目录路径覆盖手段仅开发 / 灰度使用 | `deploy/docker/server.Dockerfile`、`deploy/charts/argus/templates/configmap.yaml` |
 | 启动时扫描并校验一次；**校验失败的处理按角色分**：`controller` 角色拒绝启动（fail fast），`api` 角色只告警并继续启动 | 控制面启动入口 Registry 初始化段（`server/cmd/argusd/`，现名 `testplaned`） |
 | `controller` 每 **10 分钟**重扫一次目录（`RunRescan`，随 controller 构造启动）；重扫失败只记 warning，不退出、不重建注册表 | `buildController`、`registry.go` `RunRescan` |
 | 重扫**不是**注册 API：没有运行时上传，只把目录现状同步进库；同版本内容变化的判定仍走拦截逻辑，不会静默覆盖 | `registry.go`、execution.md §10 |
@@ -48,7 +48,7 @@
 
 | 项 | `endpoint-probe` | `aisbench-sla` |
 |---|---|---|
-| `version` | `1.0.0` | `0.4.0` |
+| `version` | 见各自 `runner.yaml`；镜像 tag 与该版本一致 | 同左 |
 | `role` | `pre_check` | `test` |
 | `on_failure` | `abort_task`（`pre_check` 强制） | `continue` |
 | `concurrency.endpoint_exclusive` | `true`（仅外接模式生效） | `true` |
@@ -150,7 +150,7 @@ flowchart LR
 
 - **适用**：`runners/` 下每个 Runner 目录（目录名 = `name`）的形态与内容；`runner.yaml` 全部字段语义；entry 的契约义务；注册扫描与版本同步；产物契约（三选一，D-74）与 `result.json` 的归一化义务、`exports.env` 的产出契约；独立运行与本地验证；目录 API 的读法。
 - **读者立场分层**：Runner 作者按 §4.8.3 / §5.4 干活；平台评审按 §3.4 / §4.8.4 看边界是否被守住；Agent 与 UI 实现者按 §4.8.2 / §4.8.5 / §5.4 消费目录与结果。
-- **落地状态（写作时）**：目录扫描（`controller` 启动 + 每 10 分钟重扫）、注册校验、`content_sha`、`retired` 落库、只读目录 API、`result.json` 校验与报告索引均已实现（MVP，v1 术语）；v2 的新增面（输入文件与结构校验、exports / consumes、内置 service-deploy / service-clean、entry exec form、API 路径更名）以 ARCHITECTURE v2.0 为准，随代码改造落地。
+- **落地状态（写作时）**：目录扫描（`controller` 启动 + 每 10 分钟重扫）、注册校验、`content_sha`、`retired` 落库、只读目录 API、`result.json` 校验与报告索引均已实现（MVP，v1 术语）；v2 的新增面（输入文件与结构校验、exports / consumes、内置 genet-deploy / genet-clean、entry exec form、API 路径更名）以 ARCHITECTURE v2.0 为准，随代码改造落地。
 - **与姊妹篇的分工**：一次 Task 的主干、runner 状态机、线性管道、外接模式槽位与并发、超时取消、报告结构，全部在 [`overall-design.md`](overall-design.md)（§4.6 / §4.7）与 ARCHITECTURE §6–§8；本文只在需要说清 Runner 义务时引用，不展开。
 
 ### 2.3 不包含的内容
@@ -160,7 +160,7 @@ flowchart LR
 | 测试算法与指标口径（TTFT 怎么算、SLA 怎么搜、精度怎么评分） | 归工具与 Runner 作者；平台与本文都不判"好不好" |
 | 数据集与模型权重的托管、路径映射、内容指纹 | 路径是不透明字符串（ARCHITECTURE §10.4）；平台不解析、不校验存在性 |
 | 平台编排与调度（runner 管道顺序、外接模式端点槽位、全局并发的实现） | 姊妹篇 §4.6 / §4.7 与 ARCHITECTURE §6–§7 |
-| 部署与拆除（Genet / Helm release、`deploy-state.json`、泄漏重放） | 由内置 service-deploy / service-clean runner 承载；姊妹篇与 ARCHITECTURE §9 |
+| 部署与拆除（Genet / Helm release、`deploy-state.json`、泄漏重放） | 由内置 genet-deploy / genet-clean runner 承载；姊妹篇与 ARCHITECTURE §9 |
 | 运行时上传执行代码 | P0 明确不做；注册是"平台镜像内目录 + 启动扫描 + 周期重扫"，没有上传端点（§3.4 子决策二） |
 | Runner 的 CI 平台化 | 构建方式"不做规范"（ARCHITECTURE §5.5）：写清构建上下文与命令即可，平台不读构建脚本 |
 | 多租户与按团队隔离 Runner 目录 | 当前是单团队内部工具，无租户概念（ARCHITECTURE §12） |
@@ -547,13 +547,13 @@ sequenceDiagram
 
 **怎么做。** 目录职责固定：`runner.yaml`（必须）、entry 文件（必须、可执行位，文件名由 yaml 决定）、`build/Dockerfile`（推荐，构建上下文 = **Runner 根目录**，命令是 `docker build -f build/Dockerfile .`，写在 Dockerfile 注释或 README 里即可，平台不读）、`build/scripts/`（可选，构建期脚本，形态不限；运行期逻辑一律进 entry 及其调用的文件）、`run-local.sh`（可选，只 run 不 build）、`README.md`（推荐）、`tests/`（可选，不参与注册与调度）。明确不放：任何完整 K8s 清单（`deployment.yaml` / `job.yaml` / `pod.yaml` / `service.yaml` / `ingress.yaml` / `configmap.yaml` / `pvc.yaml` / `networkpolicy.yaml` 等，出现即拒绝）、`results/` 与 `output/`、凭据与 `.env`。镜像只由 CI 产出：平台、SSH 主机、本地一律 `pull` + `run`，不在运行环境里 build。
 
-**为什么不是另一种做法。** 不让 Runner 自带清单：清单会把集群名、命名空间、挂载点写进"可复用单元"，且平台再也无法保证 input / output 挂载契约（subPath、只读、权限）——部署由**内置 service-deploy + Genet** 负责（ARCHITECTURE §9），特殊需求改用 `runner.yaml.k8s` 的白名单字段（`node_selector` / `tolerations` / `security_context{run_as_user, fs_group}`），平台字段（镜像、entry、输入 / 输出挂载、超时）优先且不可覆盖。不在运行环境里 build：一旦允许就地 build，"这次跑的是哪个版本"就不可追溯，而版本可追溯是 §3.4 第 5 条的前提。不规定构建方式：平台不读构建脚本，规定得越细，越容易和团队既有的 CI 打架。
+**为什么不是另一种做法。** 不让 Runner 自带清单：清单会把集群名、命名空间、挂载点写进"可复用单元"，且平台再也无法保证 input / output 挂载契约（subPath、只读、权限）——部署由**内置 genet-deploy + Genet** 负责（ARCHITECTURE §9），特殊需求改用 `runner.yaml.k8s` 的白名单字段（`node_selector` / `tolerations` / `security_context{run_as_user, fs_group}`），平台字段（镜像、entry、输入 / 输出挂载、超时）优先且不可覆盖。不在运行环境里 build：一旦允许就地 build，"这次跑的是哪个版本"就不可追溯，而版本可追溯是 §3.4 第 5 条的前提。不规定构建方式：平台不读构建脚本，规定得越细，越容易和团队既有的 CI 打架。
 
 #### 4.8.4 注册与版本
 
 **解决什么问题。** 平台需要回答三个问题：这次能执行谁（白名单）、这次执行的配置合法吗（校验）、同名同版本为什么内容变了（版本钉死）。三者都不能靠"运行时再说"。
 
-**怎么做（扫描与重扫）。** 来源与触发固定：平台镜像内 `/app/runners`（构建时 `COPY runners/ /app/runners/`；MVP 现为 `testers/`，目录路径环境变量仅开发 / 灰度覆盖），只扫 `runners/*/` 根（`build/`、`tests/`、`run-local.sh`、`.local/` 不参与）。启动时扫描并校验一次，**失败处理按角色分**：`controller` 拒绝启动（fail fast），`api` 告警后继续启动——`controller` 是唯一真正调度 runner 的角色，`api` 只是只读目录与提交入口，不该被一个坏目录拖死。此后 `controller` 每 **10 分钟**重扫一次（`RunRescan`，随 controller 构造启动；重扫失败只记 warning、不退出），`interval <= 0` 时退化为只扫一次。重扫只同步目录现状，不提供任何写接口。
+**怎么做（扫描与重扫）。** 来源与触发固定：平台镜像内 `/app/runners`（构建时 `COPY runners/ /app/runners/`；目录路径环境变量仅开发 / 灰度覆盖），只扫 `runners/*/` 根（`build/`、`tests/`、`run-local.sh`、`.local/` 不参与）。启动时扫描并校验一次，**失败处理按角色分**：`controller` 拒绝启动（fail fast），`api` 告警后继续启动——`controller` 是唯一真正调度 runner 的角色，`api` 只是只读目录与提交入口，不该被一个坏目录拖死。此后 `controller` 每 **10 分钟**重扫一次（`RunRescan`，随 controller 构造启动；重扫失败只记 warning、不退出），`interval <= 0` 时退化为只扫一次。重扫只同步目录现状，不提供任何写接口。
 
 > 与 execution.md §10 的"启动扫描一次、不做运行时更新（K-3）"并不矛盾：K-3 禁的是**运行时注册 API**，10 分钟重扫是运维兜底，用来吸收"镜像内目录被替换 / 灰度目录挂载变化"，两者都不允许"仓库里不存在的 Runner 被注册进来"。
 
@@ -588,7 +588,7 @@ sequenceDiagram
 
 **怎么做。** 产物契约是**三选一**（D-74）：test / pre_check 的 runner 产出 `result.json` / `result.html` / `result.csv` **至少其一**，由 Runner 决定，**不强求 `result.json`**；三选一**全部缺失** → `RESULT_MISSING`。`result.json` 是推荐的机器可读形态（结构见附录 A，schema 2.0），产出时必填字段：`schema_version`（当前 `"2.0"`）、`task_id`、`attempt_no`、`runner_seq`、`runner`（含 `name` / `version`，必须与注册表一致；`image_ref` 可选）、`status`（`succeeded` / `failed`，仅描述执行是否完成）、`started_at` / `finished_at`、`metrics`（允许空数组，但需在 `notes` 说明）；产出但不合法或不合 schema → `RESULT_INVALID`（仅 `result.json` 产出时适用）。`result.html` / `result.csv` 为人读形态：前端以 iframe / 通用表格**通用展示**，平台不解析、不转换内容。指标规范（适用于 `result.json`）：`name` 用 `snake_case` 且**不得编码维度**（禁止 `ttft_concurrency_8`）；每个指标必须带 `unit` 与 `statistic`，`statistic` 只允许 `mean` / `p50` / `p90` / `p95` / `p99` / `min` / `max` / `sum` / `count`；多组参数靠 `labels` 区分；同一 `labels` 下 `name + statistic` 唯一。**失败的 runner 推荐仍写 `result.json`**（`status: failed` + `error{code,message,detail,retryable}`）——这是**软要求**（D-74）：写了且 `error.code` 属附录 D 枚举，平台用它归类；没写或码不在枚举，被平台静默降级成 `RUNNER_NONZERO_EXIT`，丢掉区分信息。
 
-**导出（exports）。** runner 可向 `$AG_OUTPUT_DIR/exports.env` 写 KV 行（每行 `KEY=VALUE`，`#` 注释，值不含换行；只传小字符串，大数据走产物文件 + 路径入 exports；**凭据禁止入 exports**）。退出码 0 时平台词法收割：解析失败的行整体拒绝收割并判失败（`EXPORT_INVALID`）；收割结果随 attempt 落库落档，按管道序合并注入下游；组合期禁止两个 runner 导出同名 key。内置契约：service-deploy 必须导出 `AG_SERVED_URL` / `AG_SERVED_MODEL_NAME` / `AG_MODEL_PATH` / `AG_DEPLOY_REF`；test / pre_check Runner 建议声明 `consumes: [AG_SERVED_URL, AG_SERVED_MODEL_NAME]`（ARCHITECTURE §5.12）。
+**导出（exports）。** runner 可向 `$AG_OUTPUT_DIR/exports.env` 写 KV 行（每行 `KEY=VALUE`，`#` 注释，值不含换行；只传小字符串，大数据走产物文件 + 路径入 exports；**凭据禁止入 exports**）。退出码 0 时平台词法收割：解析失败的行整体拒绝收割并判失败（`EXPORT_INVALID`）；收割结果随 attempt 落库落档，按管道序合并注入下游；组合期禁止两个 runner 导出同名 key。内置契约：genet-deploy 必须导出 `AG_SERVED_URL` / `AG_SERVED_MODEL_NAME` / `AG_MODEL_PATH` / `AG_DEPLOY_REF`；test / pre_check Runner 建议声明 `consumes: [AG_SERVED_URL, AG_SERVED_MODEL_NAME]`（ARCHITECTURE §5.12）。
 
 **退出语义。** `exit 0` = 执行完成（runner `succeeded`，指标是否达标不归平台）；非 0 = runner `failed`（错误码由平台按退出码与 stderr / `result.json` 归类）；超时 → `RUNNER_TIMEOUT`；取消 → `canceled`；退出码 0 但产物三选一全部缺失 → `RESULT_MISSING`，退出码 0 但 `exports.env` 解析失败 → `EXPORT_INVALID`，同样判失败。**没有重试回路**：`FAILED` 是终态；抖动自愈（连接重试、等待就绪）在 entry 内部完成，整 Task 重试 = 新 attempt 全量重跑含 fresh deploy（ARCHITECTURE §7.8）。**测试执行成功 ≠ 指标达标**：精度测试完整执行但准确率偏低，应 `exit 0` 并如实写指标；把"不达标"映射成执行失败会让"执行可靠性"指标失真。
 
@@ -598,11 +598,11 @@ sequenceDiagram
 
 **解决什么问题。** 三件事必须在 Runner 侧声明而不是平台侧推断：这个 Runner 是前置门还是普通测试（`role`）、它失败时要不要终止后续 runner（`on_failure`）、外接模式下它运行期间能不能和别人共享端点（`concurrency.endpoint_exclusive`）。靠"平台按 role 隐含 abort_task"这类隐含规则，看不见也校验不了。
 
-**怎么做。** `role ∈ {test, pre_check, deploy, clean}`：前两种**可注册**；`deploy` / `clean` **仅内置**（service-deploy / service-clean，随平台发版、由平台按提交配置自动配对注入，用户不手动添加），用户目录声明即拒绝注册。`on_failure ∈ {continue, abort_task}`，`pre_check` 与内置 `deploy` / `clean` 必须 `abort_task`（注册校验强制）。Manifest 的 `runners[].on_failure` 与 Runner 声明**取更严格者**：Runner 写 `abort_task` 而 Manifest 写 `continue` 属配置冲突，**提交阶段拒绝**（`VALIDATION_ERROR`），不静默降级。`abort_task` 传播 = 本 attempt 内所有未执行 runner（`PENDING` / `QUEUED`）标 `SKIPPED`（`reason: upstream_abort`），**传播到 clean 为止**——service-clean 永远执行（finally 语义，失败只打 `cleanup_failed` 不改终态）。`endpoint_exclusive: true` **仅外接模式有效**：部署模式下服务是 Task 私有的、runner 严格串行，隔离由拓扑保证，声明冗余但无害；外接模式（多 Task 共享同一外部服务）下独占让同 Endpoint（按 `AG_SERVED_URL` 规范化 host:port 识别）的其他 Task 排队。性能类与 Pre-Check 应为 `true`。
+**怎么做。** `role ∈ {test, pre_check, deploy, clean}`：前两种**可注册**；`deploy` / `clean` **仅内置**（genet-deploy / genet-clean，镜像由 `runner.yml` 独立发布、由平台按提交配置自动配对注入，用户不手动添加），用户目录声明即拒绝注册。`on_failure ∈ {continue, abort_task}`，`pre_check` 与内置 `deploy` / `clean` 必须 `abort_task`（注册校验强制）。Manifest 的 `runners[].on_failure` 与 Runner 声明**取更严格者**：Runner 写 `abort_task` 而 Manifest 写 `continue` 属配置冲突，**提交阶段拒绝**（`VALIDATION_ERROR`），不静默降级。`abort_task` 传播 = 本 attempt 内所有未执行 runner（`PENDING` / `QUEUED`）标 `SKIPPED`（`reason: upstream_abort`），**传播到 clean 为止**——genet-clean 永远执行（finally 语义，失败只打 `cleanup_failed` 不改终态）。`endpoint_exclusive: true` **仅外接模式有效**：部署模式下服务是 Task 私有的、runner 严格串行，隔离由拓扑保证，声明冗余但无害；外接模式（多 Task 共享同一外部服务）下独占让同 Endpoint（按 `AG_SERVED_URL` 规范化 host:port 识别）的其他 Task 排队。性能类与 Pre-Check 应为 `true`。
 
 `pre_check` 另有四条只属于"前置门"的附加约束：探测必须发生在**实际测试能访问服务的网络里**（在控制端进程内探测没有意义，K8s ClusterIP 从控制端不可达）；等待窗口由 Runner 自己实现（`wait_timeout_seconds` / `retry_interval_seconds`），平台不提供 `wait_for_ready` 这类包装字段；必须区分"未就绪"与"不可重试"（5xx / 404 / 429 / 连接被拒 / 超时可继续等；4xx 请求错误、认证失败、DNS / TLS 错误、2xx 里包着 `error` 对象应立即失败并置 `retryable: false`）；**两种"重试"不可混用**——等待就绪是一次执行内的反复探测（不产生新 attempt），Task 重试是整 Task 新 attempt 全量重跑含 fresh deploy（v2：runner 级重试已取消）。
 
-**为什么不是另一种做法。** 不按 role 隐含 `abort_task`：隐含规则既不可见也不可校验，声明才可以。不让 Manifest 单方面决定：提交者会不自觉地弱化"探活没过就别测了"这条硬约束，取更严格者才守得住。不做"独占加锁"在调度器里各写一遍：外接端点互斥只允许一个实现（槽位状态必须落库、重启后恢复）。Pre-Check 不做成平台的"就绪检查组件"：它必须和普通 runner 走同一条执行路径，否则探测网络、超时、取消、日志都要各写一套。**deploy / clean 不做成平台阶段（v2）**：做成内置 runner 后它们与 test / pre_check 共用同一套执行契约、状态机、产物路径与日志采集，平台不再有 `DEPLOYING` / `CLEANUP` 阶段，部署排队可见性由 service-deploy 产出的 `deploy-state.json` 承载（ARCHITECTURE §9.1）。
+**为什么不是另一种做法。** 不按 role 隐含 `abort_task`：隐含规则既不可见也不可校验，声明才可以。不让 Manifest 单方面决定：提交者会不自觉地弱化"探活没过就别测了"这条硬约束，取更严格者才守得住。不做"独占加锁"在调度器里各写一遍：外接端点互斥只允许一个实现（槽位状态必须落库、重启后恢复）。Pre-Check 不做成平台的"就绪检查组件"：它必须和普通 runner 走同一条执行路径，否则探测网络、超时、取消、日志都要各写一套。**deploy / clean 不做成平台阶段（v2）**：做成内置 runner 后它们与 test / pre_check 共用同一套执行契约、状态机、产物路径与日志采集，平台不再有 `DEPLOYING` / `CLEANUP` 阶段，部署排队可见性由 genet-deploy 产出的 `deploy-state.json` 承载（ARCHITECTURE §9.1）。
 
 #### 4.8.7 独立运行
 
@@ -665,7 +665,7 @@ sequenceDiagram
 | 侧 | 要求 |
 |---|---|
 | 作者侧 | bash（entry 常见为 shell 脚本）、docker、镜像仓库推送权限、CI 触发权限；本地自测建议有 `jq` 与 `curl` |
-| 运行侧 | Kubernetes 1.28+（Job / RBAC / Lease）、镜像仓库可达（`registry.dev.huawei.com/argus/…`）、全节点可访问的 RWX 共享存储（NFS）；性能类需要 GPU / NPU 节点与对应资源名（如 `nvidia.com/gpu`） |
+| 运行侧 | Kubernetes 1.28+（Job / RBAC / Lease）、GHCR 可达（`ghcr.io/ucm-system/argus-runner-<name>`）、全节点可访问的 RWX 共享存储（NFS）；性能类需要 GPU / NPU 节点与对应资源名（如 `nvidia.com/gpu`） |
 | 容器内 | 以 UID 10001 非 root 运行、根文件系统只读；可写面只有 `/workspace/output`（PVC subPath）与 `/tmp`（emptyDir）；输入在 `/workspace/input`（只读）；`HOME=/tmp` 由执行层强制设置 |
 | 输出目录 | 平台预创建属主为运行 UID、权限 `0770`；Runner **仍应**容忍目录缺失并 `mkdir -p`（两边都要成立）；`AG_OUTPUT_DIR` 必须可覆盖 |
 | 网络 | Runner 需能访问被测服务；出站只放行镜像仓库与目标网段（内置 deploy / clean 的 Job 另放行 Genet API）；不能调用 K8s API、不绑定 ServiceAccount |
@@ -719,7 +719,7 @@ flowchart TB
 
 #### 5.4.1 最小 `runner.yaml`
 
-下面是一份能通过注册校验的最小骨架（`name=probe-skeleton`，示例对象，仅作模板；仓库内真实实例见 [`testers/endpoint-probe/runner.yaml`](../../testers/endpoint-probe/runner.yaml) 与 [`testers/aisbench-sla/runner.yaml`](../../testers/aisbench-sla/runner.yaml)，目录更名 `runners/` 随代码改造）：
+下面是一份能通过注册校验的最小骨架（`name=probe-skeleton`，示例对象，仅作模板；仓库内真实实例见 [`runners/endpoint-probe/runner.yaml`](../../runners/endpoint-probe/runner.yaml) 与 [`runners/aisbench-sla/runner.yaml`](../../runners/aisbench-sla/runner.yaml)）：
 
 ```yaml
 name: probe-skeleton
@@ -733,7 +733,7 @@ role: test                    # test | pre_check；pre_check 必须 on_failure: 
 on_failure: continue          # continue | abort_task
 entry: ["/runner/run.sh"]     # exec form 数组；文件名不限，yaml 是唯一权威
 input_format: jsonl           # jsonl（默认）| yaml | text
-image: registry.dev.huawei.com/argus/probe-skeleton:0.1.0   # CI 产出后回填
+image: ghcr.io/ucm-system/argus-runner-probe-skeleton:0.1.0   # CI 产出后回填
 
 resources:
   cpu: "1"
@@ -856,10 +856,10 @@ AG_OUTPUT_DIR=.local/out AG_SERVED_URL=http://10.0.0.10:8000/v1 AG_SERVED_MODEL_
 jq . .local/out/result.json     # 与平台内产物同构
 ```
 
-仓库里现存的真实例子（`endpoint-probe`；目录更名 `runners/` 随代码改造）：
+仓库里现存的真实例子（`endpoint-probe`）：
 
 ```bash
-cd testers/endpoint-probe
+cd runners/endpoint-probe
 printf '{"wait_timeout_seconds":60,"retry_interval_seconds":15,"max_tokens":1,"stream":true}\n' > /tmp/params.jsonl
 AG_OUTPUT_DIR=.local/out bash run.sh --params-file /tmp/params.jsonl \
   --url http://10.0.0.10:8000/v1 --model_name Qwen3-32B
@@ -868,7 +868,7 @@ AG_OUTPUT_DIR=.local/out bash run.sh --params-file /tmp/params.jsonl \
 #### 5.4.4 `docker run`（独立运行验收）
 
 ```bash
-export IMAGE=registry.dev.huawei.com/argus/endpoint-probe:1.0.0   # CI 产出，不在这里 build
+export IMAGE=ghcr.io/ucm-system/argus-runner-endpoint-probe:<version>   # CI 产出，不在这里 build；<version> 取 runner.yaml.version
 docker run --rm -u "$(id -u):$(id -g)" \
   -e AG_SERVED_URL=http://10.0.0.10:8000/v1 \
   -e AG_SERVED_MODEL_NAME=Qwen3-32B \
@@ -893,7 +893,7 @@ curl -sS "${BASE}/runners?role=test" -H "Authorization: Bearer ${TOKEN}" \
   | jq '.items[] | {name, version, role, on_failure, input_format, latest, retired}'
 
 # 2) 读参数声明与占位（用于自己填 input）
-curl -sS "${BASE}/runners/endpoint-probe/versions/1.0.0" -H "Authorization: Bearer ${TOKEN}" \
+curl -sS "${BASE}/runners/endpoint-probe/versions/<version>" -H "Authorization: Bearer ${TOKEN}" \
   | jq '{name, version, entry, input_format, parameters, placeholder, exports, consumes}'
 
 # 3) 看全部历史版本（含已退役）
@@ -912,11 +912,11 @@ task:
     url: http://10.0.0.10:8000/v1
     model_name: Qwen3-32B
     model_path: /models/Qwen3-32B
-  precheck: auto                  # 注入唯一一个 role: pre_check 的 Runner（endpoint-probe 1.0.0）
+  precheck: auto                  # 注入唯一一个 role: pre_check 的 Runner（endpoint-probe，版本见 runner.yaml）
   runners:
     - name: sla-search
       runner: aisbench-sla        # 必须在注册表里
-      version: "0.4.0"
+      version: "<version>"       # 取当前 runner.yaml.version
       execution: { profile: k8s-npu }
       input: |                    # 输入原文（jsonl）：平台做类型 + required 校验；不写 url 等公共参数
         {"input_len":2048,"output_len":32,"data_num":160,"sla":"ttft.avg:1200","start":8,"max":256,"max_probes":12,"work_path":"/tmp/aisbench-ws"}

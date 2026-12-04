@@ -1,4 +1,4 @@
-# service-deploy：服务部署（内置 deploy Runner）
+# genet-deploy：服务部署（内置 deploy Runner）
 
 对 Genet 说"把这个部署描述装起来，直到服务地址可解析为止"。它是部署模式管道的第一环：
 读部署描述 → 幂等拉起 Helm release → 轮询并周期改写 `deploy-state.json` → ready 后导出
@@ -14,7 +14,7 @@
 ## 目录结构
 
 ```text
-service-deploy/
+genet-deploy/
 ├── runner.yaml               # 唯一权威：元数据 + entry + input_format: yaml + exports + env 声明
 ├── run.sh                    # 唯一执行入口（平台调它，独立运行也跑它）
 ├── build/
@@ -111,7 +111,7 @@ AG_SERVED_URL=http://arg-<sha12>-unified-cache-stack.argus-svc.svc.cluster.local
 AG_SERVED_MODEL_NAME=Qwen3-32B      # callInfo.model → 描述里的 model → releaseName（记日志）
 AG_MODEL_PATH=/models/Qwen3-32B     # 描述里的 model_path（原样；可达性由挂载决定）；
                                     # roles 模板下来自脚本体 MODEL_PATH=/ vllm serve 首参（启发式）
-AG_DEPLOY_REF=argus-svc/arg-<sha12> # namespace/releaseName；service-clean 消费
+AG_DEPLOY_REF=argus-svc/arg-<sha12> # namespace/releaseName；genet-clean 消费
 ```
 
 凭据**不会**出现在 exports 与日志（GENET_API_KEY 只进 Authorization 头，§12.4/K-5）。
@@ -126,28 +126,30 @@ docker run --rm \
   -e AG_OUTPUT_DIR=/workspace/output \
   -v /tmp/out:/workspace/output \
   -v /tmp/params.yaml:/workspace/input/params.yaml:ro \
-  registry.dev.huawei.com/argus/service-deploy:1.0.0
+  ghcr.io/ucm-system/argus-runner-genet-deploy:<version>
 # 或便捷脚本（.local/params.yaml 自动挂载）：
-AG_GENET_BASE_URL=... GENET_API_KEY=... ./run-local.sh
+AG_GENET_BASE_URL=... GENET_API_KEY=... \
+IMAGE=ghcr.io/ucm-system/argus-runner-genet-deploy:<version> ./run-local.sh
 ```
 
 ## 构建（只发生在 CI）
 
 ```bash
-cd runners/service-deploy
-docker build -f build/Dockerfile -t registry.dev.huawei.com/argus/service-deploy:1.0.0 .
-# 本地联调 tag：docker build -f build/Dockerfile -t argus-service-deploy:dev .
+cd runners/genet-deploy
+# <version> 与 runner.yaml.version 一致；正式推送由 .github/workflows/runner.yml 完成
+docker build -f build/Dockerfile -t ghcr.io/ucm-system/argus-runner-genet-deploy:<version> .
+# 本地联调 tag：docker build -f build/Dockerfile -t argus-runner-genet-deploy:dev .
 # 内网/受限网络可加 --build-arg APK_MIRROR=... 换 apk 源（默认官方 CDN）
 ```
 
 ## 本地冒烟（不需要集群）
 
 ```bash
-bash runners/service-deploy/tests/run_tests.sh
+bash runners/genet-deploy/tests/run_tests.sh
 ```
 
-自动选择执行方式：宿主机有 bash+curl+jq（≥1.6）时 native 直跑 `run.sh`；否则构建
-`argus-service-deploy:dev`（build/Dockerfile）并在容器内跑，stub 经
+自动选择执行方式：宿主机有 bash+curl+jq（≥1.6）时 native 直跑 `run.sh`；否则用
+`build/Dockerfile` 构建本地联调镜像并在容器内跑，stub 经
 `host.docker.internal` 可达。覆盖：ready / 幂等恢复（GET 200 不重发 POST）/ POST 400
 冲突复核 / helm failed → DEPLOY_BLOCKED / endpoint blocked → DEPLOY_BLOCKED / 连接失败
 超窗 → DEPLOY_FAILED / 缺描述与空描述 → exit 2。指向真 genet-local 的联调用 `run-local.sh`。

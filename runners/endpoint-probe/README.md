@@ -20,7 +20,7 @@ endpoint-probe/
 
 **这里没有、也不该有：**
 
-- `deployment.yaml` / `job.yaml` —— 部署由内置 service-deploy runner + Genet 负责（§9），特殊运行时需求走 `runner.yaml.k8s` 的受限字段（§6.8）。
+- `deployment.yaml` / `job.yaml` —— 部署由内置 genet-deploy runner + Genet 负责（§9），特殊运行时需求走 `runner.yaml.k8s` 的受限字段（§6.8）。
 - `results/` —— 容器内固定写 `/workspace/output`，由平台挂到最终存储路径；本地调试写到 `.local/out`。
 
 ## 怎么判定
@@ -108,7 +108,7 @@ url / model_name 是**公共参数**（§5.4.1），来源看场景：**Task 里
 **与平台里完全同构**（§5.10）：镜像由 CI 产出，这里只 `docker run`，不 build。
 
 ```bash
-export IMAGE=registry.dev.huawei.com/argus/endpoint-probe@sha256:...
+export IMAGE=ghcr.io/ucm-system/argus-runner-endpoint-probe@sha256:<digest>
 echo '{"wait_timeout_seconds":60}' > /tmp/params.jsonl
 docker run --rm \
   -e ENDPOINT_API_KEY=... -e AG_OUTPUT_DIR=/workspace/output \
@@ -117,7 +117,8 @@ docker run --rm \
   ${IMAGE} \
   /runner/run.sh --url http://10.0.0.10:8000/v1 --model_name Qwen3-32B
 # 或者用便捷脚本（.local/params.jsonl 存在时自动挂载为输入文件）：
-#   ./run-local.sh --url=http://10.0.0.10:8000/v1 --model_name=Qwen3-32B
+#   IMAGE=ghcr.io/ucm-system/argus-runner-endpoint-probe:<version> \
+#     ./run-local.sh --url=http://10.0.0.10:8000/v1 --model_name=Qwen3-32B
 jq . .local/out/result.json
 ```
 
@@ -130,12 +131,10 @@ AG_OUTPUT_DIR=.local/out bash run.sh \
 
 ## 构建（只发生在 CI）
 
-```bash
-cd runners/endpoint-probe
-TAG=1.0.0-$(git rev-parse --short HEAD)
-docker build -f build/Dockerfile -t registry.dev.huawei.com/argus/endpoint-probe:${TAG} .
-docker push registry.dev.huawei.com/argus/endpoint-probe:${TAG}
-# 把镜像引用回填 runner.yaml 的 image 字段（tag 或 digest 均可）
+```powershell
+# 在仓库根执行；<version> 必须等于 runner.yaml.version
+pwsh deploy/docker/build-push.ps1 -Component runner:endpoint-probe -Tag '<version>' -Push
+# 正式发布由 .github/workflows/runner.yml 产出同名版本 tag 与 sha-<12> tag
 ```
 
 **构建方式不做规范**：没有 build 脚本也可以，能把构建上下文与命令写清楚就行（Dockerfile 注释或本节的这几行）。平台、SSH 主机、本地一律只 `docker pull` + `docker run`（§6.2）——在目标机器上 build 会让"跑的是哪个版本"不可追溯。

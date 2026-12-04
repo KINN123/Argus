@@ -41,7 +41,7 @@ ARCHITECTURE.md         设计裁决（权威，v2.0）
        └─ views/（本目录）        4+1 细化：可执行的结构与接口
 ```
 
-冲突处理顺序：**ARCHITECTURE > 本目录 > impl/ 摘要**。本目录与 impl/ 的重复内容以本目录为准（impl 里标了"详见 views"）。impl/ 分册尚未随 v2 更新时，其 v1 术语（Run/Task/Tester）按 ARCHITECTURE §0.2 映射阅读。
+冲突处理顺序：**ARCHITECTURE > 本目录 > impl/ 摘要**。本目录与 impl/ 的重复内容以本目录为准（impl 里标了"详见 views"）。当前文档统一使用 v2 术语；发现 impl/ 分册残留 v1 名称或旧路径时，应在同一变更中修正，而不是把旧文案当作长期兼容说明。
 
 ## 4. 速查：全局术语与枚举
 
@@ -61,5 +61,5 @@ ARCHITECTURE.md         设计裁决（权威，v2.0）
 
 - 每份文档开头写"覆盖范围 / 不覆盖"，避免互相吃职责。
 - 状态、表名、端点、事件名在本目录内**只允许一处定义**（02 定义状态机，03 定义表，07 定义端点）；其他文档引用编号，不复制细节。
-- 改动契约（表、端点、事件、状态）必须同时改 02/03/07 与 `schemas/`、`api/openapi.yaml`；CI 校验生成物 diff（ARCHITECTURE §15⑤）。
+- 改动契约（表、端点、事件、状态）必须同时改 02/03/07 与唯一机读契约 `server/api/openapi.yaml`；本仓没有独立 `schemas/` 目录。`web/public/openapi.yaml` 用 `make sync-spec` 同步，CI 校验契约与相关生成物 diff（ARCHITECTURE §15⑤）。
 - 每份文档随实现更新，不写"未来可能"；P1 内容单独标注。

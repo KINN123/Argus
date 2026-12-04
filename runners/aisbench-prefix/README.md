@@ -227,9 +227,9 @@ seed = 0         ⇒  不播种，保留「每次都要新数据」的语义（�
 
 官方 `ghcr.io/aisbench/aisbench_benchmark` 的 tag 是**单架构各一份**
 （命名规则 `{tag}-{OS}-{py}-{arch}`，见上游 `docker/OVERVIEW.md`），不是 manifest list。
-而 `.github/workflows/release.yml` 对每个 Runner 镜像都要求清单里同时有
+而 `.github/workflows/runner.yml` 对每个 Runner 镜像都要求清单里同时有
 `linux/amd64` 与 `linux/arm64`（"不许静默降级成单架构"）——FROM 单架构基镜像的构建会在那一步直接红
-（`aisbench-sla` 现在就是这个状态，它是既有事实、不改）。
+（基镜像若只覆盖一个架构，就无法通过这项检查）。
 
 所以 `build/Dockerfile` 参考上游 `docker/ubuntu/Dockerfile.py310.ubuntu22.04` 自己打，但更省：
 
@@ -248,7 +248,7 @@ python:3.10-slim-bookworm                    # 多架构官方基础镜像
 - **arm64 可行性**：依赖里唯一需要预编译产物的 `tree_sitter_languages` 在 PyPI 上有
   `manylinux_2_17_aarch64` wheel（cp310/311/312 都有），所以 arm64 侧不需要源码编译。
   （CI 里 arm64 腿跑**原生** `ubuntu-24.04-arm` runner——public 仓库免费，QEMU 已整个移除；
-  详见 `.github/workflows/release.yml` 头注释。）
+  详见 `.github/workflows/runner.yml` 头注释。）
 - **版本钉死**（§6.2）：`ARG AIS_BENCH_VERSION=3.1.20260630`，禁止 latest；
   镜像源可用 `ARG PIP_INDEX_URL` / `ARG TORCH_INDEX_URL` 覆盖给内网构建。
 - 构建期会自检：`ais_bench --help` 能跑、`__version__` 以 `3.1` 开头、
@@ -359,14 +359,14 @@ python:3.10-slim-bookworm                    # 多架构官方基础镜像
 
 ```bash
 docker build -f runners/aisbench-prefix/build/Dockerfile \
-  -t ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.0 \
+  -t ghcr.io/ucm-system/argus-runner-aisbench-prefix:<version> \
   runners/aisbench-prefix
 
-# 多架构（= release.yml 的做法：amd64 腿跑 ubuntu-latest、arm64 腿跑 ubuntu-24.04-arm
+# 多架构（= runner.yml 的做法：amd64 腿跑 ubuntu-latest、arm64 腿跑 ubuntu-24.04-arm
 # 原生构建 + imagetools create 合清单；本机单机验证用 --platform --load 走 binfmt）
 docker buildx build --platform linux/amd64,linux/arm64 --push \
   -f runners/aisbench-prefix/build/Dockerfile \
-  -t ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.0 runners/aisbench-prefix
+  -t ghcr.io/ucm-system/argus-runner-aisbench-prefix:<version> runners/aisbench-prefix
 
 # 关键断言：镜像里真有 ais_bench，且跑在 uid 10001
 docker run --rm <img> bash -lc 'command -v ais_bench && ais_bench --help >/dev/null && id'
@@ -387,7 +387,7 @@ task:
   runners:
     - name: prefix-sweep
       runner: aisbench-prefix
-      version: "0.1.0"
+      version: "<version>"       # 取当前 runner.yaml.version
       execution: { profile: k8s-npu }
       on_failure: continue
       input: >-
@@ -412,7 +412,7 @@ echo '{"concurrency":[16],"input_len":2048,"output_len":1024,"data_num":64,
 docker run --rm --add-host=host.docker.internal:host-gateway \
   -e AG_TASK_ID=local -v /tmp/prefix-out:/workspace/output \
   -v /tmp/params.jsonl:/workspace/input/params.jsonl:ro \
-  ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.0 \
+  ghcr.io/ucm-system/argus-runner-aisbench-prefix:<version> \
   /runner/run.sh --url http://host.docker.internal:8000/v1 \
     --model_name Qwen3-32B --model_path /models/Qwen3-32B
 ```
@@ -428,9 +428,9 @@ py -3.11 runners/aisbench-prefix/tests/test_metrics_endpoint.py   # metrics_info
 
 # 2) 容器里的全链路冒烟（唯一入口；同一条命令也能在任意装了 pandas/requests 的 Linux 里跑）
 docker build -f runners/aisbench-prefix/tests/Dockerfile.stub \
-  -t ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.5-stub runners/aisbench-prefix
+  -t argus-runner-aisbench-prefix:stub runners/aisbench-prefix
 docker run --rm -e SMOKE_WORK=/tmp/prefix-smoke --entrypoint bash \
-  ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.5-stub /runner/tests/smoke.sh
+  argus-runner-aisbench-prefix:stub /runner/tests/smoke.sh
 ```
 
 | 用例 | 构造 | 断言 |
@@ -469,7 +469,7 @@ docker run --rm -e SMOKE_WORK=/tmp/prefix-smoke --entrypoint bash \
    （`executor/render.go` 没给 Job 设这个变量）；本地跑可以自行 `-e AG_RUNNER_IMAGE=…`。
 9. **`work_path`/`dataset_path` 必须在 `/tmp` 或 `/workspace/output` 下**（平台只读根文件系统）。
    `work_path` 可写性探测失败时直接 `failed`，不会硬跑。
-10. **arm64 构建走原生 runner**：release.yml 的 arm64 腿跑 `ubuntu-24.04-arm`（public 仓库
+10. **arm64 构建走原生 runner**：runner.yml 的 arm64 腿跑 `ubuntu-24.04-arm`（public 仓库
     免费），QEMU 步骤已整个移除（aisbench-sla 0.6.0 起镜像同样自打多架构后，所有镜像
     基镜像均为多架构）——torch/pandas 这类重依赖的解依赖从几十分钟降到分钟级。
     CI 上是原生速度。
@@ -489,7 +489,7 @@ bash runners/aisbench-prefix/tests/smoke.sh
 py -3.11 runners/aisbench-prefix/tests/validate_result_schema.py
 # 5) 发布镜像按发版 context 构建（双架构见上一节）
 docker build -f runners/aisbench-prefix/build/Dockerfile \
-  -t ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.0 runners/aisbench-prefix
+  -t ghcr.io/ucm-system/argus-runner-aisbench-prefix:<version> runners/aisbench-prefix
 ```
 
 ## 本机验证记录（2026-11-27）
