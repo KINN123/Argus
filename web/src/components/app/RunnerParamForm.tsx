@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Combobox } from '@/components/ui/combobox'
 import { Field, Input, Select } from '@/components/ui/input'
 import type { RunnerParameter } from '@/api/types'
 
@@ -23,7 +24,8 @@ export interface ParamFieldCopy {
  * 不出现结构化字段）。因此：
  *   - 表单与原文双向同步：外部（重试回填 / 粘贴）改了 `value`，表单跟着重建；
  *   - 未声明的字段不显示，也不会被表单丢掉（解析时原样保留）；
- *   - `enum_source: model_catalog` 的参数渲染"下拉 + ☐ 自定义"，没有列表时退化为手输。
+ *   - `enum_source: model_catalog` 的参数渲染「联想输入框」（输入即过滤候选，也可直接手填），
+ *     没有列表时退化为手输。
  */
 export function RunnerParamForm({
   parameters,
@@ -60,7 +62,6 @@ export function RunnerParamForm({
   const extras = useRef<Record<string, unknown>>({})
   const lastEmitted = useRef<string | null>(null)
   const [values, setValues] = useState<Record<string, string>>(() => parseValues(value, parameters))
-  const [customModel, setCustomModel] = useState<Record<string, boolean>>({})
 
   // 外部改了原文（重试回填、粘贴 JSONL）→ 重建表单；自己 emit 的改动不回灌，避免光标跳动
   useEffect(() => {
@@ -68,13 +69,6 @@ export function RunnerParamForm({
     const parsed = parseRaw(value)
     extras.current = parsed.extras
     setValues(parsed.values)
-    const custom: Record<string, boolean> = {}
-    for (const p of parameters) {
-      if (p.enum_source !== 'model_catalog') continue
-      const current = parsed.values[p.name] ?? ''
-      if (current && !modelOptions.includes(current)) custom[p.name] = true
-    }
-    setCustomModel(custom)
     // 只按 value 重建：parameters/modelOptions 的变化不应覆盖用户正在输入的内容
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value])
@@ -133,14 +127,14 @@ export function RunnerParamForm({
           const hint = copy && 'hint' in copy ? copy.hint : firstSentence(p.description)
           const fieldClass = copy?.full ? 'sm:col-span-2' : undefined
 
-          // model_catalog：下拉 + ☐ 自定义（没有可选值时不渲染复选框，直接手输）
+          // model_catalog：联想输入框（D-81）。输入框始终可编辑，候选浮层挂在字段下方——
+          // 不再用原生 select（模型多时只能滚动找，弹层还会盖住字段本身）。
+          // 没有可选值（取不到 /models）时退化为普通手输框。
           if (p.enum_source === 'model_catalog') {
             const hasOptions = modelOptions.length > 0
-            const custom = customModel[p.name] ?? false
             const current = values[p.name] ?? ''
-            const inList = modelOptions.includes(current)
-            // hint 只在**取不到列表**时说一句（用户得知道为什么是手输框）；列表正常时下拉
-            // 本身就是说明，「来自 /models 挂载 · 缓存 5 分钟」是实现细节，不进表单（用户裁决 2026-12-01）。
+            // hint 只在**取不到列表**时说一句（用户得知道为什么没有联想候选）；列表正常时
+            // 候选本身就是说明，「来自 /models 挂载 · 缓存 5 分钟」是实现细节，不进表单（用户裁决 2026-12-01）。
             // copy.hint 允许显式 null 表示「不要 hint」。
             const modelHint =
               copy && 'hint' in copy
@@ -150,55 +144,19 @@ export function RunnerParamForm({
                   : '暂时取不到 /models 列表，直接手填'
             return (
               <Field key={p.name} label={labelNode} hint={modelHint} htmlFor={id} className="sm:col-span-2">
-                <div className="flex flex-col gap-2">
-                  {hasOptions ? (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Select
-                        id={id}
-                        data-testid={`${testIdPrefix}-select-${p.name}`}
-                        aria-label={`选择 ${p.name}`}
-                        aria-invalid={fieldInvalid(p) || undefined}
-                        value={custom || !inList ? '' : current}
-                        disabled={custom}
-                        onChange={(e) => setField(p.name, e.target.value)}
-                        className="min-w-[16rem] flex-1"
-                      >
-                        <option value="">选择已有模型…</option>
-                        {modelOptions.map((m) => (
-                          <option key={m} value={m}>
-                            {m}
-                          </option>
-                        ))}
-                      </Select>
-                      <label className="inline-flex items-center gap-1.5 text-2xs text-fg-2">
-                        <input
-                          type="checkbox"
-                          data-testid={`${testIdPrefix}-custom-${p.name}`}
-                          checked={custom}
-                          onChange={(e) => {
-                            const on = e.target.checked
-                            setCustomModel((prev) => ({ ...prev, [p.name]: on }))
-                            if (!on && !inList) setField(p.name, '')
-                          }}
-                          className="size-3.5 rounded-sm border-line"
-                        />
-                        自定义{copy?.label ?? (p.name === 'model_path' ? '模型路径' : '值')}
-                      </label>
-                    </div>
-                  ) : null}
-                  {!hasOptions || custom ? (
-                    <Input
-                      id={hasOptions ? `${id}-custom` : id}
-                      data-testid={`${testIdPrefix}-input-${p.name}`}
-                      aria-invalid={fieldInvalid(p) || undefined}
-                      ref={p.name === anchorName ? (anchorRef as never) : undefined}
-                      value={current}
-                      onChange={(e) => setField(p.name, e.target.value)}
-                      placeholder={copy?.placeholder ?? '/models/Qwen3-32B'}
-                      aria-label={p.name}
-                    />
-                  ) : null}
-                </div>
+                {/* options 为空（取不到 /models）时同一个输入框仍然手填：不换成另一种控件，
+                    目录晚到也不会把用户正在输入的焦点/内容顶掉。 */}
+                <Combobox
+                  id={id}
+                  value={current}
+                  onChange={(next) => setField(p.name, next)}
+                  options={modelOptions}
+                  ariaLabel={copy?.label ?? p.name}
+                  ariaInvalid={fieldInvalid(p)}
+                  placeholder={copy?.placeholder ?? '/models/Qwen3-32B'}
+                  testId={`${testIdPrefix}-input-${p.name}`}
+                  inputRef={p.name === anchorName ? (anchorRef as never) : undefined}
+                />
               </Field>
             )
           }

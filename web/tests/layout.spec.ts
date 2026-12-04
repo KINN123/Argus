@@ -366,8 +366,9 @@ test('提交页：服务来源一张卡两形态 + Deploy YAML 语法高亮与 T
   await sourceMode.getByRole('button', { name: '已有服务' }).click()
   await expect(page.getByTestId('service-exist-runner')).toBeVisible()
   await expect(page.getByTestId('deploy-input-url')).toBeVisible()
-  // model_path 有 enum_source: model_catalog → 渲染下拉（mock 的 /models 有 3 个模型）
-  await expect(page.getByTestId('deploy-select-model_path')).toBeVisible()
-  await expect(page.getByTestId('deploy-custom-model_path')).toBeVisible()
+  // model_path 有 enum_source: model_catalog → 联想输入框（mock 的 /models 有 3 个模型）
+  await expect(page.getByTestId('deploy-input-model_path')).toBeVisible()
+  await page.getByTestId('deploy-input-model_path').click()
+  await expect(page.getByTestId('deploy-input-model_path-listbox')).toBeVisible()
   await expect(page.getByLabel('部署描述 YAML')).toHaveCount(0)
 })

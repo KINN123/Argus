@@ -441,8 +441,8 @@ volumeMount**，不是多条 volume（与 §6.8 output/input 复用同一卷声�
 `mount_path=/models` + `alias_paths=["/mnt/model"]` → `/mnt/model` 映射到 `/models`。
 别名与 `mount_path` 同 claim、同读写权限；冲突规则（绝对路径、非保留路径、全局唯一）与 `mount_path` 一致。
 
-**`GET /models` 的语义（2026-11-27 起；2026-11-30 升级为平台目录服务，D-81）**：提交页"模型路径"下拉框的
-数据源。`?profile=` 必填——`claim_name` 是 namespace 作用域对象，列举要在 runner Job 的同一 namespace
+**`GET /models` 的语义（2026-11-27 起；2026-11-30 升级为平台目录服务，D-81）**：提交页"模型路径"联想输入框的
+数据源（输入即按关键字过滤候选；候选浮层挂在字段下方，不遮挡输入框）。`?profile=` 必填——`claim_name` 是 namespace 作用域对象，列举要在 runner Job 的同一 namespace
 （profile.namespace）里做才能看到同一个 PVC。数据源**两级**：
 
 1. **argusd 本地目录**（`AG_MODEL_CATALOG_DIR`）：运维把同一 PVC 挂进控制面时直接 `readdir`，零额外 Pod；
@@ -455,7 +455,7 @@ volumeMount**，不是多条 volume（与 §6.8 output/input 复用同一卷声�
 （`mount_path + "/" + 目录名`，2026-12-02 D-85：前端直接用作 `model_path`，不再自行拼挂载点
 前缀——目录名 = 去掉该前缀）。平台**不登记模型**、不解释模型格式（§10.4：路径是不透明
 字符串）。`available:false`（`model_dir_not_mounted` / `probe_unavailable` / `probe_failed`）都返回 200：
-下拉框是**增强**，前端拿不到列表就回退手输框，绝不挡提交。
+联想候选是**增强**，前端拿不到列表就回退普通手输框，绝不挡提交。
 
 > Runner 注册**没有**运行时管理端点：目录自动发现（扫描 `runners/*/runner.yaml`），`deploy` / `clean` 角色仅内置、
 > 用户注册拒绝（§5.1）；版本退役靠目录比对标 `orphaned`（`registry.Store.MarkRunnerOrphaned`，D-60）。

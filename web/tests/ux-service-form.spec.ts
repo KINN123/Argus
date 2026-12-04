@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 /**
  * D-79/D-80/D-81 的提交页回归：
  *  ① 「已有服务」不再是一组静态三元组，而是内置 `exist-deploy` 的参数表单——
- *     url 必填、model_path 有 `enum_source: model_catalog` → 下拉 + ☐ 自定义模型路径；
+ *     url 必填、model_path 有 `enum_source: model_catalog` → 联想输入框（输入即过滤，也可手填）；
  *  ② `mock-deploy` 是 exist-deploy 的预设条目：选中即零输入，不出现 JSONL 编辑器。
  */
 test.describe.configure({ mode: 'serial' })
@@ -13,7 +13,7 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
 })
 
-test('① 已有服务 = exist-deploy 参数表单：url 必填 + 模型下拉 + 自定义模型路径', async ({ page }) => {
+test('① 已有服务 = exist-deploy 参数表单：url 必填 + 模型路径联想 + 手填', async ({ page }) => {
   await page.goto('/submit')
   await page.getByTestId('source-mode').getByRole('button', { name: '已有服务' }).click()
 
@@ -24,19 +24,46 @@ test('① 已有服务 = exist-deploy 参数表单：url 必填 + 模型下拉 +
   await expect(url).toBeVisible()
   await url.fill('http://10.0.0.99:8000/v1')
 
-  // 下拉数据来自 GET /models（mock 给了 3 个模型，挂载点 /models）
-  const select = page.getByTestId('deploy-select-model_path')
-  await expect(select).toBeVisible()
-  await select.selectOption('/models/Qwen3-32B')
-  await expect(select).toHaveValue('/models/Qwen3-32B')
+  // 联想输入框：聚焦即列出 /models 的候选（mock 给了 3 个模型）
+  const path = page.getByTestId('deploy-input-model_path')
+  await expect(path).toBeVisible()
+  await path.click()
+  const listbox = page.getByTestId('deploy-input-model_path-listbox')
+  await expect(listbox).toBeVisible()
+  await expect(listbox.getByRole('option')).toHaveCount(3)
 
-  // ☐ 自定义模型路径 → 下拉禁用、手输可编辑
-  await page.getByTestId('deploy-custom-model_path').check()
-  await expect(select).toBeDisabled()
-  const custom = page.getByTestId('deploy-input-model_path')
-  await expect(custom).toBeVisible()
-  await custom.fill('/models/custom-model')
-  await expect(custom).toHaveValue('/models/custom-model')
+  // 候选浮层挂在输入框下方：输入框始终可见，不被弹层遮住（这次的回归点）
+  const inputBox = await path.boundingBox()
+  const panelBox = await listbox.boundingBox()
+  expect(inputBox && panelBox).toBeTruthy()
+  expect(panelBox!.y).toBeGreaterThanOrEqual(inputBox!.y + inputBox!.height - 1)
+
+  // 输入即过滤（大小写不敏感），Enter 选中
+  await path.fill('qwen3-32b')
+  await expect(listbox.getByRole('option')).toHaveCount(1)
+  await expect(listbox.getByRole('option', { name: '/models/Qwen3-32B' })).toBeVisible()
+  await path.press('Enter')
+  await expect(path).toHaveValue('/models/Qwen3-32B')
+  await expect(listbox).toHaveCount(0)
+
+  // ↑↓ 在过滤结果里移动（`qwen3-` 命中两个）后 Enter
+  await path.fill('qwen3-')
+  await expect(listbox.getByRole('option')).toHaveCount(2)
+  await path.press('ArrowDown')
+  await path.press('Enter')
+  await expect(path).toHaveValue('/models/Qwen3-0.6B')
+
+  // 鼠标点候选：清空后列出全部，点任一候选即回填（输入框保持可见）
+  await path.fill('')
+  await expect(listbox.getByRole('option')).toHaveCount(3)
+  await listbox.getByRole('option', { name: '/models/Qwen2.5-7B-Instruct' }).click()
+  await expect(path).toHaveValue('/models/Qwen2.5-7B-Instruct')
+
+  // 候选外的路径直接手填（不再需要「自定义」复选框）
+  await path.fill('/models/custom-model')
+  await expect(path).toHaveValue('/models/custom-model')
+  await url.click()
+  await expect(listbox).toHaveCount(0)
 
   // 提交：走 deploy 引用（exist-deploy），不是 service 三元组
   await page.getByTestId('submit-task').click()

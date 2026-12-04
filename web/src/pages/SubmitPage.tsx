@@ -10,6 +10,7 @@ import { RunnerParamForm, type ParamFieldCopy } from '@/components/app/RunnerPar
 import { Badge, Tag } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
+import { Combobox } from '@/components/ui/combobox'
 import { Field, Input, Select } from '@/components/ui/input'
 import { YamlEditor, type YamlEditorError } from '@/components/ui/yaml-editor'
 import { JsonlEditor } from '@/components/ui/jsonl-editor'
@@ -32,7 +33,7 @@ import { cn } from '@/lib/utils'
  *  - deploy：**runner 引用**（与 runners[] 同构）——目录里 role=deploy 的 Runner 每个一张卡
  *    （genet-deploy / exist-deploy / mock-deploy / 未来新增，平台不感知具体名字），
  *    输入框按该 runner 的 input_format 给对应编辑器（D-67；jsonl 且声明了 parameters 时给参数表单，
- *    D-81 的 `enum_source: model_catalog` 会渲染「下拉 + ☐ 自定义」）；clean 是否注入由该 runner 的
+ *    D-81 的 `enum_source: model_catalog` 会渲染联想输入框）；clean 是否注入由该 runner 的
  *    runner.yaml（clean_runner 声明）决定，提交体不出现 clean。
  *  - service：不部署（D-79）——注册表里有内置 `exist-deploy` 时走它（探活 + 模型校验 + 四件套导出），
  *    没有则回退 `service` 静态三元组（兼容路径）。
@@ -165,12 +166,10 @@ export function SubmitPage() {
   const [modelName, setModelName] = useState('')
   const [modelPath, setModelPath] = useState('')
   /**
-   * 模型路径下拉框（GET /models，2026-11-27）：/models 共享挂载下已有哪些模型。
-   * `available:false`（没有挂载点 / 探针失败）不是错误——不渲染下拉框，保留手输框。
+   * 模型目录（GET /models，2026-11-27）：/models 共享挂载下已有哪些模型。
+   * `available:false`（没有挂载点 / 探针失败）不是错误——不给联想候选，保留手输框。
    */
   const [modelListing, setModelListing] = useState<ModelListing | null>(null)
-  /** 用户显式选了「手动输入…」后不再弹下拉（点了「从列表选择」才回来）。 */
-  const [manualPathMode, setManualPathMode] = useState(false)
   const [precheck, setPrecheck] = useState<PrecheckMode>('auto')
   /**
    * runner 超时（秒，#160）：Task 级一个值，写进每个 runners[].timeout_seconds；留空 = 平台默认
@@ -261,11 +260,9 @@ export function SubmitPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [retryId, runners.loading])
 
-  /** 有可选模型且当前值能对上列表（或为空）才渲染下拉；手输模式/取不到列表时回退 Input。
+  /** 有可选模型时给联想候选；取不到列表时回退普通手输框。
    *  GET /models 直接返回完整路径（mount_path + / + 目录名，D-85）：前端不再拼前缀。 */
   const modelOptions = modelListing?.available ? (modelListing.models ?? []) : []
-  const showModelSelect =
-    !manualPathMode && modelOptions.length > 0 && (modelPath === '' || modelOptions.includes(modelPath))
 
   /**
    * 右栏说明针对**当前 runner**：点 runner 卡片 / 选 Runner / 添加 runner 都会把它设为当前。
@@ -1124,61 +1121,30 @@ export function SubmitPage() {
                   <Input value={modelName} onChange={(e) => setModelName(e.target.value)} placeholder="Qwen3-32B" />
                 </Field>
                 <Field label="模型路径" className="sm:col-span-3">
-                  {showModelSelect ? (
-                    <div className="flex items-center gap-2">
-                      <Select
-                        aria-label="选择 /models 下的模型"
-                        data-testid="model-path-select"
-                        value={modelOptions.includes(modelPath) ? modelPath : ''}
-                        onChange={(e) => {
-                          const value = e.target.value
-                          if (value === '__manual__') {
-                            setManualPathMode(true)
-                            return
-                          }
-                          setModelPath(value)
-                        }}
+                  <div className="flex items-center gap-2">
+                    {/* 有 /models 目录时给联想候选（输入即过滤，候选浮层不盖住输入框）；
+                        取不到列表时同一个输入框直接手填（D-81：候选是增强，绝不挡提交）。 */}
+                    <Combobox
+                      value={modelPath}
+                      onChange={setModelPath}
+                      options={modelOptions}
+                      placeholder="/models/Qwen3-32B"
+                      ariaLabel="模型路径"
+                      testId="model-path-input"
+                      className="flex-1"
+                    />
+                    {modelPath ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        data-testid="model-path-clear"
+                        aria-label="清空模型路径"
+                        onClick={() => setModelPath('')}
                       >
-                        <option value="">选择已有模型…</option>
-                        {modelOptions.map((m) => (
-                          <option key={m} value={m}>
-                            {m}
-                          </option>
-                        ))}
-                        <option value="__manual__">手动输入…</option>
-                      </Select>
-                      {modelPath ? (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          data-testid="model-path-clear"
-                          aria-label="清空模型路径"
-                          onClick={() => setModelPath('')}
-                        >
-                          清空
-                        </Button>
-                      ) : null}
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-2">
-                      <Input
-                        value={modelPath}
-                        onChange={(e) => setModelPath(e.target.value)}
-                        placeholder="/models/Qwen3-32B"
-                        aria-label="模型路径"
-                      />
-                      {modelOptions.length > 0 ? (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          data-testid="model-path-back-to-list"
-                          onClick={() => setManualPathMode(false)}
-                        >
-                          从列表选择
-                        </Button>
-                      ) : null}
-                    </div>
-                  )}
+                        清空
+                      </Button>
+                    ) : null}
+                  </div>
                 </Field>
                 </div>
               </div>
