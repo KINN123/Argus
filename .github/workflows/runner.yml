@@ -58,6 +58,7 @@ jobs:
     name: 发现 Runner 并生成矩阵
     runs-on: ubuntu-latest
     outputs:
+      owner: ${{ steps.list.outputs.owner }}
       build_matrix: ${{ steps.list.outputs.build_matrix }}
       merge_matrix: ${{ steps.list.outputs.merge_matrix }}
     steps:
@@ -68,6 +69,8 @@ jobs:
         name: 解析变更集 + runner.yaml（version / entry）→ 矩阵
         run: |
           set -euo pipefail
+          # 镜像仓库路径必须小写；GitHub 用户名可能包含大写字母。
+          echo "owner=${OWNER,,}" >> "$GITHUB_OUTPUT"
           # ---- 变更集：动了哪些 runners/<name>/（dispatch 指定 Runner 时用它）----
           case "${{ github.event_name }}" in
             pull_request)
@@ -164,6 +167,8 @@ jobs:
   build:
     name: 构建（${{ matrix.image }} / ${{ matrix.arch }}，原生）
     needs: discover
+    env:
+      OWNER: ${{ needs.discover.outputs.owner }}
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -223,6 +228,8 @@ jobs:
   merge:
     name: 合并清单、钉死闸、打 tag（${{ matrix.image }}）
     needs: [discover, build]
+    env:
+      OWNER: ${{ needs.discover.outputs.owner }}
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     strategy:
