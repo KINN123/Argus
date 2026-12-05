@@ -1,0 +1,43 @@
+name: sleep
+version: 1.0.0
+display_name: 定时等待（空跑）
+description: |
+  什么都不做的 test Runner：睡满 `duration_seconds` 后直接成功。
+  用途：占位与编排调试——验证 Task 状态机、超时/取消链路、runner 串行编排，
+  或在两个有副作用的 runner 之间人为拉开时间间隔。不发请求、不碰服务端点、
+  不产出任何业务指标（result.json 只带空 metrics，满足 D-74 三选一产物契约）。
+
+role: test
+on_failure: continue        # 空跑失败（参数错）不影响后续 runner；由平台 Task 超时兜底
+
+entry: ["/runner/run.sh"]   # exec form 数组，平台直接 exec、不经 shell、不追加 argv（D-66）
+input_format: jsonl
+
+# 镜像由 CI 构建产出（build/Dockerfile；runner.yml 按 runner.yaml.version 打 tag）。
+# 平台不 build（§6.2）；镜像引用形态不限，tag/digest 都行（§5.6）。
+image: ghcr.io/ucm-system/argus-runner-sleep:1.0.0
+
+resources:
+  cpu: "10m"                # 纯 sleep：不给算力就是最大的友好
+  memory: "32Mi"
+  gpu: { resource: nvidia.com/gpu, count: 0 }
+
+concurrency:
+  endpoint_exclusive: false # 不访问任何服务端点，无需独占（§6.7）
+
+mounts: []
+
+# 无导出、无消费（§5.12）：不产出下游 key，也不依赖 deploy 四件套。
+exports: []
+consumes: []
+
+# 业务参数 schema（jsonl，§5.4）：唯一参数是等待时长；范围校验（非负整数）归本 Runner。
+parameters:
+  - name: duration_seconds
+    type: integer
+    required: false
+    default: 0
+    description: "等待时长（秒），0 = 立即成功（空输入合法，全走缺省）。上限由平台 Task 级 timeout_seconds 管辖（RUNNER_TIMEOUT），本 Runner 不另设上限。"
+
+# placeholder 必须与 input_format 同格式（D-67）：jsonl = 单行完整 JSON 对象。
+placeholder: '{"duration_seconds":60}'
