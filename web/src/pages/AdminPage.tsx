@@ -25,7 +25,7 @@ import { Tabs, tabPanelProps } from '@/components/ui/tabs'
 import { useToast } from '@/components/ui/toast'
 import { useAsync } from '@/hooks/useAsync'
 import { useIdentity } from '@/hooks/useIdentity'
-import { formatDateTime, formatDuration } from '@/lib/utils'
+import { copyText, formatDateTime, formatDuration } from '@/lib/utils'
 
 type TabKey = 'profiles' | 'clusters' | 'mounts' | 'secrets' | 'audit'
 
@@ -708,10 +708,11 @@ function MountsTab() {
   }
 
   const copyYaml = async () => {
-    try {
-      await navigator.clipboard.writeText(PV_PVC_YAML)
+    // 共享 copyText（带 execCommand 兜底）：http 站点也能复制，失败再让人手动选
+    const ok = await copyText(PV_PVC_YAML)
+    if (ok) {
       toast({ title: 'PV + PVC YAML 已复制', description: '在集群里 kubectl apply 之后，回来填 PVC 名', tone: 'ok' })
-    } catch {
+    } else {
       toast({ title: '复制失败', description: '浏览器不允许写剪贴板，请手动选中复制', tone: 'err' })
     }
   }

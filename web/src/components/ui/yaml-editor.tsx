@@ -12,7 +12,7 @@ import CodeMirror, {
 } from '@uiw/react-codemirror'
 import { yaml } from '@codemirror/lang-yaml'
 import { Check, Copy, FileCode, Maximize2 } from 'lucide-react'
-import { cn } from '@/lib/utils'
+import { cn, copyText } from '@/lib/utils'
 import { editorAutoHeight, editorContentLines, useEditorAutoGrow } from '@/lib/editor-autogrow'
 
 /**
@@ -264,13 +264,11 @@ export function YamlEditor({
   }, [error, value, mounted])
 
   const copyValue = async () => {
-    try {
-      await navigator.clipboard.writeText(value)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1500)
-    } catch {
-      // 剪贴板被浏览器策略拒绝时不打扰用户：编辑器里本来就能 Ctrl/Cmd+C
-    }
+    // 共享 copyText（带 execCommand 兜底）：http 站点 / 权限被拒时不再静默失败
+    const ok = await copyText(value)
+    if (!ok) return
+    setCopied(true)
+    window.setTimeout(() => setCopied(false), 1500)
   }
 
   return (

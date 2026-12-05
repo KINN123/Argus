@@ -8,6 +8,7 @@ import { Table, TBody, TD, TH, THead, TR, TableWrap } from '@/components/ui/tabl
 import { LoadingBlock, ErrorState } from '@/components/ui/states'
 import { useAsync } from '@/hooks/useAsync'
 import { inputFormatLabel } from '@/lib/runner-format'
+import { copyText } from '@/lib/utils'
 
 const INPUT_FORMAT_TONE = { jsonl: 'primary', yaml: 'info', text: 'muted' } as const
 
@@ -132,10 +133,12 @@ export function RunnerDrawer({
       window.setTimeout(() => setCopiedKey((prev) => (prev === snippet ? null : prev)), 1500)
       return
     }
-    // 剪贴板可能被浏览器策略拒绝（非 https / 无权限）：静默降级，不弹未处理的 rejection
-    void navigator.clipboard?.writeText(snippet).catch(() => undefined)
-    setCopiedKey(snippet)
-    window.setTimeout(() => setCopiedKey((prev) => (prev === snippet ? null : prev)), 1500)
+    // 走共享 copyText（带 execCommand 兜底）：http 站点 / 权限被拒时不再静默失败还亮「已复制」
+    void copyText(snippet).then((ok) => {
+      if (!ok) return
+      setCopiedKey(snippet)
+      window.setTimeout(() => setCopiedKey((prev) => (prev === snippet ? null : prev)), 1500)
+    })
   }
 
   return (

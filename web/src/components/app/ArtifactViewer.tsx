@@ -4,6 +4,7 @@ import { api } from '@/api'
 import { toApiError } from '@/api/client'
 import type { ApiErrorBody, Artifact } from '@/api/types'
 import { Button, buttonClassName } from '@/components/ui/button'
+import { CopyButton } from '@/components/ui/copy-button'
 import { Dialog } from '@/components/ui/dialog'
 import { Banner, LoadingBlock } from '@/components/ui/states'
 import { Table, TBody, TD, TH, THead, TR, TableWrap } from '@/components/ui/table'
@@ -318,15 +319,23 @@ export function ArtifactPreviewBody({
         )
       }
       return (
-        <div
-          data-testid="artifact-json-tree"
-          className={cn(
-            // JSON 是结构化数据而非终端日志：浅色表面 + 细边框，键值沿用控制面语义色。
-            'overflow-auto rounded-md border border-line-soft bg-surface px-3 py-2',
-            stretch ? 'h-full' : 'max-h-[26rem]',
-          )}
-        >
-          <JsonNode value={parsed} depth={0} />
+        <div className="flex flex-col gap-2">
+          {/* 树形视图没法整体选中复制（折叠节点不在 DOM 里），原文复制就交给这个按钮——
+              result.json 是最常被预览的产物，此前整个 JSON 预览没有任何复制入口（用户反馈）。 */}
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-2xs text-fg-3">树形折叠仅供浏览，复制以原文为准</p>
+            <CopyButton value={content.text ?? ''} label="复制 JSON 原文" testId="artifact-json-copy" />
+          </div>
+          <div
+            data-testid="artifact-json-tree"
+            className={cn(
+              // JSON 是结构化数据而非终端日志：浅色表面 + 细边框，键值沿用控制面语义色。
+              'overflow-auto rounded-md border border-line-soft bg-surface px-3 py-2',
+              stretch ? 'min-h-0 flex-1' : 'max-h-[26rem]',
+            )}
+          >
+            <JsonNode value={parsed} depth={0} />
+          </div>
         </div>
       )
     }
@@ -377,11 +386,15 @@ export function ArtifactPreviewBody({
               </TBody>
             </Table>
           </TableWrap>
-          <p data-testid="artifact-csv-summary" className="text-2xs text-fg-3">
-            {parsed.headers.length} 列 × {parsed.rows.length} 行
-            {parsed.truncated ? `（只渲染前 ${parsed.rows.length} 行，完整数据请下载）` : ''}
-            {parsed.headers.length > 8 ? ' · 表格可横向滚动查看右侧列' : ''}
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <p data-testid="artifact-csv-summary" className="text-2xs text-fg-3">
+              {parsed.headers.length} 列 × {parsed.rows.length} 行
+              {parsed.truncated ? `（只渲染前 ${parsed.rows.length} 行，完整数据请下载）` : ''}
+              {parsed.headers.length > 8 ? ' · 表格可横向滚动查看右侧列' : ''}
+            </p>
+            {/* 表格里没有可供全选的文本层：复制原文（CSV 行）走这里，与 JSON 预览同一入口 */}
+            <CopyButton value={content.text ?? ''} label="复制 CSV 原文" testId="artifact-csv-copy" />
+          </div>
         </div>
       )
     }

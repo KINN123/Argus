@@ -3,7 +3,7 @@ import { Check, Copy, Crosshair } from 'lucide-react'
 import type { ApiErrorBody, ValidationIssue } from '@/api/types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { cn } from '@/lib/utils'
+import { cn, copyText } from '@/lib/utils'
 
 /**
  * 表单内错误摘要（用户反馈 P0：提交失败"根本看不到为什么"）。
@@ -52,21 +52,22 @@ export function FormErrorSummary({ error, issues = [], onJumpTo, className }: Fo
 
   const copyTrace = async () => {
     if (!error?.trace_id) return
-    try {
-      await navigator.clipboard.writeText(error.trace_id)
-    } catch {
-      // 剪贴板不可用（http / 权限）时退化成选中文本
-      const range = document.createRange()
-      const target = ref.current?.querySelector('[data-trace-id]')
-      if (target) {
-        range.selectNodeContents(target)
-        const selection = window.getSelection()
-        selection?.removeAllRanges()
-        selection?.addRange(range)
-      }
+    // 共享 copyText（带 execCommand 兜底）：http 站点也能直接复制
+    const ok = await copyText(error.trace_id)
+    if (ok) {
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1600)
+      return
     }
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1600)
+    // 两条复制路都失败：退化成选中文本，让人 Ctrl/Cmd+C——此时不亮「已复制」（没复制成就是没成）
+    const range = document.createRange()
+    const target = ref.current?.querySelector('[data-trace-id]')
+    if (target) {
+      range.selectNodeContents(target)
+      const selection = window.getSelection()
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+    }
   }
 
   return (

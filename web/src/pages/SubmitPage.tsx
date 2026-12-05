@@ -21,6 +21,7 @@ import { Banner } from '@/components/ui/states'
 import { FormErrorSummary } from '@/components/app/FormErrorSummary'
 import { PageHeader } from '@/components/app/PageHeader'
 import { useToast } from '@/components/ui/toast'
+import { copyText } from '@/lib/utils'
 import { useAsync } from '@/hooks/useAsync'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { useIdentity } from '@/hooks/useIdentity'
@@ -875,7 +876,12 @@ export function SubmitPage() {
               type="button"
               data-testid="toast-copy-task-id"
               className="inline-flex h-6 items-center rounded-sm bg-white/15 px-2 text-2xs text-white hover:bg-white/25"
-              onClick={() => void navigator.clipboard?.writeText(taskId)}
+              onClick={() => {
+                void copyText(taskId).then((ok) => {
+                  // toast 里的按钮没有自己的状态位：失败就另弹一条，别让用户复制了个寂寞
+                  if (!ok) toast({ title: '复制失败，请手动复制 Task ID', tone: 'err' })
+                })
+              }}
             >
               复制 ID
             </button>

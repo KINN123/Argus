@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowUpRight, Check, Copy } from 'lucide-react'
+import { ArrowUpRight, Check, Copy, X } from 'lucide-react'
 import { api } from '@/api'
 import { toApiError } from '@/api/client'
 import type { ApiErrorBody } from '@/api/types'
 import { ARTIFACT_PREVIEW_LIMIT, formatPreviewLimit } from '@/components/app/ArtifactViewer'
 import { formatBytes } from '@/lib/download'
 import { fileViewerUrl } from '@/lib/file-viewer'
-import { cn } from '@/lib/utils'
+import { cn, copyText } from '@/lib/utils'
 
 /**
  * 输入快照块（§5.7 冻结快照）：runner 详情里可看**当时真正提交的输入原文**——
@@ -40,7 +40,7 @@ export function InputSnapshot({
   const [size, setSize] = useState<number | null>(null)
   const [overLimit, setOverLimit] = useState(false)
   const [error, setError] = useState<ApiErrorBody | null>(null)
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useState<'ok' | 'fail' | null>(null)
 
   const viewerUrl = fileViewerUrl(taskId, { path, attempt: attemptNo, seq }, window.location.search)
 
@@ -71,11 +71,13 @@ export function InputSnapshot({
     }
   }, [open, taskId, path, text, error])
 
-  const copy = () => {
+  // 走共享 copyText（async clipboard → execCommand 兜底）：http 站点 / 权限被拒时
+  // 不再像裸 navigator.clipboard 那样静默失败还照样亮「已复制」——结果是什么就报什么。
+  const copy = async () => {
     if (text == null) return
-    void navigator.clipboard?.writeText(text).catch(() => undefined)
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1500)
+    const ok = await copyText(text)
+    setCopied(ok ? 'ok' : 'fail')
+    window.setTimeout(() => setCopied(null), 1500)
   }
 
   const fileName = path.split('/').pop() ?? path
@@ -108,11 +110,20 @@ export function InputSnapshot({
                 type="button"
                 data-testid={testIdPrefix ? `${testIdPrefix}-copy-input` : undefined}
                 aria-label="复制输入原文"
-                onClick={copy}
-                className="inline-flex h-6 items-center gap-1 rounded-sm px-2 text-2xs text-fg-3 transition-colors hover:bg-line-soft hover:text-fg"
+                onClick={() => void copy()}
+                className={cn(
+                  'inline-flex h-6 items-center gap-1 rounded-sm px-2 text-2xs transition-colors hover:bg-line-soft',
+                  copied === 'fail' ? 'text-danger-text hover:text-danger-text' : 'text-fg-3 hover:text-fg',
+                )}
               >
-                {copied ? <Check className="size-3 text-success" aria-hidden /> : <Copy className="size-3" aria-hidden />}
-                {copied ? '已复制' : '复制'}
+                {copied === 'ok' ? (
+                  <Check className="size-3 text-success" aria-hidden />
+                ) : copied === 'fail' ? (
+                  <X className="size-3" aria-hidden />
+                ) : (
+                  <Copy className="size-3" aria-hidden />
+                )}
+                {copied === 'ok' ? '已复制' : copied === 'fail' ? '复制失败' : '复制'}
               </button>
             ) : null}
             <Link
