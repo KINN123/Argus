@@ -2,31 +2,14 @@
 
 这一版的主题是 **0.10.0 现场跟进**（#227）：修掉升级后仍然"服务 Pod 日志尚未落盘"的根因（集群只读 Role 缺 `pods/log get` + 采集器静默重试），采集器与部署页把失败原因说清楚；`GENET_API_KEY` 改为平台默认绑定，用户提交不再手填；Runner 镜像支持部署侧 values 改写（内网仓库），CI 与发版口径简化。同时收录两个 Runner 的稳健性修订（`genet-deploy` 1.0.5、`genet-clean` 1.0.4）。
 
-## 镜像（linux/amd64 + linux/arm64，原生构建、无 QEMU；平台与 Runner 全部由 v0.10.1 tag 一次构建）
+## 镜像（linux/amd64 + linux/arm64，平台与 Runner 全部由 v0.10.1 tag 一次构建）
 
-平台镜像：
+完整镜像清单（全部镜像与实测 index digest）见 GitHub Release
+[v0.10.1 的「镜像清单」段](https://github.com/ucm-system/Argus/releases/tag/v0.10.1)——
+清单由 release.yml 自动生成，runbook 不手工维护 digest 表。
 
-| 镜像 | index digest |
-|---|---|
-| `ghcr.io/ucm-system/argus-server:0.10.1` | `sha256:729afe3987761fa4d3f3f035f1fded25eec4a6f0182f03b275b6e9e77dd104e3` |
-| `ghcr.io/ucm-system/argus-web:0.10.1` | `sha256:5b835c57926cccb4c6d06a94dd737ca19a02c6deffa2d605c9c4ccf78b2acda1` |
-| `ghcr.io/ucm-system/argus-mock-llm:0.10.1` | `sha256:3a23684e64b3368b06ae40fcf3ce73fa59b791864497be5e6e2892df5481ec18`（上游 GPT-Zero，`mock-llm-upstream.ref` 钉版，本版无变化） |
-
-### Runner 镜像（与平台版本**两套号**，随 v0.10.1 tag 一次构建）
-
-本版有两个 Runner 发了新镜像：`genet-deploy` 1.0.5 与 `genet-clean` 1.0.4（#227），
-其余沿用各自 `runner.yaml.version`：
-
-| Runner | `runner.yaml.version` | 镜像 ref（GHCR） | 本版变化 |
-|---|---|---|---|
-| `agentx` | 1.0.20 | `ghcr.io/ucm-system/argus-runner-agentx:1.0.20` | 无 |
-| `aisbench-prefix` | 0.2.6 | `ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.6` | 无 |
-| `aisbench-sla` | 0.8.0 | `ghcr.io/ucm-system/argus-runner-aisbench-sla:0.8.0` | 无 |
-| `endpoint-probe` | 1.0.5 | `ghcr.io/ucm-system/argus-runner-endpoint-probe:1.0.5` | 无 |
-| `exist-deploy` | 1.0.4 | `ghcr.io/ucm-system/argus-runner-exist-deploy:1.0.4` | 无 |
-| `genet-clean` | 1.0.4 | `ghcr.io/ucm-system/argus-runner-genet-clean:1.0.4` | 新版本 |
-| `genet-deploy` | 1.0.5 | `ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.5` | 新版本 |
-| `mock-deploy` | 1.2.6 | `ghcr.io/ucm-system/argus-runner-mock-deploy:1.2.6` | 无 |
+本版 Runner 版本变化：`genet-deploy` 1.0.5（新）、`genet-clean` 1.0.4（新）；
+其余 Runner 沿用各自 `runner.yaml.version`。
 
 ## 1. 服务 Pod 日志：根因修复 + 不再静默（#227）
 
