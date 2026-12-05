@@ -82,7 +82,7 @@ Chart 会在**渲染期**直接失败并给出中文原因，不会让你部署�
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `image.repository` | `ghcr.io/ucm-system/argus-server` | 镜像仓库 |
-| `image.digest` / `image.tag` | `""` / `0.1.0` | **生产用 digest**（`deploy/docker/build-push.ps1` 会打印）；tag 与 digest 二选一 |
+| `image.digest` / `image.tag` | `""` / 随 chart | 默认按 **tag** 部署（发版不回填 digest）；要钉 digest 从 Release 镜像清单取值，digest 非空时优先于 tag |
 | `replicaCount` / `role` | `1` / `all` | **controller 必须单活**（无 leader election）：`role=all\|controller` 且副本 >1 渲染期直接失败；要水平扩只能拆 `role=api`（多副本）+ 独立 `controller`（1 副本） |
 | `config.env` / `config.authMode` | `prod` / `oidc` | 生产别用 dev；无 discovery 的企业 IdP 用 `oauth2` |
 | `config.deployProvider` | `genet` | `mock` 只用于本地（进程内假 Genet，genet-deploy 的联调接入点；与 mock-deploy 无关） |
@@ -181,12 +181,14 @@ git tag -a v0.1.0 -m "Argus v0.1.0" && git push origin v0.1.0
 |---|---|
 | `ghcr.io/ucm-system/argus-server` | 控制面（前端已内嵌，单端口） |
 | `ghcr.io/ucm-system/argus-web` | 可选：纯静态前端镜像（需要单独托管前端时用） |
-| `ghcr.io/ucm-system/argus-runner-<name>` | 各 Runner——**不由平台 release 构建**（`runner.yml` 在 `runners/**` 变化时独立发布，tag = `runner.yaml.version`）；release-notes 会逐一验证存在并把 digest 列进发版镜像清单 |
+| `ghcr.io/ucm-system/argus-runner-<name>` | 各 Runner——随平台 tag 由 release.yml **一次构建**（tag = `runner.yaml.version`；`runner.yml` 只做 PR 构建验证与手工补发），digest 进发版镜像清单 |
 
-平台镜像（server / web / mock-llm）随 `v*` tag 发布，有 `:<version>` / `:sha-<12>` 两个 tag，**双架构**
-`linux/amd64` + `linux/arm64`，**不打 `:latest`**（W-8）；Runner 镜像只有 `:<runner.yaml.version>` 一个 tag
-（与平台版本是两套号）。平台 digest 在 Actions 的 job summary 里，直接填 `image.digest`；Runner 镜像要钉
-digest / 换仓库时用 values 的 `runners.imageOverrides` / `runners.imagePrefixMap`，不改 runner.yaml。
+镜像随 `v*` tag 由 release.yml **一次构建**：平台三件（server / web / mock-llm，有 `:<version>` /
+`:sha-<12>` 两个 tag）+ 全部 Runner（只有 `:<runner.yaml.version>` 一个 tag，与平台版本两套号），
+均**双架构** `linux/amd64` + `linux/arm64`，**不打 `:latest`**（W-8）。
+`values.yaml` 不钉 digest（按 tag 部署）；要钉 digest 从对应版本的 GitHub Release 镜像清单取
+index digest 填 `image.digest`；Runner 镜像换仓库 / 钉 digest 用 values 的
+`runners.imageOverrides` / `runners.imagePrefixMap`，不改 runner.yaml。
 
 > 首次发版后去 **Packages → Package settings → Change visibility → Public**，否则匿名拉取 401。
 > CI 用 `GHCR_TOKEN`（PAT，`write:packages`）：本组织把默认 workflow 权限锁成 `read`，`GITHUB_TOKEN` 拿不到 `packages: write`。

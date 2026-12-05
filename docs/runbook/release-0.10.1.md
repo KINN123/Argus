@@ -2,19 +2,19 @@
 
 这一版的主题是 **0.10.0 现场跟进**（#227）：修掉升级后仍然"服务 Pod 日志尚未落盘"的根因（集群只读 Role 缺 `pods/log get` + 采集器静默重试），采集器与部署页把失败原因说清楚；`GENET_API_KEY` 改为平台默认绑定，用户提交不再手填；Runner 镜像支持部署侧 values 改写（内网仓库），CI 与发版口径简化。同时收录两个 Runner 的稳健性修订（`genet-deploy` 1.0.5、`genet-clean` 1.0.4）。
 
-## 镜像（linux/amd64 + linux/arm64，原生构建、无 QEMU）
+## 镜像（linux/amd64 + linux/arm64，原生构建、无 QEMU；平台与 Runner 全部由 v0.10.1 tag 一次构建）
 
 平台镜像：
 
 | 镜像 | index digest |
 |---|---|
-| `ghcr.io/ucm-system/argus-server:0.10.1` | `sha256:PENDING-BACKFILL` |
-| `ghcr.io/ucm-system/argus-web:0.10.1` | `sha256:PENDING-BACKFILL` |
-| `ghcr.io/ucm-system/argus-mock-llm:0.10.1` | `sha256:PENDING-BACKFILL`（上游 GPT-Zero，`mock-llm-upstream.ref` 钉版，本版无变化） |
+| `ghcr.io/ucm-system/argus-server:0.10.1` | `sha256:729afe3987761fa4d3f3f035f1fded25eec4a6f0182f03b275b6e9e77dd104e3` |
+| `ghcr.io/ucm-system/argus-web:0.10.1` | `sha256:5b835c57926cccb4c6d06a94dd737ca19a02c6deffa2d605c9c4ccf78b2acda1` |
+| `ghcr.io/ucm-system/argus-mock-llm:0.10.1` | `sha256:3a23684e64b3368b06ae40fcf3ce73fa59b791864497be5e6e2892df5481ec18`（上游 GPT-Zero，`mock-llm-upstream.ref` 钉版，本版无变化） |
 
-### Runner 镜像（与平台版本**两套号**）
+### Runner 镜像（与平台版本**两套号**，随 v0.10.1 tag 一次构建）
 
-本版有两个 Runner 发布了新镜像：`genet-deploy` 1.0.5 与 `genet-clean` 1.0.4（#227），
+本版有两个 Runner 发了新镜像：`genet-deploy` 1.0.5 与 `genet-clean` 1.0.4（#227），
 其余沿用各自 `runner.yaml.version`：
 
 | Runner | `runner.yaml.version` | 镜像 ref（GHCR） | 本版变化 |
@@ -83,8 +83,9 @@
 
 ## 升级注意
 
-1. **chart 版本 0.10.0 → 0.10.1**。`values.yaml` 中 server 与 mockLlm 的 `tag` 跟随 0.10.1，
-   digest 由回填 PR 钉住。回填前请勿在生产 values 上滚动升级。
+1. **chart 版本 0.10.0 → 0.10.1**。`values.yaml` 中 server 与 mockLlm 的 `tag` 跟随 0.10.1；
+   `digest` 字段已置空——values 按 tag 部署（2026-12-05 起发版不再回填 digest）。要钉 digest
+   的部署，从本版 GitHub Release 的镜像清单取 index digest 填 `image.digest`（digest 优先于 tag）。
 2. **RBAC（本次升级的关键）**：用 `helm upgrade` 让 chart 重建 `<release>-view` ClusterRole
    （已含 `pods/log get`）。自建 RBAC / 手工 apply 过 ClusterRole 的部署，请手动补：
    `pods` `log` 子资源的 `get`。缺了它服务 Pod 日志不会被采集（argusd 启动后与采集过程中都会

@@ -383,7 +383,9 @@ CI 阶段（单流水线，按 `paths` 过滤触发）：
 | build / image | `go build` + `pnpm build` + 体积 budget 检查；buildx 多架构（amd64/arm64）→ push → 打 digest | budget 超 10% 阻断；image 仅 `main` 与 tag 推送 |
 | helm | `helm lint` + `helm template` + `ct lint` + `helm package` | 阻断 |
 
-Runner 镜像流水线（独立 workflow）：`runners/*/` 变化触发矩阵，**上下文 = Runner 根目录**、`-f build/Dockerfile`（§5.5），tag 取该目录 `runner.yaml.version`（仅此一个 tag，不打 `:latest`、不打 `:sha-<12>`；CI 不设镜像字节级的钉死闸——同 `name@version` 的内容一致性由注册表指纹把关，execution §10，基础镜像漂移的重建不再卡死发版）；构建后冒烟：按 `runner.yaml.entry[0]` 检查 entry 文件存在且可执行（`docker run --rm --entrypoint test <image> -x <entry[0]>`，§5.6），**不在 CI 里跑真实测试**（那是 Runner 自己的 `tests/`）。合并到 `main` 才推送；PR 只构建不推送。平台 release 的 release-notes job 逐一验证 Runner 镜像存在并把 index digest 写进发版镜像清单——Runner 版本没发出来会卡住发版。
+Runner 镜像流水线（独立 workflow）：`runners/*/` 变化触发矩阵，**上下文 = Runner 根目录**、`-f build/Dockerfile`（§5.5），tag 取该目录 `runner.yaml.version`（仅此一个 tag，不打 `:latest`、不打 `:sha-<12>`；CI 不设镜像字节级的钉死闸——同 `name@version` 的内容一致性由注册表指纹把关，execution §10，基础镜像漂移的重建不再卡死发版）；构建后冒烟：按 `runner.yaml.entry[0]` 检查 entry 文件存在且可执行（`docker run --rm --entrypoint test <image> -x <entry[0]>`，§5.6），**不在 CI 里跑真实测试**（那是 Runner 自己的 `tests/`）。合并到 `main` 才推送；PR 只构建不推送。平台 release 打 tag 时一条流水线一次构建平台与全部 Runner 镜像（Runner version 取各自
+`runner.yaml.version`），发版镜像清单由本次 run 的实测 digest 生成；`runners/**` 合入 main
+不再单独发镜像（`runner.yml` 只做 PR 构建验证与手工补发）。
 
 > 控制面镜像的构建上下文是**仓库根**（要用 `server/`、`web/`、`runners/` 三个目录）；`.dockerignore` 排除 `design/`、`web/node_modules`、`.git`，避免几 MB 原型与依赖进构建层。
 

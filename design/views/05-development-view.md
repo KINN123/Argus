@@ -154,7 +154,7 @@ CI 的真实定义见 `.github/workflows/ci.yml`；Runner 镜像发布见 `runne
 | result / Job Spec | `schema_version` / `spec_version` 为 2.0；产物三选一，不强求 `result.json` |
 | `runner.yaml` | 以 ARCHITECTURE 附录 C 与 Registry Go 校验器为准；禁止字段和挂载语义以现行规格为准 |
 | Runner 镜像 | tag 取 `runner.yaml.version`；任何内容变化都升版本，同 `name@version` 不同内容拒绝（指纹 = runner.yaml + entry）。部署侧可用 Helm values 改写镜像引用（`runners.imagePrefixMap` / `runners.imageOverrides`，execution §10）——改写不进指纹，内网换仓库不改 yaml |
-| 平台镜像 / chart | 版本流程见 `skills/argus-release`；生产部署钉 digest，不使用 `:latest` |
+| 平台镜像 / chart | 版本流程见 `skills/argus-release`；打 tag 一条流水线一次产出平台与全部 Runner 镜像；生产默认按 tag 部署（values 不回填 digest），要钉 digest 从 Release 镜像清单取，不使用 `:latest` |
 | 数据库 | 只前向迁移；镜像回滚不等于数据库回滚 |
 
 ### 提交前检查

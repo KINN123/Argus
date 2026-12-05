@@ -167,10 +167,12 @@ CI（`.github/workflows/**`，仓库维护者负责）与本脚本用**同一套
 server / web 在 `release.yml`（平台 tag 触发）；**Runner 组件在 `runner.yml`**（`runners/**` 变化触发，
 tag 取该目录 `runner.yaml.version`，与平台版本两套号）。CI 的 runner 行用 `component=runner:<name>`。
 
-控制面镜像打两个 tag（`:<tag>`、`:sha-<12>`）；CI 解析脚本输出的 `DIGEST=` 写 job summary，
-Helm chart 的 `image.digest` 用它。Runner 镜像只打 `:<runner.yaml.version>`（runner.yml），
-`runner.yaml` 的 `image` 保持默认引用；部署侧换仓库 / 钉 digest 用 values 的
-`runners.imagePrefixMap` / `runners.imageOverrides`（execution §10），不改 yaml。
+控制面镜像打两个 tag（`:<tag>`、`:sha-<12>`）；CI 解析脚本输出的 `DIGEST=` 写 job summary。
+`values.yaml` 按 tag 部署（发版不回填 digest）；要钉 digest 的部署从 Release 镜像清单取值填
+`image.digest`。Runner 镜像只打 `:<runner.yaml.version>`（release.yml 随平台 tag 一次构建；
+`runner.yml` 只做 PR 构建验证与手工补发），`runner.yaml` 的 `image` 保持默认引用；
+部署侧换仓库 / 钉 digest 用 values 的 `runners.imagePrefixMap` / `runners.imageOverrides`
+（execution §10），不改 yaml。
 
 ## 排障表
 

@@ -2,7 +2,10 @@
 # design/views/05-development-view.md §8「Runner 镜像 tag 取该目录 runner.yaml.version」）
 #
 # 口径（2026-12-05 简化，见 execution.md §6.2「镜像引用」）：
-#   - 触发：runners/** 变化（PR 只构建不推送）+ 手工 dispatch（补发 / 指定 Runner / 指定平台）
+#   - 触发：PR（runners/**，只构建不推送，防 Dockerfile 腐烂）+ 手工 dispatch（补发 /
+#     指定 Runner / 指定平台）。**runners/** 合入 main 不再自动发镜像**——镜像统一在
+#     打平台 tag 时由 release.yml 一次产出（平台 + 全部 Runner，见 release.yml 头注释）；
+#     本 workflow 的 dispatch 只用于紧急补发 / 单平台验证。
 #   - 镜像落点：ghcr.io/<owner>/argus-runner-<name>:<runner.yaml.version>，仅此一个 tag
 #   - runner.yaml 的 image 是 CI 发布的**默认引用**；部署侧用 Helm values（AG_RUNNER_IMAGE_*
 #     前缀重写 / 按 runner 覆盖）改写，不改 yaml。**没有** :latest、**没有** :sha-<12> 内容 tag、
@@ -21,9 +24,6 @@ name: runner
 
 on:
   pull_request:
-    paths: ['runners/**']
-  push:
-    branches: [main]
     paths: ['runners/**']
   workflow_dispatch:
     inputs:
@@ -163,7 +163,7 @@ jobs:
   build:
     name: 构建（${{ matrix.image }} / ${{ matrix.arch }}，原生）
     needs: discover
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -222,7 +222,7 @@ jobs:
   merge:
     name: 合并清单并打 tag（${{ matrix.image }}）
     needs: [discover, build]
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

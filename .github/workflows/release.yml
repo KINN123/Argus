@@ -1,10 +1,12 @@
 # 发版：控制面多架构镜像（server / web）→ GHCR
 #
 # 触发：
-#   - push tag `v*`（例如 v0.2.0）→ 构建并推送 **linux/amd64 + linux/arm64** 两个平台；
-#     收尾的 release-notes job 自动建 **draft Release**：骨架（主题/主要变更/镜像清单/
-#     升级注意）+ 机器生成的完整镜像清单（平台镜像带 index digest，Runner 镜像解析自
-#     tag 处 runners/*/runner.yaml）。镜像清单不许手写——规范见
+#   - push tag `v*`（例如 v0.2.0）→ **一条流水线一次产出全部镜像**：平台三件
+#     （server / web / mock-llm）+ 全部 Runner（解析自 tag 处 runners/*/runner.yaml，
+#     口径：目录名 = name，有 build/Dockerfile 才算发布镜像），均
+#     **linux/amd64 + linux/arm64**；收尾的 release-notes job 自动建 **draft Release**：
+#     骨架（主题/主要变更/镜像清单/升级注意）+ 机器生成的完整镜像清单——平台与 Runner
+#     的 index digest 全部是本次 run 的实测值。镜像清单不许手写——规范见
 #     skills/argus-release/SKILL.md「Release Note 规范」（v0.6.0 手写清单翻车的修订）
 #   - 手工 workflow_dispatch（可填 tag 与平台，用于补发/回滚验证）
 #   - PR → 只构建 **amd64**、不推送（防止 Dockerfile 腐烂）
@@ -28,11 +30,11 @@
 #       ref 钉在 deploy/docker/mock-llm-upstream.ref（单行 tag），升级 = 改那一个文件；
 #       不 fork 不 vendor，上游 Dockerfile（非 root UID 10001 / :8090 / /health）原样用。
 #
-# Runner 镜像不由本流水线构建：tag 取各自 `runner.yaml.version`（05-development-view §8），
-# 由 `.github/workflows/runner.yml` 在 runners/** 变化时独立发布——平台版本与 Runner 版本是
-# 两套号，不再互相套。但 release-notes 会**逐一验证**每个 Runner 镜像在 GHCR 上存在（并取
-# index digest 进镜像清单）：runner.yml 没跑成的版本会直接卡住发版，而不是让清单里躺着
-# 一个拉不到的镜像（2026-12-04 runner.yml 钉死闸卡死发版的教训）。
+# Runner 镜像在本流水线内**随发版一次构建**（tag 取各自 `runner.yaml.version`，05 §8：
+# 平台版本与 Runner 版本是两套号，不互相套）。runners/** 合入 main 不再单独发镜像，
+# 镜像统一在打 tag 时产出；紧急补发走 runner.yml 的 workflow_dispatch（手工）。
+# **values.yaml 不再回填 digest**：按 tag 部署；个别要钉 digest 的部署从 Release 镜像清单
+# 取值填 `image.digest`（_helpers.tpl digest 优先的语义保留，供手工钉版）。
 #
 # 需要的权限：packages: write（本文件已声明）；repository 设置里无需任何 Secret。
 name: release
@@ -66,8 +68,9 @@ env:
   OWNER: ${{ github.repository_owner }}
 
 jobs:
-  # 枚举要发布的镜像并生成「镜像 × 平台」矩阵（server / web / mock-llm 三件——Runner
-  # 镜像见 .github/workflows/runner.yml，tag 取各自 runner.yaml.version，不跟平台版本走）
+  # 枚举要发布的镜像并生成「镜像 × 平台」矩阵：平台三件（server / web / mock-llm）
+  # + 全部 Runner（runners/*/build/Dockerfile 存在才算发布镜像，version 取各自
+  # runner.yaml.version——与平台版本两套号，tag 打在各自镜像上）
   discover:
     name: 发现镜像并生成矩阵
     runs-on: ubuntu-latest
@@ -79,19 +82,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: list
-        name: 生成发布矩阵（server + web + mock-llm × 双架构）
+        name: 生成发布矩阵（平台 3 件 + 全部 Runner × 双架构）
         run: |
           # 平台过滤放在**矩阵生成期**：job 级 `if` 不允许引用 `matrix` 上下文
           #（GitHub 在 strategy 展开前求值，写进去会让整个 workflow 启动失败——
           # 2026-11-27 实测所有 push 事件都 startup_failure）。dispatch 单平台
           # 只生成请求的腿；PR / tag push 上 inputs.platforms 为空 = 双架构都要。
-          entry() {  # entry <image> <dockerfile> <context> <platform> <arch> <runner>
+          want() {  # want <platform>
             expected="${{ inputs.platforms }}"
-            if [ -n "$expected" ]; then
-              printf '%s' "$expected" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep -qx "$4" || return 0
-            fi
-            printf '{"image":"%s","dockerfile":"%s","context":"%s","platform":"%s","arch":"%s","runner":"%s"},' \
-              "$1" "$2" "$3" "$4" "$5" "$6"
+            [ -z "$expected" ] && return 0
+            printf '%s' "$expected" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep -qx "$1"
+          }
+          bentry() {  # bentry <image> <dockerfile> <context> <platform> <arch> <runner> <version> <entry>
+            want "$4" || return 0
+            printf '{"image":"%s","dockerfile":"%s","context":"%s","platform":"%s","arch":"%s","runner":"%s","version":"%s","entry":"%s"},' \
+              "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" >> /tmp/build-items.txt
+          }
+          mentry() {  # mentry <image> <version> <entry>
+            printf '{"image":"%s","version":"%s","entry":"%s"},' "$1" "$2" "$3" >> /tmp/merge-items.txt
           }
           upstream_ref="$(tr -d '\r\n ' < deploy/docker/mock-llm-upstream.ref)"
           if [ -z "$upstream_ref" ]; then
@@ -99,23 +107,39 @@ jobs:
             exit 1
           fi
           mock_ctx="https://github.com/Potterluo/GPT-Zero.git#${upstream_ref}"
-          {
-            entry server deploy/docker/server.Dockerfile . linux/amd64 amd64 ubuntu-latest
-            entry server deploy/docker/server.Dockerfile . linux/arm64 arm64 ubuntu-24.04-arm
-            entry web deploy/docker/web.Dockerfile . linux/amd64 amd64 ubuntu-latest
-            entry web deploy/docker/web.Dockerfile . linux/arm64 arm64 ubuntu-24.04-arm
-            # mock-llm：context = 上游仓直链（ref 钉版），Dockerfile 相对远程上下文根
-            entry mock-llm Dockerfile "$mock_ctx" linux/amd64 amd64 ubuntu-latest
-            entry mock-llm Dockerfile "$mock_ctx" linux/arm64 arm64 ubuntu-24.04-arm
-            echo ""
-          } > /tmp/build-items.txt
-          # merge 维：同一镜像只留一行（注意 build items 是单行文件，
-          # awk 按 FS 分字段只会切出第一个 "image":"，必须 grep -o 逐条拆行）
-          grep -o '"image":"[^"]*"' /tmp/build-items.txt \
-            | sed 's/"image":"//; s/"$//' \
-            | awk '!seen[$0]++ {printf "{\"image\":\"%s\"},", $0}' > /tmp/merge-items.txt
-          echo "" >> /tmp/merge-items.txt
-          # 两个矩阵 JSON：统一在拼接后剥掉最后一个尾逗号（entry() 恒带尾逗号，
+          rm -f /tmp/build-items.txt /tmp/merge-items.txt
+          # ---- 平台三件：version 从 tag 推（v0.10.1 → 0.10.1）；dispatch 用 inputs.tag ----
+          raw="${{ inputs.tag }}"
+          [ -n "$raw" ] || raw="${GITHUB_REF_NAME#v}"
+          case "$raw" in v*) ver="${raw#v}" ;; *) ver="$raw" ;; esac
+          bentry server deploy/docker/server.Dockerfile . linux/amd64 amd64 ubuntu-latest "$ver" ""
+          bentry server deploy/docker/server.Dockerfile . linux/arm64 arm64 ubuntu-24.04-arm "$ver" ""
+          bentry web deploy/docker/web.Dockerfile . linux/amd64 amd64 ubuntu-latest "$ver" ""
+          bentry web deploy/docker/web.Dockerfile . linux/arm64 arm64 ubuntu-24.04-arm "$ver" ""
+          # mock-llm：context = 上游仓直链（ref 钉版），Dockerfile 相对远程上下文根
+          bentry mock-llm Dockerfile "$mock_ctx" linux/amd64 amd64 ubuntu-latest "$ver" ""
+          bentry mock-llm Dockerfile "$mock_ctx" linux/arm64 arm64 ubuntu-24.04-arm "$ver" ""
+          mentry server "$ver" "" ; mentry web "$ver" "" ; mentry mock-llm "$ver" ""
+          # ---- 全部 Runner：version 取各自 runner.yaml.version；冒烟验 entry[0]（§5.6）----
+          for d in runners/*/; do
+            d="${d%/}"
+            name="${d#runners/}"
+            [ -f "$d/runner.yaml" ] || continue
+            [ -f "$d/build/Dockerfile" ] || continue
+            rv="$(grep -E '^version:' "$d/runner.yaml" | head -n1 | awk '{print $2}' | tr -d '"')"
+            [ -n "$rv" ] || { echo "::error::$d/runner.yaml 缺顶层 version（附录 C）"; exit 1; }
+            e0="$(grep -E '^entry:' "$d/runner.yaml" | head -n1 | cut -d: -f2- \
+              | sed -e 's/^[[:space:]]*//' -e 's/^\[//' -e 's/\].*$//' \
+              | awk -F',' '{print $1}' | tr -d '"' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            [ -n "$e0" ] || { echo "entry 必须是行内 exec 数组：runners/$name（§5.2 / 附录 C）"; exit 1; }
+            bentry "runner-$name" "runners/$name/build/Dockerfile" "runners/$name" \
+              linux/amd64 amd64 ubuntu-latest "$rv" "$e0"
+            bentry "runner-$name" "runners/$name/build/Dockerfile" "runners/$name" \
+              linux/arm64 arm64 ubuntu-24.04-arm "$rv" "$e0"
+            mentry "runner-$name" "$rv" "$e0"
+          done
+          echo ""
+          # 两个矩阵 JSON：统一在拼接后剥掉最后一个尾逗号（bentry/mentry 恒带尾逗号，
           # 直接拼接会产出非法 JSON——fromJSON 会静默炸掉整条流水线）
           build_items="$(cat /tmp/build-items.txt)"
           merge_items="$(cat /tmp/merge-items.txt)"
@@ -260,18 +284,27 @@ jobs:
       - name: 计算 tag
         id: meta
         run: |
-          raw="${{ inputs.tag }}"
-          if [ -z "$raw" ]; then raw="${GITHUB_REF_NAME}"; fi
-          ver="${raw#v}"
+          # Runner 镜像（matrix.image 形如 runner-<name>）的 tag 是它自己的
+          # runner.yaml.version（discover 已放进 matrix.version）；平台镜像从 tag 推。
+          ver="${{ matrix.version }}"
+          if [ -z "$ver" ]; then
+            raw="${{ inputs.tag }}"
+            if [ -z "$raw" ]; then raw="${GITHUB_REF_NAME}"; fi
+            ver="${raw#v}"
+          fi
           short="${GITHUB_SHA::12}"
           ref="${{ env.REGISTRY }}/${{ env.OWNER }}/argus-${{ matrix.image }}"
           echo "version=${ver}" >> "$GITHUB_OUTPUT"
           echo "short=${short}" >> "$GITHUB_OUTPUT"
           echo "ref=${ref}" >> "$GITHUB_OUTPUT"
-          # 不打 :latest（W-8：避免隐式漂移，部署一律钉 digest / 显式 tag）
+          # 不打 :latest（W-8：避免隐式漂移，部署一律钉 digest / 显式 tag）。
+          # 平台镜像带 :sha-<12>（历史口径）；Runner 镜像只有 :<version> 一个 tag。
           {
             echo "${ref}:${ver}"
-            echo "${ref}:sha-${short}"
+            case "${{ matrix.image }}" in
+              runner-*) : ;;
+              *) echo "${ref}:sha-${short}" ;;
+            esac
           } > "$RUNNER_TEMP/tags.txt"
           echo "tags:"; cat "$RUNNER_TEMP/tags.txt"
 
@@ -304,6 +337,15 @@ jobs:
           done
           [ $rc -eq 0 ] && echo "✅ 平台齐了：$expected"
           exit $rc
+
+      # Runner 项补 entry 冒烟（§5.6，amd64 腿）：entry[0] 在镜像里存在且可执行。
+      # 平台镜像没有 entry 字段，跳过。
+      - name: 冒烟：entry 存在且可执行（§5.6，amd64 腿）
+        if: matrix.entry != ''
+        run: |
+          docker run --platform linux/amd64 --rm --entrypoint test \
+            "${{ steps.meta.outputs.ref }}@${{ steps.merge.outputs.index_digest }}" -x "${{ matrix.entry }}" \
+            || { echo "❌ entry 不可执行：${{ matrix.entry }}（runner.yaml entry 与镜像内文件不一致）"; exit 1; }
 
       # 逐镜像导出发布数据，供 release-notes job 聚合成发布说明的镜像清单。
       # 矩阵 leg 的 output 没法跨 leg 汇总（每个 leg 会覆盖同名 output），只能落 artifact。
@@ -345,9 +387,8 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # tag push 收尾：聚合 merge job 各镜像的实测 digest，再解析 tag 处 runners/*/runner.yaml
-  # 的顶层 version（口径与 runner.yml 完全一致：目录名 = name，有 build/Dockerfile 才算
-  # 发布镜像），机器生成「完整镜像清单」，并自动建 **draft Release**（主题 / 主要变更 /
+  # tag push 收尾：聚合 merge job 的全部实测 digest（平台 + Runner 都在本 run 构建），
+  # 机器生成「完整镜像清单」，并自动建 **draft Release**（主题 / 主要变更 /
   # 镜像清单 / 升级注意 四段骨架）。发版人补全三个 TODO 段后 publish。
   # 动机（v0.6.0 教训）：手写清单会烂——runner 版本写成 `agentx@1.0.19` 散文简写、
   # 正文一句话挂到 runbook 了事。镜像清单是机器事实，人工只许核对、不许增删条目。
@@ -362,14 +403,6 @@ jobs:
       # tag push 默认检出 tag 指向的提交 → Runner 版本随 tag，不发漂移
       - uses: actions/checkout@v4
 
-      # 私有仓库的 GHCR 需要 token 才能读 manifest（公开仓库匿名也可）。
-      - name: 登录 GHCR（读 Runner 镜像 manifest）
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: 下载各镜像发布数据（merge job 逐镜像导出）
         uses: actions/download-artifact@v4
         with:
@@ -382,59 +415,45 @@ jobs:
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
 
-          # ---- 平台镜像表：本次 release.yml 产出，digest 是 merge job 实测值 ----
+          # ---- 镜像表：平台 + Runner 都在本 run 构建，digest 全部是 merge job 实测值 ----
           platform_table="$RUNNER_TEMP/platform-table.md"
-          {
-            echo '| 镜像 | index digest |'
-            echo '|---|---|'
-            for f in "$RUNNER_TEMP"/release-data/*.env; do
-              [ -f "$f" ] || continue
-              ref="$(grep -E '^ref=' "$f" | head -n1 | cut -d= -f2-)"
-              ver="$(grep -E '^version=' "$f" | head -n1 | cut -d= -f2-)"
-              digest="$(grep -E '^digest=' "$f" | head -n1 | cut -d= -f2-)"
-              echo "| \`${ref}:${ver}\` | \`${digest}\` |"
-            done
-          } > "$platform_table"
-
-          # ---- Runner 镜像：逐个验证在 GHCR 上存在，digest 进清单（机器事实）----
-          # runner.yml 在 runners/** 变化时独立发布；这里只验证 + 取 digest，不重建。
-          # 拉不到 = 该版本的镜像没发出来（runner.yml 挂了 / version 升了没构建），
-          # 卡住发版让问题暴露在发版动作里，而不是让用户部署时才发现镜像 404。
           runner_table="$RUNNER_TEMP/runner-table.md"
           {
             echo '| 镜像 | index digest |'
             echo '|---|---|'
-            for d in runners/*/; do
-              d="${d%/}"
-              name="${d#runners/}"
-              [ -f "$d/runner.yaml" ] || continue
-              [ -f "$d/build/Dockerfile" ] || continue
-              rv="$(grep -E '^version:' "$d/runner.yaml" | head -n1 | awk '{print $2}' | tr -d '"')"
-              [ -n "$rv" ] || { echo "::error::$d/runner.yaml 缺顶层 version（附录 C）"; exit 1; }
-              ref="ghcr.io/${OWNER}/argus-runner-${name}:${rv}"
-              digest="$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || true)"
-              if [ -z "$digest" ]; then
-                echo "::error::Runner 镜像不存在：${ref}（runners/** 的 runner.yml 没发布这个版本？去 Actions 手动 dispatch runner.yml 补发，再重打 tag）"
-                exit 1
-              fi
-              echo "| \`${ref}\` | \`${digest}\` |"
-            done
+          } > "$platform_table"
+          {
+            echo '| 镜像 | index digest |'
+            echo '|---|---|'
           } > "$runner_table"
-          [ "$(grep -c '^| ' "$runner_table")" -gt 2 ] || { echo "::error::未解析到任何 Runner 镜像（runners/*/runner.yaml 全缺？）"; exit 1; }
+          for f in "$RUNNER_TEMP"/release-data/*.env; do
+            [ -f "$f" ] || continue
+            image="$(grep -E '^image=' "$f" | head -n1 | cut -d= -f2-)"
+            ref="$(grep -E '^ref=' "$f" | head -n1 | cut -d= -f2-)"
+            ver="$(grep -E '^version=' "$f" | head -n1 | cut -d= -f2-)"
+            digest="$(grep -E '^digest=' "$f" | head -n1 | cut -d= -f2-)"
+            case "$image" in
+              runner-*)
+                printf '| `ghcr.io/%s/argus-%s:%s` | `%s` |\n' "$OWNER" "$image" "$ver" "$digest" >> "$runner_table" ;;
+              *)
+                printf '| `%s:%s` | `%s` |\n' "$ref" "$ver" "$digest" >> "$platform_table" ;;
+            esac
+          done
+          [ "$(grep -c '^| ' "$runner_table")" -gt 2 ] || { echo "::error::未解析到任何 Runner 镜像（runners/*/build/Dockerfile 全缺？）"; exit 1; }
 
           images="$RUNNER_TEMP/images-section.md"
           {
-            echo '## 镜像清单（linux/amd64 + linux/arm64）'
+            echo '## 镜像清单（linux/amd64 + linux/arm64，全部由本次发版构建）'
             echo ''
-            echo "### 平台镜像（tag 跟随 \`${tag}\`，release.yml 产出）"
+            echo "### 平台镜像（tag 跟随 \`${tag}\`）"
             echo ''
             cat "$platform_table"
             echo ''
-            echo '### Runner 镜像（tag 跟随各自 `runner.yaml.version`，与平台版本两套号，runner.yml 发布；本清单已逐一验证存在）'
+            echo '### Runner 镜像（tag 跟随各自 `runner.yaml.version`，与平台版本两套号，随本次发版构建）'
             echo ''
             cat "$runner_table"
             echo ''
-            echo '内网镜像仓库：用 Helm values 的 `runners.imagePrefixMap` / `runners.imageOverrides` 改写以上引用（execution §6.2），不改 runner.yaml。'
+            echo '内网镜像仓库：用 Helm values 的 `runners.imagePrefixMap` / `runners.imageOverrides` 改写以上引用（execution §10），不改 runner.yaml。'
           } > "$images"
 
           notes="$RUNNER_TEMP/release-notes.md"
@@ -454,7 +473,7 @@ jobs:
             echo ''
             echo '## 升级注意'
             echo ''
-            echo '> TODO(发版人)：需人工介入的升级动作（RBAC 重 apply / values digest 回填 / 镜像改名迁移等）；没有就写「无特殊升级动作」。'
+            echo '> TODO(发版人)：需人工介入的升级动作（RBAC 重 apply / 镜像改名迁移等）；没有就写「无特殊升级动作」。'
           } > "$notes"
 
           cat "$images" >> "$GITHUB_STEP_SUMMARY"

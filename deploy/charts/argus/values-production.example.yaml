@@ -10,8 +10,10 @@
 
 image:
   repository: ghcr.io/ucm-system/argus-server
-  # ← 由 `deploy/docker/build-push.ps1 -Push` 打印的 digest（钉死，不用可变 tag）
-  digest: "sha256:f91cef0daaa7d0d60d2b26a3da6546dd824e3a7261b34ac001d2a815c9165dee"
+  # 发版默认按 tag 部署（release.yml 打 tag 时一次构建全部镜像）。
+  # 可选钉 digest（W-8 的更强形态）：从对应版本的 GitHub Release 镜像清单取 index digest 填这里，
+  # digest 非空时优先于 tag（_helpers.tpl）。
+  digest: ""
   pullPolicy: IfNotPresent
   # 公开仓库的 GHCR 镜像匿名可拉；私有包才需要 pull secret
   # pullSecrets:
