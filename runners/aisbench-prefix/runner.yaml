@@ -1,10 +1,18 @@
 name: aisbench-prefix
-version: 0.2.5
+version: 0.2.6
 display_name: AISBench 前缀缓存性能测量
 description: |
   用 AISBench（ais_bench）压被测推理服务，量**前缀缓存场景**下的延迟与吞吐，并按目标服务
   /metrics 的 vllm:prefix_cache_* 计数器差分给出命中率。封装外部仓库
   aisbench_auto_tools_prefix（vendored 在 tool/，来源 commit 与逐条本地改动见 tool/VENDORED.md）。
+
+  0.2.6 收紧负载口径 + 修 work_path 默认值（用户反馈）：`input_len/output_len/data_num/
+  request_rate/repeat_rate/prefix_num/prefix_test` 改为**每行必填、不再有默认值**——默认值会把
+  「忘了填」掩盖成一次口径错误的实验（input_len 静默按 2048 跑完，结果里看不出口径不对）。
+  `seed` 默认改为 0 = 纯随机（不播种、不可复现，留给「每次都要新数据」；>0 才承诺可复现）。
+  `work_path` 的默认 `/tmp/prefix-ws` 这次在 run.sh 里**真正生效**：0.2.5 只写在参数表里、
+  代码忘了应用，缺省会带着空路径失败（「work_path 不可用：（不存在且建不出来）」——路径位置
+  是空的），逼着用户每次手填；显式给 `/tmp/prefix-ws` 又能跑，就是这个问题。
 
   0.2.5 新增 `metrics_info`（metrics 端点列表，完整 URL）：PD 分离时各 P 节点的 metrics
   常在不同端口/路径，默认抓被测服务 host:port 往往一个也拿不到。给了就按这些端点做
@@ -28,8 +36,9 @@ description: |
   输入文件（JSONL）的语义是**每行 = 一个独立实验组**（0.2.0 起）：每组有自己的负载口径
   （输入/输出长度、前缀重复率、数据条数、seed）与自己的 `concurrency` 阶梯，在同一 Job 内
   按组顺序执行——比如 4 行分别给 input_len=2k/8k/16k/128k、各配 [8,16,32]，一次 Task 就得到
-  「输入长度对前缀缓存收益的影响」全表。组内逐点压（点与点之间不重新部署服务），默认每点换
-  seed（seed+全局序号）并各自预热前缀，因此各点的前缀互不相同、命中率可比。
+  「输入长度对前缀缓存收益的影响」全表。组内逐点压（点与点之间不重新部署服务），默认
+  seed=0（纯随机）：每点各自随机生成数据集并预热前缀，各点的前缀互不相同、命中率可比；
+  给了 seed>0 则每点用 seed+全局序号，且同输入可复现。
   结果**按组聚合进同一份产物**：result.csv 带 group 列（一行 = 组 × 并发 × 阶段）、
   result.html 出结论速览 + 阶梯对比（组行带写明该组参数口径，含 HBM/外部命中率）、
   result.json 的 metrics 用 labels.group + labels.point 区分组。
@@ -81,7 +90,7 @@ input_format: jsonl
 # 直接 FROM 它过不了 release.yml 的双架构清单校验，所以这里按上游 docker/ubuntu/Dockerfile 的思路
 # 自己打：python:3.10-slim（多架构）+ `pip install ais-bench-benchmark==3.1.20260630`。
 # 本 Runner 只用 ais_bench 的 API 压测路径（HTTP 打被测服务），不需要镜像里的 NPU/CANN 栈。
-image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.5
+image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.6
 
 resources:
   cpu: "2"
@@ -109,12 +118,14 @@ consumes: [AG_SERVED_URL, AG_SERVED_MODEL_NAME]
 
 # placeholder 必须与 input_format 同格式（D-67）：jsonl = 每行一个完整 JSON 对象。
 # **每行 = 一个实验组**（0.2.0 起）：各组独立跑完整并发阶梯，结果按组聚合。
+# 负载口径 8 项必填（0.2.6 起，无默认值）：concurrency input_len output_len data_num
+# request_rate repeat_rate prefix_num prefix_test；seed 缺省 0=纯随机，work_path 缺省 /tmp/prefix-ws。
 # 块标量（|）保留换行——单引号多行标量会被 YAML 折叠成一行，4 组就粘连成非法 JSONL。
 placeholder: |
-  {"concurrency":[8,16,32],"input_len":2048,"output_len":512,"data_num":128,"request_rate":0,"dataset_type":"prefix_cache","repeat_rate":"90%","prefix_num":1,"dp":1,"prefix_test":true,"seed":1,"seed_per_point":true,"work_path":"/tmp/prefix-ws"}
-  {"concurrency":[8,16,32],"input_len":8192,"output_len":512,"data_num":128,"request_rate":0,"dataset_type":"prefix_cache","repeat_rate":"90%","prefix_num":1,"dp":1,"prefix_test":true,"seed":1,"seed_per_point":true,"work_path":"/tmp/prefix-ws"}
-  {"concurrency":[8,16,32],"input_len":16384,"output_len":512,"data_num":128,"request_rate":0,"dataset_type":"prefix_cache","repeat_rate":"90%","prefix_num":1,"dp":1,"prefix_test":true,"seed":1,"seed_per_point":true,"work_path":"/tmp/prefix-ws"}
-  {"concurrency":[8,16,32],"input_len":131072,"output_len":512,"data_num":128,"request_rate":0,"dataset_type":"prefix_cache","repeat_rate":"90%","prefix_num":1,"dp":1,"prefix_test":true,"seed":1,"seed_per_point":true,"work_path":"/tmp/prefix-ws"}
+  {"concurrency":[8,16,32],"input_len":2048,"output_len":512,"data_num":128,"request_rate":0,"repeat_rate":"90%","prefix_num":1,"prefix_test":true}
+  {"concurrency":[8,16,32],"input_len":8192,"output_len":512,"data_num":128,"request_rate":0,"repeat_rate":"90%","prefix_num":1,"prefix_test":true}
+  {"concurrency":[8,16,32],"input_len":16384,"output_len":512,"data_num":128,"request_rate":0,"repeat_rate":"90%","prefix_num":1,"prefix_test":true}
+  {"concurrency":[8,16,32],"input_len":131072,"output_len":512,"data_num":128,"request_rate":0,"repeat_rate":"90%","prefix_num":1,"prefix_test":true,"seed":1,"dp":1}
 
 parameters:
   - name: concurrency
@@ -133,30 +144,26 @@ parameters:
 
   - name: input_len
     type: integer
-    required: false
-    default: 2048
-    description: "输入 token 长度（生成数据集的目标长度）。默认 2048；变长场景用它当基准值，实际长度由 length_* 决定。"
+    required: true
+    description: "输入 token 长度（生成数据集的目标长度）。**必填**（0.2.6 起无默认值）；变长场景用它当基准值，实际长度由 length_* 决定。现成数据集（dataset）也要求给——它只进口径记录与产物命名，不影响请求。"
     example: 2048
 
   - name: output_len
     type: integer
-    required: false
-    default: 1024
-    description: "输出 token 长度（ais_bench max_out_len）。默认 1024；纯 prefill 场景常取 1（此时 TPOT 没有意义）。"
-    example: 1024
+    required: true
+    description: "输出 token 长度（ais_bench max_out_len）。**必填**（0.2.6 起无默认值）；纯 prefill 场景常取 1（此时 TPOT 没有意义）。"
+    example: 512
 
   - name: data_num
     type: integer
-    required: false
-    default: 64
-    description: "数据集条数 = 每点发送的请求数。默认 64；测并发上限时建议 `>= 4 × 最大并发`，否则在飞请求数压不满目标并发，`measured_concurrency` 会明显低于 concurrency。上限受 GSM8K 题库容量约束（约 1300 行，重复行会被工具复用）。"
-    example: 160
+    required: true
+    description: "数据集条数 = 每点发送的请求数。**必填**（0.2.6 起无默认值）；测并发上限时建议 `>= 4 × 最大并发`，否则在飞请求数压不满目标并发，`measured_concurrency` 会明显低于 concurrency。上限受 GSM8K 题库容量约束（约 1300 行，重复行会被工具复用）。"
+    example: 128
 
   - name: request_rate
     type: number
-    required: false
-    default: 0
-    description: "请求发送频率（RPS，写进 ais_bench 的 request_rate）。默认 0 = 不限速。要测吞吐/并发上限就必须 0；非 0 时「在飞请求数」被 频率×时延 卡住，测到的并发不是目标并发。"
+    required: true
+    description: "请求发送频率（RPS，写进 ais_bench 的 request_rate）。**必填**（0.2.6 起无默认值）。0 = 不限速；要测吞吐/并发上限就必须 0——非 0 时「在飞请求数」被 频率×时延 卡住，测到的并发不是目标并发。"
     example: 0
 
   - name: dataset_type
@@ -168,16 +175,14 @@ parameters:
 
   - name: repeat_rate
     type: string
-    required: false
-    default: "90%"
-    description: "前缀重复率：每条请求前多少比例的 token 能落在 KV cache 里。支持 `90%` 或 `0.9`。默认 90%。"
+    required: true
+    description: "前缀重复率：每条请求前多少比例的 token 能落在 KV cache 里。支持 `90%` 或 `0.9`。**必填**（0.2.6 起无默认值）。"
     example: "90%"
 
   - name: prefix_num
     type: integer
-    required: false
-    default: 1
-    description: "前缀**种类**数（1 = 所有请求共用一条前缀；3 = 三种前缀轮着分）。默认 1。注意它受 GSM8K 题库容量限制：挑不出 prefix_num 条不重复的行时本 Runner 报「数据集生成失败」并失败退出。"
+    required: true
+    description: "前缀**种类**数（1 = 所有请求共用一条前缀；3 = 三种前缀轮着分）。**必填**（0.2.6 起无默认值）。注意它受 GSM8K 题库容量限制：挑不出 prefix_num 条不重复的行时本 Runner 报「数据集生成失败」并失败退出。"
     example: 1
 
   - name: dp
@@ -189,17 +194,18 @@ parameters:
 
   - name: prefix_test
     type: boolean
-    required: false
-    default: true
-    description: "全量数据集之前先跑一遍前缀预热。**关掉就没有命中率**：上游只在开启时抓 /metrics 快照，关闭时 result.json 不含 hit_rate（其它指标照常）。默认 true。"
+    required: true
+    description: "全量数据集之前先跑一遍前缀预热。**必填**（0.2.6 起无默认值）。**关掉就没有命中率**：上游只在开启时抓 /metrics 快照，关闭时 result.json 不含 hit_rate（其它指标照常）。"
     example: true
 
   - name: seed
     type: integer
     required: false
-    default: 1
+    default: 0
     description: |
-      随机种子。默认 1。0 = 不播种（**不可复现**，留给「每次都要新数据」的场景）。
+      随机种子。**默认 0 = 纯随机**：不播种，每轮数据集都不同（0.2.6 起改为缺省——
+      「每次都要新数据」是常态，想要可复现再显式给 seed）。0 与 seed_per_point 组合时
+      各点各自随机（不再有 seed+点序号的偏移可算）。
       >0 时本 Runner 保证同输入同数据集：既播给 3 个随机 token（上游原有行为），
       也播给 GSM8K 挑题（上游漏了，见 tool/VENDORED.md）。
     example: 1
@@ -235,8 +241,9 @@ parameters:
     description: |
       ais_bench 的「影子源码根」：工具往它下面写
       `ais_bench/benchmark/configs/models/vllm_api/vllm_api_chat_temp.py`（模型配置）与
-      `ais_bench/datasets/gsm8k/{train,test}.jsonl`（数据集软链）。默认 `/tmp/prefix-ws`，
-      目录不存在时 run.sh 会 mkdir -p；建不出来或不可写 → 直接 failed（不再硬着头皮跑）。
+      `ais_bench/datasets/gsm8k/{train,test}.jsonl`（数据集软链）。默认 `/tmp/prefix-ws`
+      （0.2.6 起 run.sh 真正应用该默认，不填也能跑），目录不存在时 run.sh 会 mkdir -p；
+      建不出来或不可写 → 直接 failed（不再硬着头皮跑）。
       **不要写 /benchmark**：官方镜像里它是 root 所有的源码根，而平台 Job 是 ReadOnlyRootFilesystem。
       run.sh 自动做两处接线把它接给 ais_bench：`AIS_BENCH_DATASETS_CACHE=<work_path>` 与
       `--config-dir <work_path>/ais_bench/benchmark/configs`。

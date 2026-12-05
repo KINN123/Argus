@@ -250,6 +250,20 @@ else
 fi
 
 echo
+echo "== A4 work_path 缺省（0.2.6：默认 /tmp/prefix-ws 真正生效，不用手填）=="
+# 0.2.5 的缺陷：默认值只写在 runner.yaml，run.sh 忘了应用——缺省提交带着**空路径**
+# 失败（「work_path 不可用：（不存在且建不出来）」，路径位置是空的），显式给又能跑。
+# 这里把 work_path 字段整段从参数里抠掉，跑通即证明默认值真的被应用了。
+run_prefix "default-workpath" "$(base_params 1 | sed 's/,"work_path":"[^"]*"//')"
+if [ "${CASE_RC}" -eq 0 ]; then
+    ok "不填 work_path 也能跑通（缺省 /tmp/prefix-ws）"
+    grep -q 'work_path 不可用' "${CASE_OUT}/stdout.log" \
+        && bad "仍出现 work_path 不可用（默认值没生效？）" || ok "没有空路径报错"
+else
+    bad "exit ${CASE_RC}（期望 0）"; tail -25 "${CASE_OUT}/stdout.log"
+fi
+
+echo
 echo "== A1 多组输入（JSONL 每行 = 一个实验组，2026-11-30 重构的核心场景）=="
 # 两组不同 input_len、各自完整阶梯 [2,4]。旧实现的三个 bug 必须都不在：
 #   1) 并发数组跨行累加 → 全局去重成一份阶梯（组的维度被吞）
@@ -424,6 +438,10 @@ run_prefix "bad-params" '{"input_len":128}'
 [ "$(jqa "${CASE_OUT}/result.json" error.code)" = "VALIDATION_ERROR" ] && ok "error.code=VALIDATION_ERROR" || bad "error.code=$(jqa "${CASE_OUT}/result.json" error.code 2>/dev/null)"
 run_prefix "unknown-field" '{"concurrency":[2],"nope":1}'
 [ "${CASE_RC}" -eq 2 ] && ok "未声明字段 → exit 2" || bad "exit ${CASE_RC}（期望 2）"
+# 0.2.6 起负载口径必填：只给并发不给口径，要在开跑前拒绝（而不是静默按默认口径跑完）
+run_prefix "missing-required" '{"concurrency":[2],"input_len":128}'
+[ "${CASE_RC}" -eq 2 ] && ok "缺 output_len 等必填口径 → exit 2" || bad "exit ${CASE_RC}（期望 2）"
+grep -q '缺少必填参数' "${CASE_OUT}/stdout.log" && ok "报错列出缺的必填项" || bad "报错没写明缺哪些必填项"
 run_prefix "bad-seed" '{"concurrency":[2],"seed":-1}'
 [ "${CASE_RC}" -eq 2 ] && ok "seed 非法 → exit 2" || bad "exit ${CASE_RC}（期望 2）"
 # 公共参数缺失也要**提前**报，而不是让 ais_bench 跑完压测才在汇总阶段炸（kind 实测）

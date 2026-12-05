@@ -35,7 +35,7 @@
 # =============================================================================
 set -uo pipefail   # 不用 -e：任何一步失败也要把 result.json 写出来（§5.9）
 
-VERSION="0.2.5"
+VERSION="0.2.6"
 # 自身位置：镜像里是 /runner，仓库里直接跑就是 runners/aisbench-prefix——两种情况同构。
 SELF="${BASH_SOURCE[0]}"
 command -v readlink >/dev/null 2>&1 && SELF="$(readlink -f "${SELF}" 2>/dev/null || printf '%s' "${SELF}")"
@@ -81,7 +81,11 @@ usage() {
   公共参数不进文件（§5.4.1）：url / model_name / model_path 走
   AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH。
 
-每组必填 concurrency；其余有默认。例（4 组不同输入长度的对比实验）:
+每组必填（0.2.6 起**无默认值**，缺了直接拒绝——默认值会把「忘了填」掩盖成口径错误的实验）:
+  concurrency input_len output_len data_num request_rate repeat_rate prefix_num prefix_test
+其余有默认：seed 缺省 0（纯随机，不可复现）；work_path 缺省 /tmp/prefix-ws；
+  dataset_type 缺省 prefix_cache；dp 缺省 1；seed_per_point 缺省 true。
+例（4 组不同输入长度的对比实验）:
   {"concurrency":[8,16,32],"input_len":2048,"output_len":512,"data_num":128,
    "request_rate":0,"dataset_type":"prefix_cache","repeat_rate":"90%",
    "prefix_num":1,"dp":1,"prefix_test":true,"seed":1,"seed_per_point":true}
@@ -91,10 +95,13 @@ usage() {
 → 每组独立生成数据集、独立跑完整阶梯，全部结果聚进同一份
   result.html（多组对比报告）/ result.csv（group 列聚合宽表）/ result.json。
 
-数据与工具:
-  {"dataset":"/data/medium2.jsonl"}   现成 gsm8k 格式数据集（跳过生成，不需要 tokenizer）
+数据与工具（负载口径必填项仍要给全——现成数据集跳过的是生成，口径要写明）:
+  {"concurrency":[4],"dataset":"/data/medium2.jsonl","input_len":64,"output_len":8,
+   "data_num":4,"request_rate":0,"repeat_rate":"0%","prefix_num":1,"prefix_test":false}
+                                      现成 gsm8k 格式数据集（跳过生成，不需要 tokenizer；
+                                      output_len 仍进模型配置，input_len/data_num 只进口径记录）
   {"dataset_path":"/data/datasets"}   生成数据集的落盘目录（默认 <output>/prefix_out/datasets）
-  {"work_path":"/tmp/prefix-ws"}      ais_bench 影子源码根（必须可写；勿写 /benchmark）
+  {"work_path":"/tmp/prefix-ws"}      ais_bench 影子源码根（必须可写；勿写 /benchmark；缺省即此值）
   {"summarizer":"default_perf"|"stable_stage"}
   {"aisbench_cmd":"ais_bench","aisbench_extra_args":"","num_warmups":"0","run_timeout":0}
   {"pods":["10.0.0.11:8000"]}         命中率快照节点（旧参数，host:port；缺省用被测服务 host:port）
@@ -110,6 +117,7 @@ usage() {
 独立运行（§5.10）示例（离线冒烟，用镜像内的桩 ais_bench 与夹具数据集）:
   echo '{"concurrency":[4],"dataset":"/runner/fixtures/smoke_prefix.jsonl",
          "dataset_type":"normal","input_len":64,"output_len":8,"data_num":4,
+         "request_rate":0,"repeat_rate":"0%","prefix_num":1,"prefix_test":false,
          "aisbench_cmd":"python3 /runner/tests/stub_aisbench.py",
          "work_path":"/tmp/prefix-ws"}' > /tmp/p.jsonl
   /runner/run.sh --params-file /tmp/p.jsonl \
@@ -176,6 +184,11 @@ summarizer aisbench_cmd aisbench_extra_args num_warmups run_timeout pods keep_pi
 no_stream test_type enable_think test_accuracy repeat npu_num metrics_info
 length_mean length_std length_min length_max""".split())
 
+# 负载口径必填（0.2.6 起，无默认值）。在拆组时就把关：缺参的错误**不该等** 3 分钟
+# 可达性预检跑完才暴露。缺省值只保留给非口径参数（seed=0 纯随机、work_path=/tmp/prefix-ws）。
+REQUIRED = {"concurrency", "input_len", "output_len", "data_num", "request_rate",
+            "repeat_rate", "prefix_num", "prefix_test"}
+
 
 def scalar(value):
     return isinstance(value, (str, int, float, bool))
@@ -195,8 +208,11 @@ with open(path, "r", encoding="utf-8") as handle:
         if not isinstance(obj, dict):
             print("输入第 %d 行不是 JSON 对象：%s" % (lineno, text[:80]), file=sys.stderr)
             raise SystemExit(2)
-        if "concurrency" not in obj:
-            print("输入第 %d 行缺少 concurrency（实验组必填）" % lineno, file=sys.stderr)
+        missing = REQUIRED - set(obj)
+        if missing:
+            print("输入第 %d 行缺少必填参数：%s（0.2.6 起负载口径必填、无默认值；"
+                  "seed 缺省 0=纯随机，work_path 缺省 /tmp/prefix-ws）"
+                  % (lineno, " ".join(sorted(missing))), file=sys.stderr)
             raise SystemExit(2)
         for key, value in obj.items():
             if key not in KNOWN:
@@ -298,6 +314,11 @@ summarizer aisbench_cmd aisbench_extra_args num_warmups run_timeout pods keep_pi
 no_stream test_type enable_think test_accuracy repeat npu_num metrics_info
 length_mean length_std length_min length_max""".split())
 
+# 负载口径必填（0.2.6 起，无默认值）。在拆组时就把关：缺参的错误**不该等** 3 分钟
+# 可达性预检跑完才暴露。缺省值只保留给非口径参数（seed=0 纯随机、work_path=/tmp/prefix-ws）。
+REQUIRED = {"concurrency", "input_len", "output_len", "data_num", "request_rate",
+            "repeat_rate", "prefix_num", "prefix_test"}
+
 
 def scalar(value):
     return isinstance(value, (str, int, float, bool))
@@ -318,9 +339,10 @@ with open(src, "r", encoding="utf-8") as handle:
         if not isinstance(obj, dict):
             print("输入第 %d 行不是 JSON 对象：%s" % (lineno, text[:80]), file=sys.stderr)
             raise SystemExit(2)
-        if "concurrency" not in obj:
-            print("输入第 %d 行缺少 concurrency（每个实验组必填自己的并发阶梯）" % lineno,
-                  file=sys.stderr)
+        missing = REQUIRED - set(obj)
+        if missing:
+            print("输入第 %d 行缺少必填参数：%s（每个实验组要给全自己的负载口径，0.2.6 起无默认值）"
+                  % (lineno, " ".join(sorted(missing))), file=sys.stderr)
             raise SystemExit(2)
         for key, value in obj.items():
             if key not in KNOWN:
@@ -380,14 +402,26 @@ prepare_group() {
 
   parse_params_file "${group_file}"
 
-  # 缺省值不进 argv，交给工具/这里的默认（与 runner.yaml 的 default 一致）
-  INPUT_LEN="${INPUT_LEN:-2048}"; OUTPUT_LEN="${OUTPUT_LEN:-1024}"; DATA_NUM="${DATA_NUM:-64}"
-  REQUEST_RATE="${REQUEST_RATE:-0}"; DATASET_TYPE="${DATASET_TYPE:-prefix_cache}"
-  PREFIX_NUM="${PREFIX_NUM:-1}"; REPEAT_RATE="${REPEAT_RATE:-90%}"; SEED="${SEED:-1}"
-  DP="${DP:-1}"; PREFIX_TEST="${PREFIX_TEST:-true}"; SEED_PER_POINT="${SEED_PER_POINT:-true}"
+  # 必填项（0.2.6 起）：负载口径不设默认——默认值会把「用户忘了填」掩盖成一次口径错误的
+  # 实验（input_len 静默按 2048 跑完，结果里根本看不出口径不是你想测的那个）。缺了直接拒绝，
+  # 一次把缺的列全，省得逐行补跑。
+  local missing=()
+  local req
+  for req in INPUT_LEN OUTPUT_LEN DATA_NUM REQUEST_RATE REPEAT_RATE PREFIX_NUM PREFIX_TEST; do
+    [ -n "${!req}" ] || missing+=("${req}")
+  done
+  [ ${#missing[@]} -eq 0 ] || param_error "g=${G} 缺少必填参数：${missing[*]}。负载口径每行必填（0.2.6 起无默认值）：input_len output_len data_num request_rate repeat_rate prefix_num prefix_test（concurrency 由输入校验先行把关）；seed 缺省 0=纯随机，work_path 缺省 /tmp/prefix-ws"
+
+  # 其余走默认（与 runner.yaml 的 default 一致）
+  SEED="${SEED:-0}"
+  DATASET_TYPE="${DATASET_TYPE:-prefix_cache}"
+  DP="${DP:-1}"; SEED_PER_POINT="${SEED_PER_POINT:-true}"
   KEEP_PICK_STATE="${KEEP_PICK_STATE:-false}"; TEST_TYPE="${TEST_TYPE:-stream}"
   SUMMARIZER_NAME="${SUMMARIZER_NAME:-default_perf}"; REPEAT="${REPEAT:-1}"; NPU_NUM="${NPU_NUM:-1}"
   NUM_WARMUPS="${NUM_WARMUPS-0}"; RUN_TIMEOUT="${RUN_TIMEOUT:-0}"; AISBENCH_CMD="${AISBENCH_CMD:-ais_bench}"
+  # work_path 缺省 /tmp/prefix-ws（0.2.6 修复：0.2.5 只在 runner.yaml 里声明了默认，这里忘了
+  # 应用——缺省会带着**空路径**撞进下面的 hard_fail，报错文案里路径位置是空的，用户被迫每次手填）
+  WORK_PATH="${WORK_PATH:-/tmp/prefix-ws}"
 
   is_uint "${INPUT_LEN}"  || param_error "g=${G} input_len 必须是正整数"
   is_uint "${OUTPUT_LEN}" || param_error "g=${G} output_len 必须是正整数"
@@ -568,6 +602,7 @@ for ((G=1; G<=GROUP_COUNT; G++)); do
   for C in "${CONCURRENCY_LIST[@]}"; do
     TOTAL_POINTS=$(( TOTAL_POINTS + 1 ))
     POINT_SEED="${SEED}"
+    # seed=0（现在的默认）= 纯随机：不播种，各点、各轮的数据都不同；seed_per_point 只对 seed>0 有意义。
     if [ "${SEED_PER_POINT}" = "true" ] && [ "${SEED}" != "0" ]; then
       POINT_SEED=$(( SEED + GLOBAL_IDX ))
     fi

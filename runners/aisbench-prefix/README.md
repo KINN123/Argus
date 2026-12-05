@@ -168,8 +168,24 @@ Task 会记成 `succeeded`，零指标零结论。
 seed = 0         ⇒  不播种，保留「每次都要新数据」的语义（此时不可复现，是用户选择）
 ```
 
-阶梯里默认 `seed_per_point: true`：第 i 个点用 `seed + i`，各点前缀互不相同——
-否则后一个点跑在前一个点已经焐热的 cache 上，命中率会逐点偏高、不可比。
+`seed` 的默认值是 **0**（0.2.6 起）：「每次都要新数据」当默认，想要可复现的对比实验
+再显式给 seed>0。
+
+阶梯里默认 `seed_per_point: true`：seed>0 时第 i 个点用 `seed + i`，各点前缀互不相同——
+否则后一个点跑在前一个点已经焐热的 cache 上，命中率会逐点偏高、不可比。seed=0 时
+该参数没有可算的偏移，各点本来就是各自随机。
+
+### 5）「负载口径不填也能跑」——0.2.6 起必填，且 work_path 默认值真正生效
+
+0.2.5 的两个实际问题（同一份用户反馈）：
+
+1. **负载口径有默认值**：`input_len` 忘了填会静默按 2048 跑完，结果里根本看不出来
+   口径不是你想测的。0.2.6 起 `input_len / output_len / data_num / request_rate /
+   repeat_rate / prefix_num / prefix_test` 每行**必填、无默认值**，缺了在开跑前直接拒绝
+   （exit 2 + VALIDATION_ERROR），报错一次列全缺了哪些。
+2. **`work_path` 的默认值只写在参数表里**，run.sh 忘了应用：缺省提交会带着**空路径**
+   失败（「work_path 不可用：（不存在且建不出来）」，报错里路径位置是空的），
+   而显式给 `/tmp/prefix-ws` 又能跑。0.2.6 修复：不填即 `/tmp/prefix-ws`。
 
 ## 参数映射：输入文件 / 公共参数 → 工具
 
@@ -178,12 +194,13 @@ seed = 0         ⇒  不播种，保留「每次都要新数据」的语义（�
 
 | 输入字段 | 工具参数 / env | 说明 |
 |---|---|---|
-| `concurrency`（整数数组） | `--concurrency`（逐点） | **每组必填**。多值 = 组内按顺序逐点压；每点一个产物目录 `points/g<组>-c<并发>/` |
-| `input_len` / `output_len` / `data_num` | `--input_len` / `--output_len` / `--data_num` | 负载形态 |
-| `request_rate` | `--request_rate` | 0 = 不限速（测并发上限必须 0） |
-| `dataset_type` / `prefix_num` / `repeat_rate` / `dp` | 同名 `--…` | 前缀形态；`repeat_rate` 支持 `90%` 或 `0.9` |
-| `prefix_test` | `--prefix_test` | 关掉就**没有命中率**（上游只在开启时抓 `/metrics` 快照） |
-| `seed` / `seed_per_point` | `--seed`（第 i 点用 `seed+i`） | 见上面「可复现」 |
+| `concurrency`（整数数组） | `--concurrency`（逐点） | **必填**。多值 = 组内按顺序逐点压；每点一个产物目录 `points/g<组>-c<并发>/` |
+| `input_len` / `output_len` / `data_num` | `--input_len` / `--output_len` / `--data_num` | 负载形态，**必填**（0.2.6 起无默认值） |
+| `request_rate` | `--request_rate` | **必填**。0 = 不限速（测并发上限必须 0） |
+| `dataset_type` / `dp` | 同名 `--…` | 有默认（prefix_cache / 1） |
+| `prefix_num` / `repeat_rate` | 同名 `--…` | **必填**；`repeat_rate` 支持 `90%` 或 `0.9` |
+| `prefix_test` | `--prefix_test` | **必填**。关掉就**没有命中率**（上游只在开启时抓 `/metrics` 快照） |
+| `seed` / `seed_per_point` | `--seed`（seed>0 时第 i 点用 `seed+i`） | seed 默认 0=纯随机；见上面「可复现」 |
 | `dataset` | `--dataset` | 现成 gsm8k 数据集；给了就跳过生成（`seed_per_point` 自动视为 false） |
 | `dataset_path` | env `AGP_DATASET_PATH` | 默认 `<output>/prefix_out/datasets`，每点一个子目录 |
 | `work_path` | env `AGP_WORK_PATH` | 影子源码根，默认 `/tmp/prefix-ws`，必须可写 |
