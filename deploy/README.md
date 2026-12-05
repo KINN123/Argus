@@ -500,7 +500,7 @@ curl -s -o /dev/null -w '%{http_code}\n' $B/services/not-exist       # → 404
 | `AG_GENET_INSECURE` | `false` | 仅排障；true 时启动打 WARN |
 | `AG_GENET_POLL_INTERVAL` / `AG_GENET_TIMEOUT` | `20s` / `15s` | 快照 TTL / 单次采集超时 |
 | `AG_K8S_OBSERVE_NAMESPACES` | 空=全部 | 逗号分隔；**必须包含 Genet 服务所在 ns** |
-| `AG_K8S_POOL_NODE_SELECTOR` | 空 | labelSelector；空 = 自动识别带加速卡的节点 |
+| `AG_K8S_POOL_NODE_SELECTOR` | 空 | 池节点 labelSelector，**生产必填**（chart：`observe.k8s.poolNodeSelector`）。空 = 自动识别"带加速卡的节点"，集群里别的业务 / 别的卡型的节点也会被算进资源池（物理量、可调度余量虚高）；此时启动日志打 WARN、`/api/v1/pool` 的 `pool.nodes.selector_warning` 给出提示 |
 | `AG_K8S_RESERVE_RATIO` | `0` | 0~0.5，非法值启动报错 |
 | `AG_OBSERVE_EVENT_WINDOW` | `30m` | K8s Event 回看窗口 |
 

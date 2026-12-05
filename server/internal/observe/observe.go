@@ -80,11 +80,19 @@ type Pool struct {
 }
 
 type PoolNodes struct {
-	Total    int      `json:"total"`
-	Ready    int      `json:"ready"`
-	Selector string   `json:"selector"`
-	Names    []string `json:"names"` // 最多 10 个（自证 selector 是否圈对了节点）
+	Total    int    `json:"total"`
+	Ready    int    `json:"ready"`
+	Selector string `json:"selector"`
+	// SelectorWarning 在未配置池节点 selector（按"带加速卡的节点"自动识别）时给出提示，
+	// 已配置则为空。自动识别没有"池"的概念：集群里其它业务、其它卡型的节点一样会被算进来，
+	// 物理量与可调度余量随之偏大（现网踩过：8 卡的池显示成 48，还多出一种 GPU）。
+	SelectorWarning string   `json:"selector_warning,omitempty"`
+	Names           []string `json:"names"` // 最多 10 个（自证 selector 是否圈对了节点）
 }
+
+// PoolSelectorAutoDetectWarning 是未配置 AG_K8S_POOL_NODE_SELECTOR 时 PoolNodes.selector_warning 的文案。
+const PoolSelectorAutoDetectWarning = "未配置池节点 selector（AG_K8S_POOL_NODE_SELECTOR）：池节点按「带加速卡的节点」自动识别，" +
+	"集群里其它业务或其它卡型的节点也会被算进池，物理量与可调度余量可能偏高；生产环境请显式配置池节点的 labelSelector"
 
 type DeviceView struct {
 	Type        string        `json:"type"`
@@ -363,6 +371,10 @@ func BuildPool(g genet.Snapshot, ks k8s.ObserveSnapshot, reserve float64, now ti
 	// 节点（K8s 池口径；观测层已按 selector / 自动识别过滤）。
 	pool.Nodes.Total = len(ks.Nodes)
 	pool.Nodes.Selector = ks.Selector
+	// 自动识别（selector 为空）不是错误，但必须让人看见它在生效：否则"池"悄悄等于全集群加速卡节点。
+	if ks.Selector == "" && ks.Available {
+		pool.Nodes.SelectorWarning = PoolSelectorAutoDetectWarning
+	}
 	pool.Nodes.Names = make([]string, 0, min(10, len(ks.Nodes)))
 	for i := range ks.Nodes {
 		if ks.Nodes[i].Ready {

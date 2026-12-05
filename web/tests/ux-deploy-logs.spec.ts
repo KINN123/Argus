@@ -80,3 +80,72 @@ test('落盘缺失：下载 404 显示还没落盘，不弹红色错误', async 
   await expect(page.getByTestId('deploy-log-download-notice')).toHaveText('该 Pod 的日志还没落盘（可能刚创建）')
   await expect(page.getByTestId('deploy-log-download-error')).toHaveCount(0)
 })
+
+test('排队时打开「服务 Pod 日志」：Pod 出现后不刷新页面，页签自动出现并开始读日志', async ({ page }) => {
+  await asOperator(page, QUEUED_RUN)
+  // 把 /deploy 改成"稍后才产出 Pod"：首屏 pods 为空，置位后返回一个 Pod；日志端点跟着给出日志行。
+  await page.evaluate(async () => {
+    const mod = (await import('/src/api/mock.ts')) as unknown as { mockApi: Record<string, (...args: any[]) => Promise<unknown>> }
+    const w = window as unknown as { __podsReady?: boolean }
+    w.__podsReady = false
+    mod.mockApi.getTaskDeploy = async (taskId: string) => ({
+      task_id: taskId,
+      deploy: { phase: 'queued' },
+      pods: w.__podsReady ? [{ name: 'genet-late-pod-0', ready: true, restarts: 0 }] : [],
+    })
+    mod.mockApi.getTaskDeployLogs = async (taskId: string) => ({
+      task_id: taskId,
+      pods: [{ name: 'genet-late-pod-0', ready: true, restarts: 0, containers: [{ name: '' }] }],
+      entries: [{ pod: 'genet-late-pod-0', container: '', offset: 0, line_count: 1, text: 'late-pod-line-1' }],
+      gaps: [],
+      window: 'full',
+      truncated: false,
+      next_offset: 0,
+    })
+  })
+  await openDeployPods(page)
+  await expect(page.getByTestId('deploy-log-empty')).toContainText('部署排队中')
+  await expect(page.getByTestId('deploy-log-pod-tab')).toHaveCount(0)
+
+  // 部署就绪：不刷新页面，Pod 页签应在一个轮询周期内自己出现，随后开始读日志。
+  await page.evaluate(() => {
+    ;(window as unknown as { __podsReady: boolean }).__podsReady = true
+  })
+  await expect(page.getByTestId('deploy-log-pod-tab')).toHaveText('genet-late-pod-0', { timeout: 15_000 })
+  await expect(page.getByTestId('deploy-log-line').first()).toHaveText('late-pod-line-1')
+})
+
+test('多容器 Pod：容器页签切换日志流，请求带 container 参数', async ({ page }) => {
+  await asOperator(page, LIVE_RUN)
+  await page.evaluate(async () => {
+    const mod = (await import('/src/api/mock.ts')) as unknown as {
+      mockApi: Record<string, (...args: any[]) => Promise<unknown>>
+    }
+    const w = window as unknown as { __containersSeen: string[] }
+    w.__containersSeen = []
+    mod.mockApi.getTaskDeployLogs = async (taskId: string, query: { container?: string }) => {
+      // 不带 container = 服务端取第一条流（router）
+      const container = query.container ?? 'router'
+      w.__containersSeen.push(query.container ?? '')
+      return {
+        task_id: taskId,
+        pods: [{ name: 'genet-qwen3-32b-0', ready: true, restarts: 0, containers: [{ name: 'router' }, { name: 'vllm' }] }],
+        entries: [{ pod: 'genet-qwen3-32b-0', container, offset: 0, line_count: 1, text: `line-from-${container}` }],
+        gaps: [],
+        window: 'full',
+        truncated: false,
+        next_offset: 0,
+      }
+    }
+  })
+  await openDeployPods(page)
+  const tabs = page.getByTestId('deploy-log-container-tab')
+  await expect(tabs).toHaveCount(2)
+  await expect(page.getByTestId('deploy-log-line').first()).toHaveText('line-from-router')
+
+  await tabs.filter({ hasText: 'vllm' }).click()
+  await expect(page.getByTestId('deploy-log-line').first()).toHaveText('line-from-vllm')
+  const seen = await page.evaluate(() => (window as unknown as { __containersSeen: string[] }).__containersSeen)
+  expect(seen[0], '首屏不带 container，由服务端取第一条流').toBe('')
+  expect(seen.at(-1), '切页签后按所选容器请求').toBe('vllm')
+})

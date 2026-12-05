@@ -231,6 +231,7 @@ export const realApi: Api = {
       `/tasks/${encodeURIComponent(taskId)}/deploy/logs${qs({
         attempt: query.attempt,
         pod: query.pod,
+        container: query.container,
         // `tail_lines` 与 `offset` 二选一 —— 同时传会 400，"要看最新"时干脆不带 offset
         offset: useTail ? undefined : (query.offset ?? 0),
         limit: query.limit,

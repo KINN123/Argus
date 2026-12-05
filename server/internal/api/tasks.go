@@ -666,6 +666,14 @@ func (s *Server) runnerDirForRun(rr *store.RunnerRun) string {
 		artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name))
 }
 
+// runnerDirRef 是执行记录输出目录相对 Task 目录的引用（与 runnerDirForRun 同一口径）。
+func (s *Server) runnerDirRef(rr *store.RunnerRun) string {
+	if name := artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name); name != "" {
+		return artifactpath.RunnerDir(name)
+	}
+	return artifactpath.LegacyRunnerDir(rr.AttemptNo, rr.Seq)
+}
+
 // copyAttemptInputs 把上一 attempt 的 input/<seq>/params.* 复制到新 attempt
 // （E-Q8 布局；源缺失时跳过——runner 会以"输入文件不存在"干净失败而非静默造空文件）。
 func (s *Server) copyAttemptInputs(taskID string, fromAttempt, toAttempt int) {

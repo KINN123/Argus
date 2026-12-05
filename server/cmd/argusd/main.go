@@ -467,6 +467,11 @@ func buildObserveProvider(cfg *config.Config, st *store.Store, logger *slog.Logg
 		k8sSource = obs
 		logger.Info("K8s 观测源就绪", "namespaces", cfg.K8sObserveNamespaces,
 			"pool_node_selector", cfg.K8sPoolNodeSelector, "event_window", cfg.ObserveEventWindow)
+		if cfg.K8sPoolNodeSelector == "" {
+			// 自动识别没有"池"的概念：多租户 / 多卡型集群会把别的节点算进资源池（物理量虚高）。
+			logger.Warn("AG_K8S_POOL_NODE_SELECTOR 未配置：池节点按「带加速卡的节点」自动识别，" +
+				"集群里其它业务或其它卡型的节点也会被算进资源池；生产环境请显式配置")
+		}
 	}
 
 	return observe.NewComposer(genetSource, k8sSource, direct, observe.Options{

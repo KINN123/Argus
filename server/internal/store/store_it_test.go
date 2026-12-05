@@ -587,3 +587,237 @@ func TestIT_SkipRunner_Manual(t *testing.T) {
 		t.Fatalf("应有 ≥2 条 operator-a 的 skip 事件，得到 %d", skipEvents)
 	}
 }
+
+// candidateSeqs 取该 Task 当前命中的调度候选 seq（Candidates 已按 seq 升序）。
+func candidateSeqs(t *testing.T, s *Store, taskID string) []int {
+	t.Helper()
+	cands, err := s.RunnerRuns.Candidates(context.Background(), nil, 50)
+	if err != nil {
+		t.Fatalf("Candidates: %v", err)
+	}
+	out := []int{}
+	for _, c := range cands {
+		if c.TaskID == taskID {
+			out = append(out, c.Seq)
+		}
+	}
+	return out
+}
+
+// forceRunnerStatus 直接改写执行记录状态（只用于构造状态机到不了的脏数据，验证查询的防御口径）。
+func forceRunnerStatus(t *testing.T, s *Store, k domain.RunnerKey, status string) {
+	t.Helper()
+	if _, err := s.db(nil).Exec(context.Background(),
+		`UPDATE task_runners SET status = $4 WHERE task_id = $1 AND attempt_no = $2 AND seq = $3`,
+		k.TaskID, k.AttemptNo, k.Seq, status); err != nil {
+		t.Fatalf("force runner %s status=%s: %v", k.ID(), status, err)
+	}
+}
+
+// TestIT_CandidatesDuringCancel 覆盖调度候选在取消路径上的 Task 状态口径（C-4.2 / C-6.1）。
+//
+// 取消先落 tasks.status='cancelling'，settleCancel 再把 clean 置 queued 交给调度器；
+// 候选查询若只认 running，这条 clean 永远不会被派发，Task 卡死在 cancelling。
+func TestIT_CandidatesDuringCancel(t *testing.T) {
+	s := newITStore(t)
+	ctx := context.Background()
+	task, runners := itTask(t, time.Now())
+	if _, _, err := s.SubmitTask(ctx, SubmitParams{Task: task, Runners: runners, Actor: "it"}); err != nil {
+		t.Fatalf("SubmitTask: %v", err)
+	}
+	m := NewMachines(s, nil)
+	if _, err := m.Tasks.Enqueue(ctx, task.ID, "it"); err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	if _, err := m.Tasks.BeginPipeline(ctx, task.ID, "it"); err != nil {
+		t.Fatalf("BeginPipeline: %v", err)
+	}
+	k1 := domain.RunnerKey{TaskID: task.ID, AttemptNo: 1, Seq: 1}
+	if _, err := m.Runners.Queue(ctx, k1); err != nil {
+		t.Fatalf("Queue seq1: %v", err)
+	}
+
+	// 1. running：照常命中（防回归）。
+	if got := candidateSeqs(t, s, task.ID); len(got) != 1 || got[0] != 1 {
+		t.Fatalf("running 下候选 = %v，want [1]", got)
+	}
+
+	// 2. 取消：未开始的 runner 被 skip（传播到 clean 为止），clean 保持 pending。
+	if _, err := s.CancelTask(ctx, task.ID, "it"); err != nil {
+		t.Fatalf("CancelTask: %v", err)
+	}
+	if st := s.mustTaskFin(t, task.ID); st != domain.TaskCancelling {
+		t.Fatalf("取消后 Task = %s，want cancelling", st)
+	}
+	k2 := domain.RunnerKey{TaskID: task.ID, AttemptNo: 1, Seq: 2}
+	k4 := domain.RunnerKey{TaskID: task.ID, AttemptNo: 1, Seq: 4}
+	rr4, err := s.RunnerRuns.Get(ctx, nil, k4)
+	if err != nil {
+		t.Fatalf("get clean: %v", err)
+	}
+	if rr4.Status != string(domain.RunnerPending) {
+		t.Fatalf("取消后 clean = %s，应保持 pending（finally 不被 skip）", rr4.Status)
+	}
+	// settleCancel 的动作：clean pending → queued，之后只能靠调度循环派发。
+	if _, err := m.Runners.Queue(ctx, k4); err != nil {
+		t.Fatalf("Queue clean: %v", err)
+	}
+	if got := candidateSeqs(t, s, task.ID); len(got) != 1 || got[0] != 4 {
+		t.Fatalf("cancelling 下 queued 的 clean 必须是候选，得到 %v", got)
+	}
+
+	// 3. cancelling 下即便出现 queued 的非 clean 行（状态机到不了的脏数据）也不派发：
+	//    用户已取消的负载不能被重新拉起。
+	forceRunnerStatus(t, s, k2, string(domain.RunnerQueued))
+	for _, seq := range candidateSeqs(t, s, task.ID) {
+		if seq != 4 {
+			t.Fatalf("cancelling 下派发了非 clean 的 runner seq=%d", seq)
+		}
+	}
+	forceRunnerStatus(t, s, k2, string(domain.RunnerSkipped))
+
+	// 4. clean 跑完 → Task 落 canceled（终态推进由编排层 postFinish 落，这里同样驱动）。
+	if _, err := m.Runners.Prepare(ctx, k4, PrepareParams{}); err != nil {
+		t.Fatalf("Prepare clean: %v", err)
+	}
+	if _, err := m.Runners.Start(ctx, k4); err != nil {
+		t.Fatalf("Start clean: %v", err)
+	}
+	fin, err := s.FinishRunnerRun(ctx, RunnerFinish{Key: k4, Succeeded: true, ExitCode: ptrInt(0)})
+	if err != nil {
+		t.Fatalf("Finish clean: %v", err)
+	}
+	if !fin.TaskTerminal || fin.TaskStatus != domain.TaskCancelling {
+		t.Fatalf("clean 完成后应交给编排层落终态：terminal=%v status=%s", fin.TaskTerminal, fin.TaskStatus)
+	}
+	if _, err := m.Tasks.Canceled(ctx, task.ID, "it"); err != nil {
+		t.Fatalf("Canceled: %v", err)
+	}
+	if st := s.mustTaskFin(t, task.ID); st != domain.TaskCanceled {
+		t.Fatalf("clean 完成后 Task = %s，want canceled", st)
+	}
+
+	// 5. 终态 Task 下的 clean 重放行（ReplayClean 追加的 service-clean-replay）不由 Candidates 命中。
+	k5 := domain.RunnerKey{TaskID: task.ID, AttemptNo: 1, Seq: 5}
+	replay := &RunnerRun{TaskID: task.ID, AttemptNo: 1, Seq: 5, Name: "service-clean-replay",
+		RunnerName: "service-clean", RunnerVersion: "1.0.0", Role: domain.RoleClean,
+		ImageRef: "img:1", Profile: "k8s-npu", InputRef: "attempts/1/input/4",
+		OnFailure: domain.OnFailureAbortTask, TimeoutSeconds: 600,
+		Status: string(domain.RunnerQueued), JobID: JobName(k5)}
+	if err := s.RunnerRuns.Insert(ctx, nil, replay); err != nil {
+		t.Fatalf("insert replay: %v", err)
+	}
+	if got := candidateSeqs(t, s, task.ID); len(got) != 0 {
+		t.Fatalf("终态 Task 的重放行不应被 Candidates 命中，得到 %v", got)
+	}
+}
+
+// TestIT_CancelPendingRuns 覆盖"待停"清单的口径（C-6.1 第 2 步）：取消接口只落意图，
+// 编排层靠这份清单去删 Job——漏了它，取消后的 Job 会一直跑到自己结束；清单里若混进 clean，
+// 服务回收又会被取消半途打断。
+func TestIT_CancelPendingRuns(t *testing.T) {
+	s := newITStore(t)
+	ctx := context.Background()
+	task, runners := itTask(t, time.Now())
+	if _, _, err := s.SubmitTask(ctx, SubmitParams{Task: task, Runners: runners, Actor: "it"}); err != nil {
+		t.Fatalf("SubmitTask: %v", err)
+	}
+	m := NewMachines(s, nil)
+	if _, err := m.Tasks.Enqueue(ctx, task.ID, "it"); err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	if _, err := m.Tasks.BeginPipeline(ctx, task.ID, "it"); err != nil {
+		t.Fatalf("BeginPipeline: %v", err)
+	}
+	// deploy(seq1) 跑到 running。
+	k1 := domain.RunnerKey{TaskID: task.ID, AttemptNo: 1, Seq: 1}
+	for _, step := range []struct {
+		name string
+		do   func() error
+	}{
+		{"Queue", func() error { _, err := m.Runners.Queue(ctx, k1); return err }},
+		{"Prepare", func() error { _, err := m.Runners.Prepare(ctx, k1, PrepareParams{}); return err }},
+		{"Start", func() error { _, err := m.Runners.Start(ctx, k1); return err }},
+	} {
+		if err := step.do(); err != nil {
+			t.Fatalf("%s seq1: %v", step.name, err)
+		}
+	}
+
+	// Task 还在 running：没有"已请求取消"的 runner。
+	if got, err := s.RunnerRuns.CancelPendingRuns(ctx, nil, 50); err != nil || len(got) != 0 {
+		t.Fatalf("running 下不应有已请求取消的 runner：got=%v err=%v", got, err)
+	}
+
+	// 取消只落意图（与 POST /tasks/{id}/cancel 同一条路径）：deploy 仍在 running，带 cancel_requested。
+	if _, err := s.CancelTask(ctx, task.ID, "it"); err != nil {
+		t.Fatalf("CancelTask: %v", err)
+	}
+	got, err := s.RunnerRuns.CancelPendingRuns(ctx, nil, 50)
+	if err != nil || len(got) != 1 || got[0].Seq != 1 {
+		t.Fatalf("取消后应列出仍在 running 的 deploy：got=%v err=%v", got, err)
+	}
+	if !got[0].CancelRequested || got[0].Status != string(domain.RunnerRunning) {
+		t.Fatalf("列出的执行记录应为 running + cancel_requested：%+v", got[0])
+	}
+
+	// 编排层执行后（Job 已删、执行记录落 canceled）就不再列出。
+	if _, err := m.Runners.Cancel(ctx, k1, "system:orchestrator"); err != nil {
+		t.Fatalf("cancel deploy row: %v", err)
+	}
+	if got, err := s.RunnerRuns.CancelPendingRuns(ctx, nil, 50); err != nil || len(got) != 0 {
+		t.Fatalf("执行完取消后不应再列出：got=%v err=%v", got, err)
+	}
+
+	// 不依赖 cancel_requested：取消与派发并发时，刚启动的行可能没赶上打标，照样要停。
+	k2 := domain.RunnerKey{TaskID: task.ID, AttemptNo: 1, Seq: 2}
+	forceRunnerStatus(t, s, k2, string(domain.RunnerRunning))
+	if _, err := s.db(nil).Exec(ctx, `UPDATE task_runners SET cancel_requested = false
+		WHERE task_id = $1 AND attempt_no = $2 AND seq = $3`, k2.TaskID, k2.AttemptNo, k2.Seq); err != nil {
+		t.Fatalf("clear precheck cancel_requested: %v", err)
+	}
+	got, err = s.RunnerRuns.CancelPendingRuns(ctx, nil, 50)
+	if err != nil || len(got) != 1 || got[0].Seq != 2 {
+		t.Fatalf("未打标的进行中非 clean 行也应被列出：got=%v err=%v", got, err)
+	}
+	// 同一 attempt 同时只允许一个活动行（task_runners_active_uq）：先把它退回 skipped。
+	forceRunnerStatus(t, s, k2, string(domain.RunnerSkipped))
+
+	// clean 例外：取消时已在运行的 clean 同样会被打上 cancel_requested（effectMarkCancelRequested
+	// 不分角色），但它负责回收服务，绝不能进入"待停"清单。
+	kClean := domain.RunnerKey{TaskID: task.ID, AttemptNo: 1, Seq: 4}
+	forceRunnerStatus(t, s, kClean, string(domain.RunnerRunning))
+	if _, err := s.db(nil).Exec(ctx, `UPDATE task_runners SET cancel_requested = true
+		WHERE task_id = $1 AND attempt_no = $2 AND seq = $3`, kClean.TaskID, kClean.AttemptNo, kClean.Seq); err != nil {
+		t.Fatalf("mark clean cancel_requested: %v", err)
+	}
+	if got, err := s.RunnerRuns.CancelPendingRuns(ctx, nil, 50); err != nil || len(got) != 0 {
+		t.Fatalf("运行中的 clean 不应被列为待停：got=%v err=%v", got, err)
+	}
+}
+
+// TestIT_TaskStatusSince：取消收口的兜底窗口（02 R7）以"任务进入 cancelling"的状态事件为起点——
+// 取消之前没有这条记录，取消之后的时间落在取消操作前后之间。
+func TestIT_TaskStatusSince(t *testing.T) {
+	s := newITStore(t)
+	ctx := context.Background()
+	task, runners := itTask(t, time.Now())
+	if _, _, err := s.SubmitTask(ctx, SubmitParams{Task: task, Runners: runners, Actor: "it"}); err != nil {
+		t.Fatalf("SubmitTask: %v", err)
+	}
+	if since, ok, err := s.TaskStatusSince(ctx, nil, task.ID, string(domain.TaskCancelling)); err != nil || ok {
+		t.Fatalf("取消前不应有进入 cancelling 的事件：since=%v ok=%v err=%v", since, ok, err)
+	}
+
+	before := time.Now()
+	if _, err := s.CancelTask(ctx, task.ID, "it"); err != nil {
+		t.Fatalf("CancelTask: %v", err)
+	}
+	since, ok, err := s.TaskStatusSince(ctx, nil, task.ID, string(domain.TaskCancelling))
+	if err != nil || !ok {
+		t.Fatalf("取消后应能取到进入 cancelling 的时间：ok=%v err=%v", ok, err)
+	}
+	if since.Before(before.Add(-time.Second)) || since.After(time.Now().Add(time.Second)) {
+		t.Fatalf("进入 cancelling 的时间 %v 应在取消操作前后之间（%v 起）", since, before)
+	}
+}

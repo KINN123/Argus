@@ -50,13 +50,31 @@ session:
   secure: true
 
 genet:
-  baseURL: "https://genet.example.internal"
+  # runner 访问 Genet 的地址：填**集群内** Service 地址。runner 的 curl 不带 CA（下面的
+  # caConfigMap / caFile 只挂进 argusd 自己的 Pod），自签证书的 HTTPS 外部地址会让
+  # deploy/clean runner 的每个请求都 TLS 校验失败。Task 不必再单独写 env.AG_GENET_BASE_URL。
+  baseURL: "http://genet-backend.genet.svc:8080"
   apiKeySecretRef:
     name: argus-genet
     key: api-key
-  # 自签 CA（可选）
+  # 自签 CA（可选，只作用于 argusd 自身对 Genet 的访问，不进 runner Job）
   # caConfigMap: genet-ca
   # caFile: /etc/argus/genet-ca/ca.pem
+
+observe:
+  genet:
+    # 观测用只读地址：与上面 runner 用的 genet.baseURL 是两个受控面（红线 #12），不要复用。
+    url: "https://genet.example.internal"
+    apiKeySecretRef:
+      name: argus-genet
+      key: api-key
+  k8s:
+    # 必须包含 Genet 服务所在的 namespace，否则服务侧 Pod / Event 采不到。
+    namespaces: ["genet-infer"]   # 换成 Genet 服务实际所在的 namespace
+    # 生产必填：池节点的 labelSelector（按集群里实际的节点标签填）。
+    # 留空 = 自动识别"带加速卡的节点"，别的业务 / 别的卡型的节点也会被算进资源池，
+    # 物理量与可调度余量虚高（8 卡的池显示成 48、还多出一种 GPU）。
+    poolNodeSelector: "genet.io/node-pool=non-shared"
 
 database:
   existingSecret: argus-db

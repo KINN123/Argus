@@ -69,7 +69,8 @@ events.jsonl                     ← 全量状态事件（按 seq），敏感键
 artifacts/index.json + artifacts/<path>
 exports/<attempt>/<file>         ← exports 落档（.exports.env）
 logs/attempts/<n>/runners/<seq>.log
-logs/deploy/<pod>.log            ← 实时窗口（Pod 被 GC 回收后就没了，MANIFEST 会写进 missing）
+logs/deploy/<pod>.log            ← 实时窗口（Pod 被 GC 回收后就没了，MANIFEST 会写进 missing）；
+                                    多容器 Pod 每个容器一个文件 logs/deploy/<pod>.<container>.log
 ```
 
 **排障顺序建议**：先看 `MANIFEST.json` 的 `counts` 与 `missing` → 再看 `report.json` 的

@@ -44,6 +44,16 @@ func LegacyRunnerDir(attemptNo, seq int) string {
 	return path.Join("attempts", itoa(attemptNo), "runners", itoa(seq))
 }
 
+// DeployStateRef 是 deploy-state.json 归档副本相对 Task 目录的位置：可读布局落 Task 根目录，
+// 旧 attempt 保留 attempts/<n>/。归档端（orchestrator）与读取端（/deploy）共用这一个定义，
+// 两边各拼各的就会漂移——漂移过一次，表现是 pods 恒为空。
+func DeployStateRef(attemptNo int, artifactName string) string {
+	if attemptNo == 1 && artifactName != "" {
+		return "deploy-state.json"
+	}
+	return path.Join("attempts", itoa(attemptNo), "deploy-state.json")
+}
+
 func LegacyInputDir(attemptNo, seq int) string {
 	return path.Join("attempts", itoa(attemptNo), "input", itoa(seq))
 }

@@ -520,6 +520,12 @@ function QueueSection({ pool }: { pool: PoolStatus }) {
                 <dd className="min-w-0 break-all font-mono text-xs leading-5 text-fg-3">{p.nodes.names.join(', ')}</dd>
               </div>
             ) : null}
+            {p.nodes.selector_warning ? (
+              // 自动识别在生效：让人看见"池"此刻等于全集群的加速卡节点，物理量偏大不是算错。
+              <p className="mt-1 text-2xs leading-4 text-warn-text" data-testid="pool-selector-warning">
+                {p.nodes.selector_warning}
+              </p>
+            ) : null}
           </dl>
         </div>
         </div>

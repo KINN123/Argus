@@ -2467,7 +2467,7 @@ export const mockApi: Api = {
   async downloadFile(taskId: string, path: string): Promise<Blob> {
     await delay(80)
     findTask(taskId)
-    if (/attempts\/\d+\/runners\/\d+\/logs\/.+\.(log|out)/.test(path)) {
+    if (/(attempts\/\d+\/runners\/\d+|runners\/[a-z0-9-]+)\/logs\/.+\.(log|out)/.test(path)) {
       // 产物查看器的"文本超限"fixture：raw_dump.log ≈ 3MB（60000 行 × ~52 字节）
       if (path.includes('raw_dump')) {
         const lines: string[] = []
@@ -2706,6 +2706,8 @@ export const mockApi: Api = {
       restarts: index === all.length - 1 ? 2 : (pod.restarts ?? 0),
       started_at: pod.started_at ?? iso(30),
       last_seen_at: iso(0),
+      // 与真实服务端同口径：单容器 Pod 的日志流是默认容器（name 为空串，文件 <pod>.log）
+      containers: [{ name: '', size_bytes: 4096 }],
     }))
     const gaps: DeployLogGap[] = pods
       .filter((pod) => pod.restarts > 0)
@@ -2769,7 +2771,7 @@ export const mockApi: Api = {
         ? [
             {
               pod: target.name,
-              container: target.name.includes('pd') ? 'prefill' : 'main',
+              container: '',
               offset,
               line_count: slice.length,
               text: slice.join('\n'),
@@ -2786,6 +2788,8 @@ export const mockApi: Api = {
       window: query.tail_lines && query.tail_lines > 0 ? 'tail' : 'full',
       truncated: next < tail.length,
       next_offset: next < tail.length ? next : 0,
+      // 可读布局下 deploy runner 的日志目录（与真实服务端同一形态）
+      log_dir: 'runners/service-deploy-1a2b3c/logs',
     }
   },
 

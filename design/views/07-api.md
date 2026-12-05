@@ -335,8 +335,8 @@ task:
 | `GET` | `/tasks/{id}/report` | `report.json`（Task 级汇总，默认取最新 attempt） | 200 / 404+Retry-After |
 | `GET` | `/tasks/{id}/report.md` | `text/markdown` | 200 |
 | `GET` | `/tasks/{id}/manifest` | Manifest 快照（"照上次再来一次"） | 200 |
-| `GET` | `/tasks/{id}/deploy` | 部署快照（deploy-state 副本 / 排队水位 / Endpoint / Pods） | 200 |
-| `GET` | `/tasks/{id}/deploy/logs` | `?attempt=&pod=`（**可选**）`&offset=&limit=&tail_lines=`。读 `runners/<deploy_runner>/logs/<pod>.log`（旧 attempt 路径只读兼容）。`pod` 缺省：0 Pod→200+`message`、1 Pod→直接服务、≥2 Pod→**409 `pod_ambiguous`**+`available_pods[]`。游标只在**单 Pod** 内；`tail_lines` 是一次性窗口（`window="tail"`、`truncated=false`、`next_offset=0`，不可续页），且与 `offset` 互斥 | 200 / 409 |
+| `GET` | `/tasks/{id}/deploy` | 部署快照（deploy-state 副本 / 排队水位 / Endpoint / Pods）。`pods[]` 取自归档副本 `deploy-state.json`，读取位置以 `task_attempts.deploy_state_ref` 为准（可读布局在 Task 根目录，旧 attempt 在 `attempts/<n>/`）；为空时 `pods_message` 说明原因 | 200 |
+| `GET` | `/tasks/{id}/deploy/logs` | `?attempt=&pod=`（**可选**）`&container=&offset=&limit=&tail_lines=`。读 `runners/<deploy_runner>/logs/<pod>.log`（旧 attempt 路径只读兼容）；多容器 Pod 每个容器一条流 `<pod>.<container>.log`，`container` 选流（缺省取第一条，默认容器优先；不存在的容器 **404 `container_not_found`**+`available_containers[]`），`pods[].containers[]` 列出各 Pod 的容器流。`pod` 缺省：0 Pod→200+`message`（说明是哪一种空）、1 Pod→直接服务、≥2 Pod→**409 `pod_ambiguous`**+`available_pods[]`。游标只在**单条 (Pod, container) 流**内；`tail_lines` 是一次性窗口（`window="tail"`、`truncated=false`、`next_offset=0`，不可续页），且与 `offset` 互斥。`log_dir` 是日志目录相对 Task 目录的引用（下载落盘日志用） | 200 / 409 |
 | `GET` | `/tasks/{id}/runners` | 最新 attempt 的 runner 列表（按 seq；`?attempt=` 切历史） | 200 |
 | `GET` | `/tasks/{id}/runners/{seq}` | runner 执行详情（默认最新 attempt） | 200 |
 | `GET` | `/tasks/{id}/runners/{seq}/result` | 该 runner 的机器可读结果 `result.json`（默认最新 attempt，`?attempt=` 切历史；产物三选一，D-74——未产出 `result.json`（仅 html/csv）或三选一全缺时 404，`detail.produced[]` 列实际产物） | 200 |
@@ -489,7 +489,7 @@ Genet + K8s 双源只读快照与阻塞诊断（2026-12-01）。全部 **降级 
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/api/v1/pool` | 资源池快照：设备三口径（物理 / 已分配 / 配额 / 可调度，mismatch 双值保留）、workload 双口径（Genet 队列整体 vs 集群本池 PodGroup，不得合并）、池节点与队列状态；TTL+单飞缓存 |
+| `GET` | `/api/v1/pool` | 资源池快照：设备三口径（物理 / 已分配 / 配额 / 可调度，mismatch 双值保留）、workload 双口径（Genet 队列整体 vs 集群本池 PodGroup，不得合并）、池节点与队列状态；TTL+单飞缓存。未配置 `AG_K8S_POOL_NODE_SELECTOR`（池节点按"带加速卡的节点"自动识别）时 `pool.nodes.selector_warning` 给出提示 |
 | `GET` | `/api/v1/podgroups` | 本池 PodGroup 列表（含 conditions 原文） |
 | `GET` | `/api/v1/services` | 服务（release）清单：状态、端点、Pod 就绪比、阻塞层/原因、归属（argus/外部） |
 | `GET` | `/api/v1/services/{release}` | 单服务详情：Pod 明细、PG conditions、白名单内 K8s 事件、failure_message、Genet 原始快照 |

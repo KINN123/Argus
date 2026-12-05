@@ -410,12 +410,15 @@ controller 抢到 Lease 后（或每隔 30s）：
 ### C-4.2 候选查询
 
 ```sql
--- 候选不加行锁：并发由后续 CAS 与 Task 行锁兜住；串行管道下每 Task 至多一条 queued
+-- 候选不加行锁：并发由后续 CAS 与 Task 行锁兜住；串行管道下每 Task 至多一条 queued。
+-- cancelling 的 Task 只放行 role=clean：clean 是 finally（C-5.7），取消的 effect 专门不 skip 它，
+-- 它跑完 Task 才落 canceled（C-6.1 第 4 步）；只认 running 会让这条 clean 永久 queued。
 SELECT rr.task_id, rr.attempt_no, rr.seq, rr.endpoint_key, rr.endpoint_exclusive
   FROM task_runners rr
   JOIN tasks t ON t.id = rr.task_id
  WHERE rr.status = 'queued'
-   AND t.status = 'running'
+   AND (t.status = 'running'
+        OR (t.status = 'cancelling' AND rr.role = 'clean'))
  ORDER BY t.submitted_at, rr.seq
  LIMIT 50;
 
@@ -750,9 +753,19 @@ v1 的"`POST /runs`（Run）+ `POST /tasks`（独立 Task，合成占位 Run）"
 ### C-6.1 取消 Task（§7.6）
 
 1. `POST /tasks/{id}/cancel` → CAS `→ cancelling`；写事件与 audit。
-2. 事务外：`PENDING`/`QUEUED` 的 runner → `skipped(reason=canceled)`，**传播到 clean 为止**（service-clean 保持 pending）；`PREPARING`/`RUNNING` → `cancel_requested=true`，executor 删 Job 后置 `canceled`。
+2. 事务外：`PENDING`/`QUEUED` 的 runner → `skipped(reason=canceled)`，**传播到 clean 为止**（service-clean 保持 pending）；`PREPARING`/`RUNNING` → `cancel_requested=true`。
+   取消接口**只落意图**；删 Job 由 controller 执行：每轮推进（`AdvanceOnce`）先把 cancelling 的 Task 下仍在
+   `preparing/running` 的**非 clean** 执行记录删 Job → 落 `canceled`，再做第 4 步的收口（收口要看"Job 是否已删"来决定能否直接落
+   `canceled`，顺序不能反）。API 与 controller 分开部署、或落意图后进程重启，都靠这一步接上。
+   清单不以 `cancel_requested` 为条件（取消与派发并发时，刚启动的行可能没赶上打标），且**永不包含 clean**：clean 负责回收服务，
+   取消只能等它跑完，不能删它的 Job——即使取消意图给它打上了 `cancel_requested`。
 3. 部署模式取消（含部署排队中）：service-deploy Job 被终止即视为取消生效——Genet 侧的排队/卸载由 **service-clean runner** 兜底处理（幂等；release 未出现 = 没有可泄漏的东西）；平台不再直接调 Genet（D-70）。
-4. service-clean 执行完成（幂等，自身失败只记 `cleanup_failed` 不改终态）→ Task 落 `canceled`。取消尽力而为但不阻塞：clean 重试若干次仍失败则落终态并进入 §9.3 重放清单，不悬挂在 `cancelling`。
+4. 收口：已 `queued` 的交给调度器，`pending` 的（只可能是 clean）置 `queued`；还有 `preparing/running` 的行时**等待其结束**，
+   此时只可能是 clean。没有可推进、也没有在执行的行（外接模式无 clean / clean 已终态）→ Task 落 `canceled`。
+   不能在 clean 运行期间抢先落终态：`effectCloseActive` 会把它改写成 `canceled`，服务 Pod 日志也会在 clean 结束前停止采集。
+   等待有上限（02 R7 的兜底）：自 Task 进入 `cancelling` 的状态事件起超过兜底窗口（默认 2 分钟）仍未收口，就不再等——
+   停掉剩余的 Job（含 clean）后落 `canceled`，避免 Genet 不可达、验证循环空转等情况让 Task 长时间停在 `cancelling`。
+   service-clean 执行完成（幂等，自身失败只记 `cleanup_failed` 不改终态）→ Task 落 `canceled`。取消尽力而为但不阻塞：clean 重试若干次仍失败则落终态并进入 §9.3 重放清单，不悬挂在 `cancelling`。
 
 ### C-6.2 取消单个 runner
 

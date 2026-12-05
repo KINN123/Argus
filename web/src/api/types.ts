@@ -261,12 +261,22 @@ export interface ArtifactList {
 export interface DeploySnapshot {
   task_id: string
   deploy: Deploy | null
+  /** deploy-state.json 归档副本的 Pod 快照；尚未产生时为 `[]`（原因见 `pods_message`） */
   pods: DeployPod[]
+  /** Pod 快照为空时说明原因（尚未归档 / 已归档但部署还没产出 Pod） */
+  pods_message?: string
+  pods_generated_at?: Timestamp | null
   /** 部署总窗口（默认 72h；超窗判 DEPLOY_BLOCKED(reason=timeout)） */
   deploy_timeout_seconds?: number
 }
 
 /* ================================================================ Deploy 日志（契约内） */
+
+/** `DeployLogContainer` schema：Pod 的一个容器日志流（`name` 为空串 = 默认容器，文件 `<pod>.log`）。 */
+export interface DeployLogContainer {
+  name: string
+  size_bytes?: number
+}
 
 /** `DeployLogPod` schema：Deploy 日志的 Pod 页签。 */
 export interface DeployLogPod {
@@ -277,13 +287,17 @@ export interface DeployLogPod {
   restarts: number
   started_at?: string | null
   last_seen_at?: string | null
+  size_bytes?: number
+  /** 该 Pod 已有日志文件的容器流（默认容器在前，其余按名称排序）；多容器 Pod 据此切容器页签 */
+  containers?: DeployLogContainer[]
 }
 
 /** `DeployLogEntry` schema：一个 Pod 的一段连续日志行。 */
 export interface DeployLogEntry {
   pod: string
+  /** 容器名；空串 = 默认容器（单容器 Pod 的 `<pod>.log`） */
   container: string
-  /** 该段在本 Pod 日志流里的起始行号 */
+  /** 该段在本 (Pod, container) 日志流里的起始行号 */
   offset: number
   line_count: number
   /** 多行正文，行间 `\n` */
@@ -311,8 +325,10 @@ export interface DeployLogs {
   truncated: boolean
   /** 下一次请求的 offset；0 表示没有更多 */
   next_offset: number
-  /** 排队中 / 外接模式 / 无 Pod 时的说明 */
+  /** 排队中 / 外接模式 / 无 Pod / 日志尚未落盘时的说明 */
   message?: string
+  /** 日志目录（相对 Task 目录，如 `runners/<deploy_runner>/logs`）；下载落盘日志用 */
+  log_dir?: string
 }
 
 export interface DeployLogQuery {
@@ -320,6 +336,8 @@ export interface DeployLogQuery {
   attempt?: number
   /** 只看这个 Pod（页签）；不传时单 Pod 直接服务，多 Pod 409 */
   pod?: string
+  /** 多容器 Pod 选哪条容器日志流；不传取第一条（默认容器优先） */
+  container?: string
   offset?: number
   limit?: number
   /** 只取该 Pod 末尾 N 行（先看最新）；与 offset 互斥 */
@@ -1209,6 +1227,8 @@ export interface PoolNodes {
   total: number
   ready: number
   selector?: string
+  /** 未配置池节点 selector（自动识别在生效）时的提示；已配置则缺省 */
+  selector_warning?: string
   /** 最多 10 个，自证 selector 是否圈对了节点 */
   names?: string[]
 }

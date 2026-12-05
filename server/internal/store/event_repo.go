@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -68,6 +69,23 @@ func (r *EventRepo) AllByTask(ctx context.Context, tx pgx.Tx, taskID string) ([]
 		out = append(out, *e)
 	}
 	return out, rows.Err()
+}
+
+// TaskStatusSince 返回 Task 最近一次进入指定状态的时间（只看任务级状态事件，runner 级的不算）。
+// 没有这样的记录时 ok=false。取消收口的兜底窗口（02 R7）以它为起点，argusd 重启不影响计时。
+func (s *Store) TaskStatusSince(ctx context.Context, tx pgx.Tx, taskID, status string) (time.Time, bool, error) {
+	var at time.Time
+	err := s.db(tx).QueryRow(ctx, `
+		SELECT created_at FROM state_events
+		 WHERE task_id = $1 AND runner_seq IS NULL AND to_status = $2
+		 ORDER BY seq DESC LIMIT 1`, taskID, status).Scan(&at)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("store: task %s status since %s: %w", taskID, status, err)
+	}
+	return at, true, nil
 }
 
 // OldestSeqSince 返回 since 之后（含）最小的事件 seq；没有事件返回 0。

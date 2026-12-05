@@ -108,3 +108,72 @@ func TestDeployPodFacts(t *testing.T) {
 		t.Fatalf("pod-b facts = %+v", facts["pod-b"])
 	}
 }
+
+// 多容器 Pod 每个容器一条日志流（<pod>.<container>.log）。此前 deployPodLogSegments 只认
+// <pod>.log：页签里列得出这个 Pod，点进去却读不到日志。
+func TestDeployPodStreamsMultiContainer(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("arg-x-engine.router.1.log", "router-old\n")
+	write("arg-x-engine.router.log", "router-line-1\nrouter-line-2\n")
+	write("arg-x-engine.decode.log", "decode-line-1\n")
+	// 噪声：平台保留名、名字以该 Pod 名开头的另一个 Pod，都不得算进来。
+	write("deploy.log", "x")
+	write("stdout.log", "x")
+	write("arg-x-engine-2.log", "other-pod\n")
+
+	streams := deployPodStreams(dir, "arg-x-engine")
+	if len(streams) != 2 || streams[0].container != "decode" || streams[1].container != "router" {
+		t.Fatalf("streams = %+v，应为 [decode router]", streams)
+	}
+	if got := filepath.Base(streams[1].files[0]) + "," + filepath.Base(streams[1].files[1]); got != "arg-x-engine.router.1.log,arg-x-engine.router.log" {
+		t.Fatalf("router 流的分段应按时间正序（滚段在前），得到 %v", streams[1].files)
+	}
+	if names := deployContainerNames(dir, "arg-x-engine"); strings.Join(names, ",") != "decode,router" {
+		t.Fatalf("containers = %v", names)
+	}
+	// 不指定容器取第一条；指定则精确匹配；没有的容器返回 nil。
+	if st := pickDeployLogStream(dir, "arg-x-engine", ""); st == nil || st.container != "decode" {
+		t.Fatalf("缺省应取第一条流 decode，得到 %+v", st)
+	}
+	if st := pickDeployLogStream(dir, "arg-x-engine", "router"); st == nil || len(st.files) != 2 {
+		t.Fatalf("router 流 = %+v", st)
+	}
+	if st := pickDeployLogStream(dir, "arg-x-engine", "vllm"); st != nil {
+		t.Fatalf("不存在的容器应为 nil，得到 %+v", st)
+	}
+	if st := pickDeployLogStream(dir, "arg-x-engine-2", ""); st == nil || st.container != "" || len(st.files) != 1 {
+		t.Fatalf("另一个 Pod 的默认流 = %+v", st)
+	}
+}
+
+// 默认容器（<pod>.log）优先于具名容器；deployPodLogSegments 仍只返回默认容器（兼容既有调用）。
+func TestDeployPodStreamsDefaultContainerFirst(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("pod.2.log", "old\n")
+	write("pod.log", "new\n")
+	write("pod.sidecar.log", "side\n")
+
+	streams := deployPodStreams(dir, "pod")
+	if len(streams) != 2 || streams[0].container != "" || streams[1].container != "sidecar" {
+		t.Fatalf("streams = %+v，默认容器应排第一", streams)
+	}
+	files := deployPodLogSegments(dir, "pod")
+	if len(files) != 2 || filepath.Base(files[0]) != "pod.2.log" || filepath.Base(files[1]) != "pod.log" {
+		t.Fatalf("默认容器分段 = %v", files)
+	}
+	pods := deployLogPods([]string{"pod"}, dir)
+	containers, _ := pods[0]["containers"].([]map[string]any)
+	if len(containers) != 2 || containers[0]["name"] != "" || containers[1]["name"] != "sidecar" {
+		t.Fatalf("pods[].containers = %v", pods[0]["containers"])
+	}
+}

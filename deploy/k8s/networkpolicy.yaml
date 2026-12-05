@@ -126,3 +126,5 @@ spec:
           protocol: TCP
         - port: 18091  # dev：fake-genet（host.docker.internal）
           protocol: TCP
+        - port: 8080   # dev：真 Genet（genet-backend.genet.svc，见 deploy/genet-local/README.md）
+          protocol: TCP

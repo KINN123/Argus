@@ -300,6 +300,7 @@ GC 只删 Job/Pod/NetworkPolicy/Lease，不碰 NFS；`argus-` 前缀但 label �
 | 重启 | 监视 `restartCount` 增加 → `--- [container restarted #3 at 06:44:11, previous exit: OOMKilled] ---`，**续写同一文件** |
 | 分段 | 单文件 > 200MB 滚到 `<pod>.1.log` / `<pod>.2.log`；`pods.json`（同目录）记每段 `{file, start, end, restarts, truncated}` |
 | gap | `--- [log gap: 06:52:10 – 06:55:40, collector restarted] ---`；**宁可标缺口也不补**（§8.6） |
+| argusd 重启 | 旧进程退出时给在采文件写 `--- [collection stopped: argusd shutting down at …] ---`；新进程**启动即**对未终态（running / cancelling）的部署 Task 重开会话，不等对账节拍（默认 30s——重启后几秒内 clean 就跑完的取消路径会整段漏采） |
 | 停止 | **clean 完成或 Task 终态** → `--- [collection stopped: clean finished at …] ---` 并关闭；**不是**测试一结束就停（采集范围：deploy runner 成功起，到 clean 完成或 Task 终态止，§8.6） |
 | `pods.json` | 每 30s 原子写（temp + rename）：Pod 名、角色、节点、重启次数、就绪、日志区间 |
 

@@ -1109,11 +1109,17 @@ paths:
         盘上缺失才降级实时读 `pods/log`（只读，不授予 `pods/exec`），并在响应里标注实时窗口。
 
         **排队期没有 Pod** 时返回 `200` + `pods: []` + `entries: []` + `message`，
-        不是 404。外接模式（无部署）同理（`message` 说明原因）。
+        不是 404。外接模式（无部署）同理（`message` 说明原因）。`message` 会说明是哪一种空：
+        还没有 Pod 快照（排队中 / 已回收）、快照里已有 Pod 但采集器还没写出日志、
+        采集器已启动但没匹配到 Pod。
 
-        分页：`offset` 是每个 Pod 日志流里的行偏移，`limit` 是本次返回的总行数上限；
+        分页：`offset` 是所选 `(Pod, container)` 日志流里的行偏移，`limit` 是本次返回的行数上限；
         `truncated` 为 true 时用 `next_offset` 续读（`next_offset=0` 表示没有更多）。
-        `tail_lines` 只取每个 Pod 末尾 N 行（"先看最新"）。
+        `tail_lines` 只取该流末尾 N 行（"先看最新"）。
+
+        **多容器 Pod** 每个容器一条日志流（`<pod>.<container>.log`），用 `container` 选流；
+        `pods[].containers[]` 列出每个 Pod 已有日志的容器。`log_dir` 是日志目录相对 Task 目录的
+        引用，下载落盘日志用它拼路径（不要自己猜目录布局）。
 
         `gaps[]` 是**事实缺口**，不是错误：Pod 重启过（`restart_count > 0`）或 Pod 晚于 deploy 受理才启动，
         都会产出一条，解释"这里为什么断"。平台**不假装日志连续**（§8.6）。
@@ -1135,19 +1141,34 @@ paths:
 
             | Pod 数 | 行为 |
             |---|---|
-            | 0 | `200` + `pods:[]` + `message`（排队中 / Pod 已回收），`window: "full"` |
+            | 0 | `200` + `pods:[]` + `message`（排队中 / Pod 已回收 / 采集器未跟上），`window: "full"` |
             | 1 | 直接服务这个 Pod（`200`，不必知道 Pod 名） |
             | ≥2 | `409 CONFLICT`，`detail.reason=pod_ambiguous` + `available_pods[]`（**不默默取第一个**） |
 
             给了 `pod` 但不在当前列表里 → `404 NOT_FOUND`（`detail.reason=pod_not_found` + `available_pods[]`）。
+            Pod 已出现在 `GET /tasks/{task_id}/deploy` 的 Pod 快照里、但日志文件还没落盘时，
+            带 `pod` 请求返回 `200` + `message`（说明尚未落盘），不是 404。
             `pods[]` 始终返回全部 Pod，供页签渲染。
+          schema:
+            type: string
+        - name: container
+          in: query
+          required: false
+          description: |
+            **可选**：多容器 Pod 读哪个容器的日志流（落盘文件 `<pod>.<container>.log`）。
+            不传时取该 Pod 的第一条流（默认容器 `<pod>.log` 优先，其余按容器名排序）。
+            可选值见响应的 `pods[].containers[].name`（空串 = 默认容器）。
+
+            给了 `container` 但该 Pod 没有这条流 → `404 NOT_FOUND`
+            （`detail.reason=container_not_found` + `available_containers[]`）。
+            `offset` / `next_offset` 只作用于所选的这一条流。
           schema:
             type: string
         - name: offset
           in: query
           required: false
           description: |
-            **该 Pod 全文窗口**里的行偏移（默认 0）。只在 `window: "full"` 时有效；
+            **所选 (Pod, container) 全文窗口**里的行偏移（默认 0）。只在 `window: "full"` 时有效；
             与 `tail_lines` 同时给出 → `400 VALIDATION_ERROR`（两个窗口的行号基准不同，混用必然重复/漏行）。
           schema:
             type: integer
@@ -1738,7 +1759,7 @@ paths:
         | `artifacts/<path>` | 其余原始产物；新路径为可读 Runner 名，旧 attempt 路径保留兼容 |
         | `exports/` | exports 落档（新布局逐 runner `<runner>.exports.env` + 合并注入清单，§5.12） |
         | `logs/runners/<runner>.log` | 新 Task 的 runner 执行日志；旧 attempt 日志路径保留兼容 |
-        | `logs/deploy/<pod>.log` | 部署 Pod 日志（只取当前实时窗口可得部分） |
+        | `logs/deploy/<pod>.log` | 部署 Pod 日志（只取当前实时窗口可得部分）；多容器 Pod 每个容器一个文件 `logs/deploy/<pod>.<container>.log` |
 
         `MANIFEST.json` 永远是第一个条目，也是唯一可信的"缺了什么"来源：文件缺失、K8s 取不到
         日志、产物索引有行但文件不在，都会出现在 `missing[]` 里并带 `reason`。
@@ -4324,9 +4345,17 @@ components:
             - type: 'null'
         pods:
           type: array
-          description: '`deploy-state.json` 的 Pod 清单快照；尚未产生 Pod 时为 `[]`'
+          description: '`deploy-state.json` 的 Pod 清单快照；尚未产生 Pod 时为 `[]`（原因见 `pods_message`）'
           items:
             $ref: '#/components/schemas/DeployPod'
+        pods_generated_at:
+          $ref: '#/components/schemas/NullDateTime'
+        pods_message:
+          type: string
+          description: |
+            Pod 快照为空时的原因：归档副本还没有产生（`service-deploy` 还在排队或尚未写入），
+            或副本已归档但部署还没产出 Pod。读取位置以 `task_attempts.deploy_state_ref` 为准
+            （可读布局在 Task 根目录，旧 attempt 在 `attempts/<n>/`）。
         deploy_timeout_seconds:
           type: integer
           description: 部署总窗口（Profile `deploy_timeout_seconds` 覆盖，默认 72h；超窗判该 runner 失败 `DEPLOY_BLOCKED(detail.reason=timeout)`，§7.4、§12.7）
@@ -4405,12 +4434,13 @@ components:
           description: 本次读取的 attempt 序号
         pods:
           type: array
-          description: 该部署的 Pod 列表（前端按它做分页签）
+          description: 该部署的 Pod 列表（前端按它做分页签；`containers[]` 给出多容器 Pod 的容器页签）
           items:
             $ref: '#/components/schemas/DeployLogPod'
         entries:
           type: array
-          description: 本次返回的日志段（一个 Pod 一段连续行）
+          description: |
+            本次返回的日志段（所选 Pod / 容器的一段连续行；`window: "full"` 时恰一条）
           items:
             $ref: '#/components/schemas/DeployLogEntry'
         gaps:
@@ -4436,7 +4466,15 @@ components:
           description: 下一次请求的 `offset`；`0` 表示没有更多
         message:
           type: string
-          description: 说明（排队中/外接模式无部署/无 Pod 时给出，正常返回可缺省）
+          description: |
+            说明（没有日志行时给出，正常返回可缺省）：排队中 / 外接模式无部署 / 采集器未跟上 /
+            该 Pod 的日志尚未落盘。有 `pod` 请求时 `entries` 为空也会带它，不是 404。
+        log_dir:
+          type: string
+          description: |
+            日志目录，相对 Task 目录（可读布局为 `runners/<deploy_runner>/logs`，旧 attempt 为
+            `attempts/<n>/runners/<deploy_seq>/logs`）。下载落盘日志时用它拼文件路径：
+            `<log_dir>/<pod>.log`（默认容器）或 `<log_dir>/<pod>.<container>.log`。外接模式缺省。
 
     DeployLogPod:
       type: object
@@ -4450,13 +4488,37 @@ components:
         restarts:
           type: integer
           format: int32
-          description: 容器最大重整次数（>0 会产生 gap）
+          description: 容器最大重启次数（>0 会产生 gap）
         started_at:
           type: [string, 'null']
           format: date-time
         last_seen_at:
           type: [string, 'null']
           format: date-time
+        size_bytes:
+          type: integer
+          format: int64
+          description: 该 Pod 全部日志流（含滚段）的落盘字节数
+        containers:
+          type: array
+          description: |
+            该 Pod 已有日志文件的容器流，默认容器在前、其余按容器名排序；尚未落盘时为 `[]`。
+            单容器 Pod 只有一条 `name: ""`（默认容器，文件 `<pod>.log`）。
+          items:
+            $ref: '#/components/schemas/DeployLogContainer'
+
+    DeployLogContainer:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: |
+            容器名；空串 = 默认容器（单容器 Pod 的 `<pod>.log`）。作为查询参数 `container` 的取值
+        size_bytes:
+          type: integer
+          format: int64
+          description: 该容器日志流（含滚段）的落盘字节数
 
     DeployLogEntry:
       type: object
@@ -4466,6 +4528,7 @@ components:
           type: string
         container:
           type: string
+          description: 该段所属的容器流；空串 = 默认容器（单容器 Pod 的 `<pod>.log`）
         offset:
           type: integer
           description: 该段在本 Pod 日志流里的起始行号
@@ -6177,6 +6240,12 @@ components:
         selector:
           type: string
           description: '`AG_K8S_POOL_NODE_SELECTOR` 原文（空 = 自动识别）'
+        selector_warning:
+          type: string
+          description: |
+            未配置池节点 selector（自动识别在生效）时的提示，已配置或缺省。
+            自动识别没有"池"的概念：集群里其它业务、其它卡型的加速卡节点也会被算进池，
+            设备的物理量与可调度余量随之偏大。生产环境应显式配置 selector。
         names:
           type: array
           maxItems: 10

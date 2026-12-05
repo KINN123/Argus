@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ucm-system/testplane/server/internal/artifactpath"
 	"github.com/ucm-system/testplane/server/internal/ports"
 )
 
@@ -126,15 +127,21 @@ func newTestManager(t *testing.T, src ports.PodLogSource, segmentBytes ...int64)
 	return m, root
 }
 
-// seedDeployState 写 runner 产出的 deploy-state.json（collector 的解析入口）。
+// seedDeployState 写 runner 产出的 deploy-state.json（collector 的解析入口，旧布局目录）。
 func seedDeployState(t *testing.T, root, taskID string, attemptNo, deploySeq int, doc deployStateDoc) {
 	t.Helper()
 	dir := filepath.Join(root, taskID, "attempts", strconv.Itoa(attemptNo), "runners", strconv.Itoa(deploySeq))
-	if err := os.MkdirAll(dir, 0o770); err != nil {
+	seedDeployStateIn(t, dir, doc)
+}
+
+// seedDeployStateIn 在指定的 runner 输出目录写 deploy-state.json（可读布局用例直接给目录）。
+func seedDeployStateIn(t *testing.T, runnerDir string, doc deployStateDoc) {
+	t.Helper()
+	if err := os.MkdirAll(runnerDir, 0o770); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(doc)
-	if err := os.WriteFile(filepath.Join(dir, "deploy-state.json"), raw, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(runnerDir, "deploy-state.json"), raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -300,9 +307,11 @@ func TestRestartMarker(t *testing.T) {
 	})
 
 	// 容器重启：restartCount 0→1 + 台词换新（新容器实例的输出）。
-	pod.Containers[0].Restarts = 1
-	pod.Containers[0].LastExit = "OOMKilled"
-	src.setPods([]ports.PodInfo{pod})
+	// 必须换一个新的 Containers 切片：pod.Containers 与 source 里已存的那份共享底层数组，
+	// 原地改会与采集线程的读（rediscover 对比 restartCount）构成数据竞争。
+	restarted := pod
+	restarted.Containers = []ports.ContainerInfo{{Name: "c", Restarts: 1, LastExit: "OOMKilled"}}
+	src.setPods([]ports.PodInfo{restarted})
 	src.setLines("arg-r-pod", "", []string{"after-restart"})
 
 	deadlineT4 := time.Now().Add(3 * time.Second)
@@ -516,4 +525,138 @@ func listDeployPodsCompat(logsDir string) []string {
 		out = append(out, p.Name)
 	}
 	return out
+}
+
+// TestReadableLayout：可读布局（D-87，首个 attempt）下 deploy runner 的产物目录是
+// runners/<deploy_runner>/，日志与 pods.json 必须落它的 logs/ 下——与 /deploy/logs
+// 按同一个 deploy 行定位到的读取目录一致。写到旧布局的 attempts/<n>/runners/<seq>/logs/
+// 下了，读取端永远看不到（0.9.0 现场即如此：只有 deploy.log / stdout.log）。
+func TestReadableLayout(t *testing.T) {
+	src := newFakeSource()
+	src.setLines("arg-x-mock-llm-aaa", "", []string{"readable-line"})
+	src.setPods([]ports.PodInfo{{
+		Name: "arg-x-mock-llm-aaa", Namespace: "argus-svc", Phase: "Running", Node: "node-1", Ready: true,
+		Labels:     map[string]string{"helm-release-name": "arg-x"},
+		Containers: []ports.ContainerInfo{{Name: "mock-llm", Restarts: 0}},
+	}})
+	m, root := newTestManager(t, src)
+	const taskID, artifactName = "t-rb", "genet-deploy"
+	runnerDir := filepath.Join(root, taskID, filepath.FromSlash(artifactpath.RunnerDir(artifactName)))
+	seedDeployStateIn(t, runnerDir, deployStateDoc{
+		Namespace: "argus-svc", ReleaseName: "arg-x", LabelSelector: "helm-release-name=arg-x", Phase: "ready",
+	})
+	m.Ensure(taskID, 1, 1, artifactName)
+
+	logsDir := filepath.Join(runnerDir, "logs")
+	live := filepath.Join(logsDir, "arg-x-mock-llm-aaa.log")
+	podsJSON := filepath.Join(logsDir, PodsJSONName)
+	// 日志行与 pods.json 由采集器的不同步骤写出（pods.json 在发现之后原子写），两个都要等到，
+	// 否则断言会与落盘竞争。
+	waitForDump(t, 5*time.Second, "pod log and pods.json in readable layout", podsJSON, func() bool {
+		return fileContains(live, "readable-line") && fileContains(podsJSON, "arg-x-mock-llm-aaa")
+	})
+	// pods.json 与日志同目录，读取端约定（文件名归并）能列出这个 Pod。
+	if !fileContains(podsJSON, "arg-x-mock-llm-aaa") {
+		t.Fatalf("pods.json 未落在可读布局目录 %s", logsDir)
+	}
+	if pods := listDeployPodsCompat(logsDir); len(pods) != 1 || pods[0] != "arg-x-mock-llm-aaa" {
+		t.Fatalf("pods.json pod list = %v", pods)
+	}
+	// 可读布局下不得再创建旧布局目录（否则说明目录口径又漂了）。
+	if _, err := os.Stat(filepath.Join(root, taskID, "attempts")); !os.IsNotExist(err) {
+		t.Fatalf("可读布局下不应出现 attempts/ 目录（stat err=%v）", err)
+	}
+}
+
+// TestEnsureRelocatesOnDirChange：同一 (task, attempt) 已有会话时，目录不变则保持原会话
+// （幂等）；目录变了则停旧起新——读取端按 deploy 行定位目录，会话停在旧目录就等于没采。
+func TestEnsureRelocatesOnDirChange(t *testing.T) {
+	src := newFakeSource()
+	src.setLines("arg-mv-pod", "", []string{"line-a", "line-b"})
+	src.setPods([]ports.PodInfo{{
+		Name: "arg-mv-pod", Namespace: "argus-svc",
+		Labels:     map[string]string{"helm-release-name": "arg-mv"},
+		Containers: []ports.ContainerInfo{{Name: "c"}},
+	}})
+	m, root := newTestManager(t, src)
+	const taskID = "t-mv"
+	dirOf := func(name string) string {
+		return filepath.Join(root, taskID, filepath.FromSlash(artifactpath.RunnerDir(name)))
+	}
+	state := deployStateDoc{Namespace: "argus-svc", ReleaseName: "arg-mv", LabelSelector: "helm-release-name=arg-mv"}
+	seedDeployStateIn(t, dirOf("genet-deploy-a"), state)
+	seedDeployStateIn(t, dirOf("genet-deploy-b"), state)
+
+	m.Ensure(taskID, 1, 1, "genet-deploy-a")
+	logA := filepath.Join(dirOf("genet-deploy-a"), "logs", "arg-mv-pod.log")
+	waitFor(t, 3*time.Second, "log in first dir", func() bool { return fileContains(logA, "line-a") })
+
+	// 同目录再 Ensure：不重起，旧文件里不该出现停止标记。
+	m.Ensure(taskID, 1, 1, "genet-deploy-a")
+	time.Sleep(50 * time.Millisecond)
+	if strings.Contains(readLogFile(t, logA), "collection stopped") {
+		t.Fatalf("同目录 Ensure 不应重起会话: %s", readLogFile(t, logA))
+	}
+
+	// 换目录：旧会话收尾（旧文件补停止标记），新会话写新目录。
+	m.Ensure(taskID, 1, 1, "genet-deploy-b")
+	logB := filepath.Join(dirOf("genet-deploy-b"), "logs", "arg-mv-pod.log")
+	waitFor(t, 3*time.Second, "old session stopped after relocation", func() bool {
+		return fileContains(logA, "--- [collection stopped: deploy runner directory changed at ")
+	})
+	waitForDump(t, 3*time.Second, "log in relocated dir", logB, func() bool { return fileContains(logB, "line-b") })
+
+	// 停止原因仍由编排层的停止时机决定（clean 完成）。
+	m.Stop(taskID, 1, "clean finished")
+	m.Wait()
+	if !strings.Contains(readLogFile(t, logB), "--- [collection stopped: clean finished at ") {
+		t.Fatalf("重起后的会话应响应 Stop: %s", readLogFile(t, logB))
+	}
+}
+
+// TestEnsureConcurrentRelocate：目录不同的 Ensure 并发调用（派发与对账同时触发）时，会话替换
+// 不死锁、不泄漏——结束后一次 Stop 就能让 Wait 返回（有泄漏的会话则永远不会退出）。
+func TestEnsureConcurrentRelocate(t *testing.T) {
+	src := newFakeSource()
+	m, root := newTestManager(t, src)
+	const taskID = "t-cc"
+	state := deployStateDoc{Namespace: "argus-svc", ReleaseName: "arg-cc", LabelSelector: "helm-release-name=arg-cc"}
+	for _, name := range []string{"genet-deploy-a", "genet-deploy-b"} {
+		seedDeployStateIn(t, filepath.Join(root, taskID, filepath.FromSlash(artifactpath.RunnerDir(name))), state)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		name := "genet-deploy-a"
+		if i%2 == 1 {
+			name = "genet-deploy-b"
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m.Ensure(taskID, 1, 1, name)
+		}()
+	}
+	ensured := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(ensured)
+	}()
+	select {
+	case <-ensured:
+	case <-time.After(15 * time.Second):
+		t.Fatal("并发 Ensure 未在 15s 内结束（疑似死锁）")
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		m.Stop(taskID, 1, "test end")
+		m.Wait()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(15 * time.Second):
+		t.Fatal("Stop + Wait 未在 15s 内结束（会话泄漏或死锁）")
+	}
 }

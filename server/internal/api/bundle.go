@@ -363,22 +363,25 @@ func (s *Server) appendDeployLogs(ctx context.Context, task *store.Task, files *
 	pods := listDeployPods(logsDir)
 	count := 0
 	for _, pod := range pods {
-		if count >= bundleMaxDeployPods {
-			break
+		// 多容器 Pod 每个容器一条流，各打一个文件（<pod>.<container>.log）；只打默认容器会让它们整段缺席。
+		for _, stream := range deployPodStreams(logsDir, pod) {
+			if count >= bundleMaxDeployPods {
+				break
+			}
+			count++
+			lines := tailLinesOf(stream.files, bundleDeployTail)
+			text := strings.Join(lines, "\n")
+			name := pod
+			if stream.container != "" {
+				name = pod + "." + stream.container
+			}
+			sum := sha256.Sum256([]byte(text))
+			man.Files = append(man.Files, bundleEntry{
+				Path: "logs/deploy/" + name + ".log", SizeBytes: int64(len(text)),
+				SHA256: strPtr(hex.EncodeToString(sum[:])),
+			})
+			*files = append(*files, bundleFile{name: "logs/deploy/" + name + ".log", bytes: []byte(text), size: int64(len(text))})
 		}
-		count++
-		segs := deployPodLogSegments(logsDir, pod)
-		if len(segs) == 0 {
-			continue
-		}
-		lines := tailLinesOf(segs, bundleDeployTail)
-		text := strings.Join(lines, "\n")
-		sum := sha256.Sum256([]byte(text))
-		man.Files = append(man.Files, bundleEntry{
-			Path: "logs/deploy/" + pod + ".log", SizeBytes: int64(len(text)),
-			SHA256: strPtr(hex.EncodeToString(sum[:])),
-		})
-		*files = append(*files, bundleFile{name: "logs/deploy/" + pod + ".log", bytes: []byte(text), size: int64(len(text))})
 	}
 }
 

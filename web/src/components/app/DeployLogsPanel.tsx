@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, Download, Loader2 } from 'lucide-react'
 import { api, isApiClientError } from '@/api'
 import { toApiError } from '@/api/client'
-import type { ApiErrorBody, DeployLogEntry, DeployLogs, DeployPod } from '@/api/types'
+import type { ApiErrorBody, DeployLogEntry, DeployLogPod, DeployLogs, DeployPod } from '@/api/types'
 import { LogToolbar } from '@/components/app/LogToolbar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -24,9 +24,11 @@ import { cn } from '@/lib/utils'
  * `pods[]` / `gaps[]` 每次返回全部 Pod（用来渲染页签）。
  *
  * 三条必须守住的语义：
- *  1. 一个部署可能多个 Pod：**按 Pod 分页签，不合并**；
+ *  1. 一个部署可能多个 Pod：**按 Pod 分页签，不合并**；多容器 Pod 再按容器分子页签（一条容器一条日志流）；
  *  2. `gaps[]` 是事实缺口（Pod 重启 / 回收），要在时间轴上**显式插一条**「此处不连续」；
  *  3. `pods=[]` 时**不发日志请求**：排队中就说排队，已回收 / 外接模式就说原因。
+ *     Pod 清单从无到有的刷新在上一层（RunnerLogPanel 运行中轮询 `GET /tasks/{id}/deploy`），
+ *     本组件只消费 `pods`——别在这里再加一套"0 Pod 也轮询日志端点"的逻辑。
  *
  * 运行中（`live`）按 `offset` 游标轮询、**追加**新 entry；Task 终态后停止轮询并标注
  * 「Task 已结束，日志不再更新」。轮询用递归 `setTimeout`，同一时刻只有一次在飞，
@@ -99,6 +101,17 @@ interface DeployLogView {
   gaps: DeployLogs['gaps']
   truncated: boolean
   next_offset: number
+  /** 最近一次响应里的 Pod 页签元数据（容器流清单从这里来） */
+  pods: DeployLogPod[]
+  /** 日志目录（相对 Task 目录）；下载落盘日志用 */
+  logDir?: string
+  /** 服务端对"这次没有日志行"的说明（尚未落盘等），有就原样展示 */
+  message?: string
+}
+
+/** `container` 是用户在容器页签上选的流；没选（null）时不带参数，由服务端取该 Pod 的第一条流。 */
+function containerParam(container: string | null): { container?: string } {
+  return container ? { container } : {}
 }
 
 function toView(data: DeployLogs): DeployLogView {
@@ -108,6 +121,9 @@ function toView(data: DeployLogs): DeployLogView {
     gaps: data.gaps,
     truncated: data.truncated,
     next_offset: data.next_offset,
+    pods: data.pods ?? [],
+    logDir: data.log_dir,
+    message: data.message,
   }
 }
 
@@ -119,6 +135,8 @@ export interface DeployLogsPanelProps {
   deployState: string | null
   /** `GET /tasks/{id}/deploy` 的 pods：有 Pod 才请求日志端点 */
   pods: DeployPod[]
+  /** `GET /tasks/{id}/deploy` 的 `pods_message`：pods 为空时服务端给出的原因 */
+  podsMessage?: string | null
   /** Task 是否仍在运行：运行中才轮询（终态停止，避免长尾请求） */
   live?: boolean
   /** 受控的当前 Pod（Pod 拓扑表点某一行时由外部切换） */
@@ -132,6 +150,7 @@ export function DeployLogsPanel({
   attempt,
   deployState,
   pods,
+  podsMessage = null,
   live = false,
   pod: podProp = null,
   onPodChange,
@@ -146,7 +165,7 @@ export function DeployLogsPanel({
   const [appended, setAppended] = useState(0)
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null)
   const [reloadToken, setReloadToken] = useState(0)
-  /** 多容器 Pod 的容器页签（落盘文件名是 `<pod>.<container>.log`） */
+  /** 多容器 Pod 的容器页签：用户选中的日志流（落盘文件名 `<pod>.<container>.log`）；null = 服务端缺省的第一条流 */
   const [container, setContainer] = useState<string | null>(null)
   const [downloading, setDownloading] = useState(false)
   const [downloadNotice, setDownloadNotice] = useState<string | null>(null)
@@ -182,8 +201,15 @@ export function DeployLogsPanel({
     [pods, selectedPod],
   )
 
-  /** 容器名：deploy-state.json 的 Pod 快照没有容器字段（§9.2），从日志段与 Pod 名推断 */
+  /**
+   * 当前 Pod 的容器日志流。权威来源是 `/deploy/logs` 的 `pods[].containers`（按真实落盘文件列出，
+   * 默认容器 `name: ''` 排第一）；响应还没到或服务端没给时，退回按已返回 entry 的 container 与 Pod 角色推断。
+   */
   const containerNames = useMemo(() => {
+    const meta = data?.pods.find((item) => item.name === selectedPod)
+    // 服务端给了清单就以它为准（单容器 Pod 是 ['']：默认容器，没有页签）；空名不丢弃，
+    // 否则会落回下面的角色猜测，把不存在的容器名拼进文件名。
+    if (meta?.containers && meta.containers.length > 0) return meta.containers.map((item) => item.name)
     const names = new Set<string>()
     for (const entry of data?.entries ?? []) {
       if (entry.pod === selectedPod && entry.container) names.add(entry.container)
@@ -196,8 +222,8 @@ export function DeployLogsPanel({
     return [...names]
   }, [selectedPodMeta, data, selectedPod])
 
-  const selectedContainer =
-    container && containerNames.includes(container) ? container : (containerNames[0] ?? null)
+  /** 当前展示的容器页签（第一条流的下标即服务端不带 `container` 时取的那一条） */
+  const selectedContainer = container && containerNames.includes(container) ? container : (containerNames[0] ?? null)
 
   // 切 Pod 时容器选择回到该 Pod 的第一个
   useEffect(() => {
@@ -264,6 +290,7 @@ export function DeployLogsPanel({
       .getTaskDeployLogs(taskId, {
         attempt,
         pod: selectedPod,
+        ...containerParam(container),
         // tail_lines 与 offset 二选一：要看最新就不带 offset
         ...(tailLatest ? { tail_lines: 40 } : { offset: 0 }),
       })
@@ -286,7 +313,8 @@ export function DeployLogsPanel({
     return () => {
       alive = false
     }
-  }, [taskId, attempt, selectedPod, tailLatest, reloadToken])
+    // container 只在用户点页签时变化；服务端缺省取的就是第一条流，首屏不必等容器清单到达再重取。
+  }, [taskId, attempt, selectedPod, tailLatest, reloadToken, container])
 
   /* ------------------------------------------------------ 轮询：按游标追加 */
   useEffect(() => {
@@ -296,7 +324,9 @@ export function DeployLogsPanel({
 
     const tick = async () => {
       try {
-        const next = await api.getTaskDeployLogs(taskId, { attempt, pod: selectedPod, offset: cursorRef.current })
+        const next = await api.getTaskDeployLogs(taskId, {
+          attempt, pod: selectedPod, ...containerParam(container), offset: cursorRef.current,
+        })
         if (!alive) return
         cursorRef.current = Math.max(cursorRef.current, cursorOf(next.entries))
         const previous = dataRef.current
@@ -307,6 +337,11 @@ export function DeployLogsPanel({
               gaps: next.gaps,
               truncated: next.truncated,
               next_offset: next.next_offset,
+              // "尚未落盘"这类空响应带的 pods 是 []：别用它清掉已有的容器流清单。
+              pods: next.pods?.length ? next.pods : previous.pods,
+              logDir: next.log_dir ?? previous.logDir,
+              // 新日志行到达后，之前"尚未落盘"的说明就不该再挂着。
+              message: next.message ?? (next.entries.length > 0 ? undefined : previous.message),
             }
           : toView(next)
         putData(merged, selectedPod)
@@ -326,22 +361,23 @@ export function DeployLogsPanel({
       alive = false
       if (timer !== null) clearTimeout(timer)
     }
-  }, [taskId, attempt, selectedPod, tailLatest, live, reloadToken])
+  }, [taskId, attempt, selectedPod, tailLatest, live, reloadToken, container])
 
   const switchPod = (next: string) => {
     setPod(next)
     onPodChange?.(next)
   }
 
-  const logFileName = `${selectedPod ?? 'pod'}.log`
+  const logFileName = `${selectedPod ?? 'pod'}${selectedContainer ? `.${selectedContainer}` : ''}.log`
 
   /**
    * 下载**当前 Pod（与容器）**的落盘日志（D-59：`deploy/logs/<pod>[.<container>].log`）。
    *
    * 必须走带鉴权的 fetch → Blob（`saveBlob`），不能裸 `<a href>`：
    * dev 是 Bearer、OIDC 是 Cookie，裸链会 401。
-   * 单容器 Pod 落盘是 `<pod>.log`，多容器是 `<pod>.<container>.log`（execution.md §7.2）；
-   * 前端不确定时就两个都试，只有**全部 404** 才说"还没落盘"。
+   * 单容器 Pod 落盘是 `<pod>.log`，多容器是 `<pod>.<container>.log`（execution.md §7.2）。
+   * 目录用服务端给的 `log_dir`（相对 Task 目录；可读布局是 `runners/<deploy_runner>/logs/`）——
+   * 前端自己拼路径拼错过一次（写死 `attempts/<n>/runners/<seq>/`）。服务端没给时才按旧布局逐个 seq 试。
    */
   const downloadDeployLog = async () => {
     if (!selectedPod) return
@@ -349,18 +385,16 @@ export function DeployLogsPanel({
     setDownloadNotice(null)
     setDownloadError(null)
 
-    // v2 落盘路径：`attempts/<n>/runners/<deploy_seq>/logs/<pod>.log`（§8.6，D-26/D-59）。
-    // deploy_seq 我们不直接知道，按常见序位（1 = service-deploy）优先、再逐个 seq 兜底。
-    const deploySeqCandidates = ['1', '2']
-    const candidates = deploySeqCandidates.map(
-      (seq) => `attempts/${attempt ?? 1}/runners/${seq}/logs/${selectedPod}.log`,
-    )
+    const fileName = `${selectedPod}${selectedContainer ? `.${selectedContainer}` : ''}.log`
+    const candidates = data?.logDir
+      ? [`${data.logDir}/${fileName}`]
+      : ['1', '2'].map((seq) => `attempts/${attempt ?? 1}/runners/${seq}/logs/${fileName}`)
 
     let lastError: unknown = null
     for (const candidate of candidates) {
       try {
         const blob = await api.downloadFile(taskId, candidate)
-        saveBlob(blob, `${selectedPod}.log`)
+        saveBlob(blob, fileName)
         setDownloadNotice(`${candidate} · ${formatBytes(blob.size)} 已开始下载`)
         setDownloading(false)
         return
@@ -383,7 +417,9 @@ export function DeployLogsPanel({
     setLoadingMore(true)
     setMoreError(null)
     try {
-      const next = await api.getTaskDeployLogs(taskId, { attempt, pod: selectedPod, offset: cursorRef.current })
+      const next = await api.getTaskDeployLogs(taskId, {
+        attempt, pod: selectedPod, ...containerParam(container), offset: cursorRef.current,
+      })
       cursorRef.current = Math.max(cursorRef.current, cursorOf(next.entries))
       setData((previous) =>
         previous
@@ -407,11 +443,18 @@ export function DeployLogsPanel({
   if (pods.length === 0) {
     const queued = deployState === 'queued' || deployState === 'accepted' || deployState === 'deploying'
     return (
-      <div className="px-5 py-4">
+      <div className="px-5 py-4" data-testid="deploy-log-empty">
         {queued ? (
-          <Banner tone="warn" title="部署排队中，Pod 起来后才有日志" />
+          <Banner tone="warn" title="部署排队中，Pod 起来后才有日志">
+            {podsMessage ?? undefined}
+          </Banner>
+        ) : live ? (
+          // 部署已被受理但还没有可看的 Pod：原因由服务端给出（快照未归档 / 尚未产出 Pod），运行中会自动刷新。
+          <Banner tone="warn" title="还没有可查看的服务 Pod">
+            {podsMessage ?? '部署快照尚未产生 Pod，出现后这里会自动显示。'}
+          </Banner>
         ) : (
-          <EmptyState title="Pod 已回收" description="历史日志可在产物区下载。" />
+          <EmptyState title="Pod 已回收" description={podsMessage ?? '历史日志可在产物区下载。'} />
         )}
       </div>
     )
@@ -493,7 +536,7 @@ export function DeployLogsPanel({
                     : 'text-fg-3 hover:bg-surface-2 hover:text-fg',
                 )}
               >
-                {name}
+                {name || '默认容器'}
               </button>
             ))}
           </div>
@@ -554,13 +597,16 @@ export function DeployLogsPanel({
           )}
         >
           {data.entries.length === 0 ? (
-            <p className="py-6 text-center font-mono text-xs text-log-muted">（这段区间没有日志行）</p>
+            // 服务端给了原因（日志尚未落盘等）就原样转述，别只留一句"没有日志行"让人猜。
+            <p className="py-6 text-center font-mono text-xs text-log-muted" data-testid="deploy-log-empty-entries">
+              {data.message ? `（${data.message}）` : '（这段区间没有日志行）'}
+            </p>
           ) : (
             data.entries.map((entry, index) => (
               <div key={`${entry.pod}-${entry.offset}`}>
                 {index > 0 ? (
                   <p className="mb-1 font-mono text-2xs text-log-muted">
-                    ── {entry.pod} · {entry.container} · 从第 {entry.offset} 行 ──
+                    ── {entry.pod}{entry.container ? ` · ${entry.container}` : ''} · 从第 {entry.offset} 行 ──
                   </p>
                 ) : null}
                 <LogBlock entry={entry} />

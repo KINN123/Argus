@@ -94,6 +94,34 @@ func TestPool_PhysicalFilledFromK8s(t *testing.T) {
 	}
 }
 
+// 未配置池节点 selector 时池视图必须提示"自动识别在生效"：自动识别会把集群里所有带加速卡的
+// 节点都算进池（含其它卡型），不提示的话没人知道物理量为什么偏大。
+func TestPool_SelectorWarningOnlyWhenAutoDetecting(t *testing.T) {
+	k := fixtureK8s() // selector 为空 = 自动识别：2 台 NPU + 1 台 GPU 都进了池
+	pool := BuildPool(fixtureGenet(), k, 0, time.Now()).Pool
+	if pool.Nodes.Total != 3 || findDevice(pool.Devices, "nvidia.com/gpu") == nil {
+		t.Fatalf("自动识别应圈进全部加速卡节点：nodes=%d devices=%+v", pool.Nodes.Total, pool.Devices)
+	}
+	if pool.Nodes.SelectorWarning != PoolSelectorAutoDetectWarning {
+		t.Fatalf("selector_warning = %q，自动识别时应有提示", pool.Nodes.SelectorWarning)
+	}
+
+	// 配置了 selector：观测层只返回圈中的节点，不再提示。
+	k.Selector = "genet.io/node-pool=non-shared"
+	k.Nodes = k.Nodes[:1]
+	pool = BuildPool(fixtureGenet(), k, 0, time.Now()).Pool
+	if pool.Nodes.Total != 1 || pool.Nodes.Selector != "genet.io/node-pool=non-shared" || pool.Nodes.SelectorWarning != "" {
+		t.Fatalf("已配置 selector：nodes=%d selector=%q warning=%q", pool.Nodes.Total, pool.Nodes.Selector, pool.Nodes.SelectorWarning)
+	}
+
+	// K8s 源不可用：没有"自动识别"在生效，不给提示。
+	k = fixtureK8s()
+	k.Available = false
+	if pool := BuildPool(fixtureGenet(), k, 0, time.Now()).Pool; pool.Nodes.SelectorWarning != "" {
+		t.Fatal("K8s 源不可用时不应提示")
+	}
+}
+
 // 可调度余量 = allocatable − 全集群请求 − floor(allocatable×reserve)，下限 0。
 func TestPool_SchedulableWithReserve(t *testing.T) {
 	g := fixtureGenet()

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ucm-system/testplane/server/internal/artifactpath"
 	"github.com/ucm-system/testplane/server/internal/ports"
 )
 
@@ -25,8 +26,16 @@ func joinStateFile(logsDir string) string {
 	return filepath.Join(filepath.Dir(logsDir), "deploy-state.json")
 }
 
-func joinLogsDir(storageRoot, taskID string, attemptNo, deploySeq int) string {
-	return filepath.Join(storageRoot, taskID, "attempts", itoa(attemptNo), "runners", itoa(deploySeq), "logs")
+// joinLogsDir 是 deploy runner 的日志目录（execution.md §7.2：一 Pod 一文件，落在
+// deploy runner 的产物目录 logs/ 下）。artifactName 非空 = 可读布局
+// runners/<deploy_runner>/logs/；旧 Task / 旧 attempt 仍是 attempts/<n>/runners/<seq>/logs/。
+// 判定口径与编排层 runnerDir、读取端 api.runnerDirForRun 完全一致——三处任何一处不同，
+// 日志就会写到一个没人读的目录（0.9.0 现场即如此）。
+func joinLogsDir(storageRoot, taskID string, attemptNo, deploySeq int, artifactName ...string) string {
+	if attemptNo == 1 && len(artifactName) > 0 && artifactName[0] != "" {
+		return filepath.Join(storageRoot, taskID, filepath.FromSlash(artifactpath.RunnerDir(artifactName[0])), "logs")
+	}
+	return filepath.Join(storageRoot, taskID, filepath.FromSlash(artifactpath.LegacyRunnerDir(attemptNo, deploySeq)), "logs")
 }
 
 func readJSONFile(path string, v any) error {

@@ -118,6 +118,11 @@ type Candidate struct {
 }
 
 // Candidates 取一批可调度的执行记录候选（C-4.2 的串行管道候选查询）。
+//
+// Task 状态口径：`running` 全部放行；`cancelling` **只放行 role=clean**——clean 是 finally
+// 语义（C-5.7/C-6.1：取消要把 clean 跑完才落 canceled），且取消的 effect 专门不 skip 它
+// （effectSkipUnfinished）；其余 runner 在 cancelling 下不该再被派发。终态 Task（含 canceled）
+// 的 clean 重放行由 ReplayClean 自行调度，不在这里命中。
 func (r *RunnerRunRepo) Candidates(ctx context.Context, tx pgx.Tx, limit int) ([]Candidate, error) {
 	limit = normalizeLimit(limit)
 	rows, err := r.s.db(tx).Query(ctx, `
@@ -125,7 +130,8 @@ func (r *RunnerRunRepo) Candidates(ctx context.Context, tx pgx.Tx, limit int) ([
 		  FROM task_runners rr
 		  JOIN tasks t ON t.id = rr.task_id
 		 WHERE rr.status = 'queued'
-		   AND t.status = 'running'
+		   AND (t.status = 'running'
+		        OR (t.status = 'cancelling' AND rr.role = 'clean'))
 		   AND rr.seq = (SELECT min(p.seq) FROM task_runners p
 		                  WHERE p.task_id = rr.task_id AND p.attempt_no = rr.attempt_no
 		                    AND p.status IN ('pending','queued'))
@@ -144,6 +150,37 @@ func (r *RunnerRunRepo) Candidates(ctx context.Context, tx pgx.Tx, limit int) ([
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// CancelPendingRuns 返回 cancelling 的 Task 下"仍在执行、还没被停掉"的**非 clean** 执行记录
+// （preparing/running，当前 attempt）。
+//
+// 取消接口只落意图（CancelTask：Task → cancelling + runner.cancel_requested），删 Job 由编排层
+// 按这份清单执行（C-6.1 第 2 步）。有它，API 与 controller 分开部署、或落意图后进程重启，
+// 都不会把 Job 漏成"取消后仍在跑"——那种 Job 会一直跑到自己结束，clean 也无法及时开始。
+//
+// 不以 cancel_requested 为条件：取消与派发并发时，刚启动的行可能没赶上打标，而 cancelling 的
+// Task 下任何非 clean 行都必须停。clean 行一律不列——它负责回收服务，必须跑完（成败皆算完成），
+// 取消只能等它，不能删它。
+func (r *RunnerRunRepo) CancelPendingRuns(ctx context.Context, tx pgx.Tx, limit int) ([]RunnerRun, error) {
+	limit = normalizeLimit(limit)
+	// 范围用子查询表达：外层只读 task_runners，避免与 tasks 的同名列（name 等）产生歧义。
+	rows, err := r.s.db(tx).Query(ctx, `
+		SELECT `+runnerRunCols+` FROM task_runners
+		 WHERE (task_id, attempt_no, seq) IN (
+		       SELECT rr.task_id, rr.attempt_no, rr.seq
+		         FROM task_runners rr
+		         JOIN tasks t ON t.id = rr.task_id
+		        WHERE rr.status IN ('preparing','running')
+		          AND rr.role <> 'clean'
+		          AND t.status = 'cancelling'
+		          AND rr.attempt_no = t.current_attempt
+		        ORDER BY rr.updated_at, rr.seq
+		        LIMIT $1)`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("store: list cancel-requested task_runners: %w", err)
+	}
+	return collectRunnerRuns(rows)
 }
 
 // SetWaitingReason 写调度等待原因（仅展示，C-4.7）。

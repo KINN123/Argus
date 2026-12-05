@@ -135,6 +135,12 @@ session:
 
 # ---- 部署提供方：Genet Open API（D-44/D-45/D-46）----
 genet:
+  # deploy/clean runner 访问 Genet 用的地址（AG_GENET_BASE_URL，注入 runner Job）。
+  # **填集群内地址**（如 http://genet-backend.genet.svc:8080）：runner 里的 curl 不带 CA，
+  # 下面的 caConfigMap / caFile 只挂进 argusd 自己的 Pod，不会进 runner Job——
+  # 填自签证书的 HTTPS 外部地址，runner 的每个请求都会 TLS 校验失败。
+  # 换成集群内地址后，确认 runner Pod 的出口策略放行到该地址的端口（如 8080）：runner Job 不在
+  # 本 chart 的 networkPolicy 覆盖范围内（那条只作用于控制面 Pod），取决于集群里约束 runner 的策略。
   baseURL: ""
   insecure: false
   # 自签 CA：把 CA 放进 ConfigMap（key 名任意），会挂到 /etc/argus/genet-ca
@@ -164,7 +170,10 @@ observe:
     # 观测 namespace 列表（AG_K8S_OBSERVE_NAMESPACES，逗号分隔渲染；空 = 全部）。
     # **必须包含 Genet 服务所在 ns**，否则服务侧 Pod/Event 采不到。
     namespaces: []
-    poolNodeSelector: ""  # 池节点 labelSelector；空 = 自动识别带加速卡的节点
+    # 池节点 labelSelector。空 = 自动识别"带加速卡的节点"——它没有"池"的概念：多租户 / 多卡型
+    # 集群里，别的业务或别的卡型的节点也会被算进资源池（物理量、可调度余量虚高，还会多出
+    # 别的卡型）。生产环境务必显式配置，例如 "genet.io/node-pool=non-shared"（按实际节点标签填）。
+    poolNodeSelector: ""
     reserveRatio: 0       # 可调度余量预留比例（0~0.5，非法值启动报错）
 
 # ---- 数据库 ----

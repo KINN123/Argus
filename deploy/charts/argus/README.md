@@ -65,7 +65,7 @@ Chart 会在**渲染期**直接失败并给出中文原因，不会让你部署�
 | `config.authMode=oauth2`（无 discovery 的企业 IdP，如 UniPortal） | `oauth2.authorizeURL`、`oauth2.tokenURL`、`oauth2.userinfoURL`、`oidc.clientID`、`oidc.redirectURL`、`oidc.clientSecretRef`、`session.secretRef` |
 | `oidc.adminUsers` | 用户名白名单（逗号分隔，D-82）：命中直接 admin。Genet 的 ID token 不含 `groups`，没有它时管理员会落到默认 `operator`；`oidc.roleMap` 命中更高角色时以映射为准 |
 | `config.authMode=dev`（仅本地） | `config.env` 必须是 `dev` 或 `local`（dev 模式下任何人都是 admin） |
-| `config.deployProvider=genet`（生产默认） | `genet.baseURL`、`genet.apiKeySecretRef` |
+| `config.deployProvider=genet`（生产默认） | `genet.baseURL`、`genet.apiKeySecretRef`。`genet.baseURL` 填**集群内**地址（如 `http://genet-backend.genet.svc:8080`）：它注入 deploy/clean runner Job，而 runner 的请求不带 CA（`genet.caConfigMap` 只挂进 argusd 自己的 Pod），自签证书的 HTTPS 外部地址会让 runner 的每个请求都 TLS 校验失败 |
 | 任意 | `database.existingSecret`（DSN 含口令，只能走 Secret）、`image.tag` 或 `image.digest` 二选一 |
 
 > oauth2 模式复用 `oidc.clientID` / `redirectURL` / `scopes` / `roleClaim` / `roleMap` /
