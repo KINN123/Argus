@@ -80,8 +80,8 @@ def main() -> int:
     check("image 非空", bool(str(doc.get("image") or "").strip()))
     check("resources 带 cpu/memory/gpu", all(k in (doc.get("resources") or {})
                                             for k in ("cpu", "memory", "gpu")))
-    check("consumes 声明了两个公共参数",
-          set(doc.get("consumes") or []) == {"AG_SERVED_URL", "AG_SERVED_MODEL_NAME"})
+    check("consumes 声明三个公共参数",
+          set(doc.get("consumes") or []) == {"AG_SERVED_URL", "AG_SERVED_MODEL_NAME", "AG_MODEL_PATH"})
     check("exports 为空（测试类不产出下游 key）", (doc.get("exports") or []) == [])
     check("没有 appendix C 禁止字段",
           not ({"timeout_seconds", "outputs", "requires", "executors", "retry"} & set(doc)))
@@ -114,9 +114,14 @@ def main() -> int:
 
     # --- 默认值漂移（最容易被忽略的坑） --------------------------------------
     yaml_defaults = {p["name"]: p.get("default") for p in parameters}
-    check("yaml 参数是 DEFAULTS 的子集（拼错的参数名会被平台放行、只到 Runner 才报错）",
-          set(yaml_defaults) <= set(runner.DEFAULTS),
-          f"仅 yaml：{set(yaml_defaults) - set(runner.DEFAULTS)}")
+    # REQUIRED（1.0.20 起 concurrency / benchmark_duration_seconds）没有缺省值是刻意的：
+    # 「必填」与「在声明白名单里」是两回事，白名单 = DEFAULTS ∪ REQUIRED。
+    check("yaml 参数都在声明白名单里（拼错的参数名会被平台放行、只到 Runner 才报错）",
+          set(yaml_defaults) <= set(runner.DEFAULTS) | set(runner.REQUIRED),
+          f"仅 yaml：{set(yaml_defaults) - set(runner.DEFAULTS) - set(runner.REQUIRED)}")
+    check("必填参数在 yaml 里也标了 required 且不带 default",
+          all(p.get("required") is True and p.get("default") is None
+              for p in parameters if p.get("name") in set(runner.REQUIRED)))
     drift = {name: (yaml_defaults.get(name), runner.DEFAULTS.get(name))
              for name in set(yaml_defaults) & set(runner.DEFAULTS)
              if yaml_defaults.get(name) != runner.DEFAULTS.get(name)}

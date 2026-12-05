@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 RUNNER_NAME = "agentx"
-RUNNER_VERSION = "1.0.16"
+RUNNER_VERSION = "1.0.20"
 
 OUT = Path(os.environ.get("AG_OUTPUT_DIR") or "/workspace/output")
 LOGS = OUT / "logs"
@@ -40,9 +40,9 @@ AGENTX_LOG = LOGS / "agentx.log"
 
 # 业务参数缺省值（runner.yaml 只声明面向用户的少量参数，其余高级参数靠这里的缺省兜底；
 # 平台只校声明过的字段的类型与 required，未声明字段放行给 Runner，缺省值语义由本文件负责）。
+# 1.0.20 起 concurrency / benchmark_duration_seconds **必填、无缺省**（见 REQUIRED）：
+# 不再放这里——缺省会静默按 8/1800 跑，口径错了看不出来；但「已声明字段」白名单仍要含它们。
 DEFAULTS: dict[str, Any] = {
-    "concurrency": 8,
-    "benchmark_duration_seconds": 1800,
     "public_dataset": "semianalysis_cc_traces_weka_062126",
     "dataset_dir": "",
     "num_dataset_entries": 0,
@@ -59,6 +59,12 @@ DEFAULTS: dict[str, Any] = {
     "agentx_cmd": "agentx",
     "use_server_token_count": False,
 }
+
+# 必填项（输入文件里必须给出，缺了在解析期就拒绝）：负载口径不设默认——默认值会把
+# 「用户忘了填」掩盖成一次口径错误的实验（concurrency 静默按 8、时长静默按 1800 跑完，
+# 结果里根本看不出口径不是你想测的那个）。声明白名单 = DEFAULTS ∪ REQUIRED。
+REQUIRED: tuple[str, ...] = ("concurrency", "benchmark_duration_seconds")
+DECLARED: frozenset[str] = frozenset(DEFAULTS) | frozenset(REQUIRED)
 
 INT_KEYS = (
     "concurrency",
@@ -123,31 +129,41 @@ def as_str(value: Any, key: str) -> str:
 
 
 def load_params(path: str | None) -> dict[str, Any]:
-    """按 §5.3 逐行解析 JSONL：每行必须是对象；未声明的字段从严拒绝。"""
+    """按 §5.3 逐行解析 JSONL：每行必须是对象；未声明的字段从严拒绝；必填项缺了也在这里拒绝。"""
     params = dict(DEFAULTS)
-    if not path:
-        return params
-    try:
-        text = Path(path).read_text(encoding="utf-8")
-    except OSError as exc:
-        raise ParamError(f"输入文件不可读：{path}（{exc}）") from exc
-
-    for lineno, line in enumerate(text.splitlines(), start=1):
-        if not line.strip():
-            continue
+    provided: set[str] = set()
+    if path:
         try:
-            row = json.loads(line)
-        except json.JSONDecodeError as exc:
-            raise ParamError(f"输入第 {lineno} 行不是合法 JSON：{exc.msg}") from exc
-        if not isinstance(row, dict):
-            raise ParamError(f"输入第 {lineno} 行不是 JSON 对象：{line}")
-        unknown = sorted(set(row) - set(DEFAULTS))
-        if unknown:
-            raise ParamError(
-                f"输入第 {lineno} 行含未声明字段：{', '.join(unknown)}"
-                f"（本 Runner 只接受 {', '.join(sorted(DEFAULTS))}）"
-            )
-        params.update(row)
+            text = Path(path).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise ParamError(f"输入文件不可读：{path}（{exc}）") from exc
+
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ParamError(f"输入第 {lineno} 行不是合法 JSON：{exc.msg}") from exc
+            if not isinstance(row, dict):
+                raise ParamError(f"输入第 {lineno} 行不是 JSON 对象：{line}")
+            unknown = sorted(set(row) - DECLARED)
+            if unknown:
+                raise ParamError(
+                    f"输入第 {lineno} 行含未声明字段：{', '.join(unknown)}"
+                    f"（本 Runner 只接受 {', '.join(sorted(DECLARED))}）"
+                )
+            params.update(row)
+            provided |= set(row)
+
+    # 必填项（1.0.20 起）：concurrency / benchmark_duration_seconds 必须来自输入文件。
+    # 一次把缺的列全，省得逐行补跑；缺省值兜底会掩盖口径错误，不再提供。
+    missing = [key for key in REQUIRED if key not in provided]
+    if missing:
+        raise ParamError(
+            f"缺少必填参数：{', '.join(missing)}"
+            f"（1.0.20 起必填、无缺省值；其余参数仍有缺省，见 runner.yaml）"
+        )
     return params
 
 

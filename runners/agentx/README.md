@@ -69,11 +69,14 @@ API key 以 `--api-key '${ENDPOINT_API_KEY}'` 的**引用**形式进 argv，明�
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `concurrency` | `8` | 并发 session tree 数；subagent 并行时在飞请求可超过它 |
-| `benchmark_duration_seconds` | `1800` | 测量时长；**< 900 必须配 `allow_short_run=true`**（见下） |
+| `concurrency` | **必填**（1.0.20 起无缺省） | 并发 session tree 数；subagent 并行时在飞请求可超过它。生产压测推荐 8~64 |
+| `benchmark_duration_seconds` | **必填**（1.0.20 起无缺省） | 测量时长（秒）；**< 900 必须配 `allow_short_run=true`**（见下），正式对比推荐 1800 |
 | `dataset_dir` | `""` | **本地语料目录**（数据集名相对 `/data`，或绝对路径）；设了就走本地语料，见下节 |
 | `max_context_length` | `0` | 客户端上下文过滤（0 = 不过滤），填服务真实上限 |
 | `random_seed` | `42` | 起始 turn / 回绕顺序 / 重建缓存 key；固定才能复现与复用缓存 |
+
+必填项缺了会在解析期直接失败（exit 2 + VALIDATION_ERROR，报错列出缺哪些）——
+不再有「忘了填就静默按 8/1800 跑」的缺省兜底。
 
 ### 高级参数：直接写进输入 JSONL
 
@@ -81,7 +84,7 @@ runner.yaml 不声明这些字段（少占提交页位置），但**写进输入
 放行，缺省值由 Runner 的 `DEFAULTS` 兜底。写成这里也没有的字段才会被 Runner 拒绝（退出码 2）。
 
 ```json
-{"concurrency":8,"dataset_dir":"cc-traces","offline":true,"num_dataset_entries":100}
+{"concurrency":8,"benchmark_duration_seconds":1800,"dataset_dir":"cc-traces","offline":true,"num_dataset_entries":100}
 ```
 
 | 参数 | 默认 | 说明 |
@@ -237,7 +240,7 @@ jq . /tmp/out/result.json
 
 ```bash
 cd runners/agentx && mkdir -p .local
-echo '{"dataset_dir":"/data/cc-traces","concurrency":8,"offline":true}' > .local/params.jsonl
+echo '{"dataset_dir":"/data/cc-traces","concurrency":8,"benchmark_duration_seconds":1800,"offline":true}' > .local/params.jsonl
 IMAGE=ghcr.io/ucm-system/argus-runner-agentx:<version> \
 MODEL_PATH=/host/weights/Qwen3-32B DATASET_DIR=~/code/cc-traces-weka-062126 \
   ./run-local.sh --url=http://10.0.0.10:8000/v1 --model_name=Qwen3-32B

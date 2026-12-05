@@ -93,7 +93,10 @@ def expect_param_error(name: str, fn) -> None:
 
 
 def params(**overrides) -> dict:
-    base = dict(runner.DEFAULTS)
+    # 必填项（1.0.20 起 concurrency / benchmark_duration_seconds）不在 DEFAULTS 里——
+    # 它们必须来自输入文件；单元测试统一模拟「输入已给全」，个别用例再覆盖。
+    base = {"concurrency": 8, "benchmark_duration_seconds": 1800}
+    base.update(runner.DEFAULTS)
     base.update(overrides)
     return base
 
@@ -238,6 +241,12 @@ bad_field = tmp_params / "bad-field.jsonl"
 bad_field.write_text('{"nope": 1}\n', encoding="utf-8")
 expect_param_error("未声明字段被拒", lambda: runner.load_params(str(bad_field)))
 
+missing_required = tmp_params / "missing-required.jsonl"
+missing_required.write_text('{"dataset_dir": "cc-traces"}\n', encoding="utf-8")
+expect_param_error("缺必填项被拒（1.0.20 起 concurrency/duration 无缺省）",
+                  lambda: runner.load_params(str(missing_required)))
+expect_param_error("无输入文件也缺必填项", lambda: runner.load_params(None))
+
 bad_json = tmp_params / "bad-json.jsonl"
 bad_json.write_text("{not json}\n", encoding="utf-8")
 expect_param_error("非法 JSON 被拒", lambda: runner.load_params(str(bad_json)))
@@ -246,7 +255,8 @@ not_object = tmp_params / "array.jsonl"
 not_object.write_text("[1, 2]\n", encoding="utf-8")
 expect_param_error("非对象行被拒", lambda: runner.load_params(str(not_object)))
 
-check("空输入 = 全默认", runner.load_params(None) == runner.DEFAULTS)
+# 「空输入 = 全默认」不再是行为：concurrency / benchmark_duration_seconds 必填（1.0.20），
+# load_params(None) 会直接报「缺少必填参数」，在上面已覆盖。
 
 # --- 3. 命令映射（§5.2：平台不解析，规则只在这里） --------------------------
 
@@ -353,7 +363,8 @@ check("失败结果含必填字段", all(k in failed for k in
 
 stub_cmd = f'"{sys.executable}" "{STUB}"'
 e2e_params = tmp_params / "e2e.jsonl"
-e2e_params.write_text(json.dumps({"concurrency": 4, "num_dataset_entries": 8,
+e2e_params.write_text(json.dumps({"concurrency": 4, "benchmark_duration_seconds": 1800,
+                                  "num_dataset_entries": 8,
                                   "agentx_cmd": stub_cmd}), encoding="utf-8")
 
 os.environ["ENDPOINT_API_KEY"] = "supersecret-value"

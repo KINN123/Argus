@@ -1,10 +1,14 @@
 name: agentx
-version: 1.0.19
+version: 1.0.20
 display_name: AgentX 长上下文 agentic 压测
 description: |
   用 SemiAnalysis InferenceX 的真实 agentic coding trace 语料（393 条 Claude Code 会话，含
   subagent 分支，约 1.85GB）回放压测被测服务：按录制的时间间隔重放每一轮请求、保留会话前缀以
   复用服务端 KV cache，输出 TTFT / ITL / 端到端时延 / token 吞吐与前缀缓存命中率。
+
+  **1.0.20 起 `concurrency` 与 `benchmark_duration_seconds` 每行必填、无缺省值**（用户反馈）：
+  缺省会静默按 8/1800 跑完，结果里根本看不出口径不是你想测的那个——缺了在解析期就拒绝，
+  开跑前直接失败。其余参数仍有缺省。
 
   **被测服务硬要求（1.0.17 明示，#160）**：服务端必须暴露 profiling 指标（Configure Profiling
   阶段要等它上报）。mock LLM 不报这些指标，agentx 在 mock 上只会等到超时——不是时限配置的
@@ -14,13 +18,13 @@ description: |
   Runner 兜底）。可用字段：scenario、public_dataset、num_dataset_entries、
   warmup_requests_per_lane、agentic_cache_warmup_duration、allow_short_run、offline、
   hf_cache_dir、mmap_cache_dir、keep_cache、use_server_token_count。
-  例：{"concurrency":8,"dataset_dir":"cc-traces","offline":true,"num_dataset_entries":100}
+  例：{"concurrency":8,"benchmark_duration_seconds":1800,"dataset_dir":"cc-traces","offline":true,"num_dataset_entries":100}
 
 role: test
 on_failure: continue
 entry: ["/runner/run.sh"]
 input_format: jsonl
-image: ghcr.io/ucm-system/argus-runner-agentx:1.0.19
+image: ghcr.io/ucm-system/argus-runner-agentx:1.0.20
 
 resources:
   cpu: "4"
@@ -40,17 +44,16 @@ placeholder: '{"concurrency":8,"benchmark_duration_seconds":1800,"dataset_dir": 
 parameters:
   - name: concurrency
     type: integer
-    required: false
-    default: 8
+    required: true
     description: |
-      并发会话树数量。生产压测推荐 8~64。
+      并发会话树数量。**必填**（1.0.20 起无缺省值）。生产压测推荐 8~64。
 
   - name: benchmark_duration_seconds
     type: integer
-    required: false
-    default: 1800
+    required: true
     description: |
-      测量时长（秒）。scenario 下限 900 秒，正式对比推荐 1800。
+      测量时长（秒）。**必填**（1.0.20 起无缺省值）。scenario 下限 900 秒（低于要配
+      allow_short_run=true），正式对比推荐 1800。
 
   - name: dataset_dir
     type: string

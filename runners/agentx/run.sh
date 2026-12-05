@@ -44,7 +44,9 @@ if ! mkdir -p "${OUT}/logs" "${OUT}/raw" 2>/dev/null; then
 fi
 
 # 输入文件三通道（§5.3）在这里收敛成一条路径：显式 --params-file 优先，其次 AG_PARAMS_FILE，
-# 再次约定路径；三通道皆无时允许空输入（本 Runner 参数全可选，独立运行时只给 --url 也能跑）。
+# 再次约定路径；三通道皆无时也允许（参数校验在 python 侧）——但 concurrency 与
+# benchmark_duration_seconds 自 1.0.20 起**必填**（无缺省值），输入文件里必须给出，缺了会
+# 以 VALIDATION_ERROR（exit 2）失败，而不是静默按 8/1800 跑。
 PARAMS=""
 ARGV=()
 while [ $# -gt 0 ]; do
