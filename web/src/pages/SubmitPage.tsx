@@ -603,7 +603,9 @@ export function SubmitPage() {
     if (runner?.input_format !== 'jsonl' || runner.parameters.length === 0) return 'raw'
     const saved = runnerInputModes[draft.key]
     if (saved) return saved
-    return parseJsonlDocument(draft.input).ok ? 'structured' : 'raw'
+    // 默认**原始 JSONL**（2026-12-05 用户决策）：提交原文是唯一事实，结构化是可选视图，
+    // 想用表格再手动切（何时允许切换由 RunnerInputEditor.changeMode 的解析护栏把关）。
+    return 'raw'
   }
 
   const setRunnerInputMode = (key: string, mode: RunnerInputMode) => {
@@ -1408,6 +1410,11 @@ export function SubmitPage() {
                     </Button>
                   </span>
                 </div>
+                {/* 平台默认绑定（2026-12-05）：管理员登记同名凭据引用后，用户不必手填 GENET_API_KEY 这类必填凭据 */}
+                <p className="text-xs leading-5 text-fg-3">
+                  Runner 必填的凭据（如 genet-deploy 的 <code className="font-mono">GENET_API_KEY</code>）若管理员已登记同名凭据引用
+                  （管理台 → 凭据引用），提交时由平台自动绑定，这里可以不填；显式填写始终优先。
+                </p>
                 {envRows.map((row, index) => (
                   <div key={`env-${index}`} className="flex items-center gap-2">
                     <Input

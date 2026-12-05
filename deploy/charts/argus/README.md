@@ -96,6 +96,7 @@ Chart 会在**渲染期**直接失败并给出中文原因，不会让你部署�
 | `ingress.enabled` | `false` | 开时记得配 `proxy-buffering: off`（SSE） |
 | `networkPolicy.enabled` | `false` | 生产建议开 |
 | `podDisruptionBudget.enabled` | `false` | 多副本时开 |
+| `runners.imagePrefixMap` / `runners.imageOverrides` | `{}` | **内网镜像仓库**：Runner 镜像引用的部署侧改写（前缀整批换 / 按 runner 名整体指定）。只改部署引用，不参与 Runner 内容指纹；不要 fork `runner.yaml`（改 yaml 会改指纹，同版本被 `RUNNER_VERSION_PINNED` 拒掉，execution §10） |
 
 ## 5. 升级 / 回滚
 
@@ -180,11 +181,12 @@ git tag -a v0.1.0 -m "Argus v0.1.0" && git push origin v0.1.0
 |---|---|
 | `ghcr.io/ucm-system/argus-server` | 控制面（前端已内嵌，单端口） |
 | `ghcr.io/ucm-system/argus-web` | 可选：纯静态前端镜像（需要单独托管前端时用） |
-| `ghcr.io/ucm-system/argus-runner-<name>` | 各 Runner——**不在平台 release 里**，由 runner.yml 在 `runners/**` 变化时独立发布 |
+| `ghcr.io/ucm-system/argus-runner-<name>` | 各 Runner——**不由平台 release 构建**（`runner.yml` 在 `runners/**` 变化时独立发布，tag = `runner.yaml.version`）；release-notes 会逐一验证存在并把 digest 列进发版镜像清单 |
 
-平台镜像（server / web）随 `v*` tag 发布，有 `:<version>` / `:sha-<12>` 两个 tag，**双架构**
-`linux/amd64` + `linux/arm64`，**不打 `:latest`**（W-8）；Runner 镜像的 tag 取各自
-`runner.yaml.version`（与平台版本是两套号）。digest 在 Actions 的 job summary 里，直接填 `image.digest`。
+平台镜像（server / web / mock-llm）随 `v*` tag 发布，有 `:<version>` / `:sha-<12>` 两个 tag，**双架构**
+`linux/amd64` + `linux/arm64`，**不打 `:latest`**（W-8）；Runner 镜像只有 `:<runner.yaml.version>` 一个 tag
+（与平台版本是两套号）。平台 digest 在 Actions 的 job summary 里，直接填 `image.digest`；Runner 镜像要钉
+digest / 换仓库时用 values 的 `runners.imageOverrides` / `runners.imagePrefixMap`，不改 runner.yaml。
 
 > 首次发版后去 **Packages → Package settings → Change visibility → Public**，否则匿名拉取 401。
 > CI 用 `GHCR_TOKEN`（PAT，`write:packages`）：本组织把默认 workflow 权限锁成 `read`，`GITHUB_TOKEN` 拿不到 `packages: write`。

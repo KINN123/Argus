@@ -3,6 +3,7 @@ package logcollect
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -185,6 +187,12 @@ func dirList(dir string) []string {
 }
 
 // fileContains 非致命地判断文件是否包含子串（waitFor 条件用；文件未出现返回 false）。
+// fileExists 报告文件是否已存在。
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
 func fileContains(path, sub string) bool {
 	raw, err := os.ReadFile(path)
 	return err == nil && strings.Contains(string(raw), sub)
@@ -658,5 +666,204 @@ func TestEnsureConcurrentRelocate(t *testing.T) {
 	case <-stopped:
 	case <-time.After(15 * time.Second):
 		t.Fatal("Stop + Wait 未在 15s 内结束（会话泄漏或死锁）")
+	}
+}
+
+// failingSource 是可控的日志源：开流可以持续失败（模拟权限不足这类永久性错误），
+// 并实现 PodLogAccessProbe 以驱动命名空间的权限自检。
+type failingSource struct {
+	fakeSource
+	fail    atomic.Bool
+	allowed atomic.Bool
+	probes  atomic.Int32
+
+	mu   sync.Mutex
+	logs []string
+}
+
+func (f *failingSource) logf(format string, args ...any) {
+	f.mu.Lock()
+	f.logs = append(f.logs, fmt.Sprintf(format, args...))
+	f.mu.Unlock()
+}
+
+// logLines 返回包含 contains 的日志行。
+func (f *failingSource) logLines(contains string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, line := range f.logs {
+		if strings.Contains(line, contains) {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func (f *failingSource) StreamLogs(ctx context.Context, namespace, pod, container string, opts ports.LogStreamOptions) (io.ReadCloser, error) {
+	if f.fail.Load() {
+		return nil, errors.New(`pods "arg-fail-0" is forbidden: User "system:serviceaccount:argus:argus" cannot get path "/logs"`)
+	}
+	return io.NopCloser(strings.NewReader("2026-12-05T10:00:00.000000000Z recovered-line\n")), nil
+}
+
+func (f *failingSource) CanReadPodLogs(ctx context.Context, namespace string) (bool, error) {
+	f.probes.Add(1)
+	return f.allowed.Load(), nil
+}
+
+func newFailingManager(t *testing.T, src *failingSource) (*Manager, string) {
+	t.Helper()
+	root := t.TempDir()
+	m := New(Options{
+		Source:               src,
+		StorageRoot:          root,
+		SegmentMaxBytes:      256,
+		StatePollInterval:    5 * time.Millisecond,
+		RediscoverInterval:   20 * time.Millisecond,
+		StreamRetryWait:      5 * time.Millisecond,
+		StreamErrorSlowAfter: 60 * time.Millisecond,
+		Logf:                 src.logf,
+	})
+	t.Cleanup(func() {
+		m.StopAll("test end")
+		m.Wait()
+	})
+	return m, root
+}
+
+func seedFailingTask(t *testing.T, root, taskID string) string {
+	t.Helper()
+	runnerDir := filepath.Join(root, taskID, filepath.FromSlash(artifactpath.RunnerDir("genet-deploy")))
+	seedDeployStateIn(t, runnerDir, deployStateDoc{
+		Namespace: "argus-svc", ReleaseName: "arg-fail", LabelSelector: "helm-release-name=arg-fail",
+	})
+	return filepath.Join(runnerDir, "logs")
+}
+
+// TestStreamFailureIsVisible：日志流一直打不开（典型原因：argusd 的 ServiceAccount 没有
+// pods/log get 权限）时不能只静默重试——快照（pods.json）要写明每个容器的失败原因，
+// 命名空间级的权限问题也要记下来，持续失败要告警且只告警一次；恢复后失败记录清除。
+// 此前这条路径完全无声：现场表现为界面一直显示"尚未落盘"，日志里没有任何线索。
+func TestStreamFailureIsVisible(t *testing.T) {
+	src := &failingSource{}
+	src.fail.Store(true)
+	src.setPods([]ports.PodInfo{{
+		Name: "arg-fail-0", Namespace: "argus-svc",
+		Labels:     map[string]string{"helm-release-name": "arg-fail"},
+		Containers: []ports.ContainerInfo{{Name: "main"}},
+	}})
+	m, root := newFailingManager(t, src)
+	const taskID = "t-fail"
+	logsDir := seedFailingTask(t, root, taskID)
+	podsJSON := filepath.Join(logsDir, PodsJSONName)
+	m.Ensure(taskID, 1, 1, "genet-deploy")
+
+	waitForDump(t, 3*time.Second, "stream error recorded in pods.json", podsJSON, func() bool {
+		return fileContains(podsJSON, `"log_error"`) && fileContains(podsJSON, "is forbidden")
+	})
+	if !fileContains(podsJSON, `"access_error"`) {
+		t.Fatalf("没有 pods/log 权限时 pods.json 应带 access_error：\n%s", readLogFile(t, podsJSON))
+	}
+	if got := len(src.logLines("no permission to read pod logs in namespace argus-svc")); got != 1 {
+		t.Fatalf("应有一条命名空间权限告警，得到 %d 条", got)
+	}
+
+	// 持续失败：告警一次，不随重试刷屏。
+	waitFor(t, 3*time.Second, "slow-failure warning", func() bool { return len(src.logLines("WARN stream logs")) > 0 })
+	time.Sleep(150 * time.Millisecond)
+	if got := len(src.logLines("WARN stream logs")); got != 1 {
+		t.Fatalf("同一个开流错误持续失败应只告警一次，得到 %d 条", got)
+	}
+	// 权限自检每个命名空间只做一次。
+	if got := src.probes.Load(); got != 1 {
+		t.Fatalf("权限自检应每个命名空间一次，得到 %d 次", got)
+	}
+
+	// 恢复（运维补上了权限）：失败记录与命名空间级的权限问题都清除，日志开始落盘——
+	// 以真实的开流结果为准，不需要重启 argusd，界面上"没有权限"的提示随之消失。
+	src.fail.Store(false)
+	live := filepath.Join(logsDir, "arg-fail-0.log")
+	waitForDump(t, 3*time.Second, "log after recovery", live, func() bool { return fileContains(live, "recovered-line") })
+	waitForDump(t, 3*time.Second, "stream error and access error cleared", podsJSON, func() bool {
+		return !fileContains(podsJSON, `"log_error"`) && !fileContains(podsJSON, `"access_error"`)
+	})
+	if got := len(src.logLines("pod log access recovered in namespace argus-svc")); got != 1 {
+		t.Fatalf("恢复时应有一条权限恢复日志，得到 %d 条", got)
+	}
+}
+
+// TestProbeVerifiesAccessOnce：有权限时自检只记一条确认日志，同一命名空间的多个 Task 只查一次，
+// 快照不带 access_error。
+func TestProbeVerifiesAccessOnce(t *testing.T) {
+	src := &failingSource{}
+	src.allowed.Store(true)
+	src.setPods([]ports.PodInfo{{
+		Name: "arg-fail-0", Namespace: "argus-svc",
+		Labels:     map[string]string{"helm-release-name": "arg-fail"},
+		Containers: []ports.ContainerInfo{{Name: "main"}},
+	}})
+	m, root := newFailingManager(t, src)
+	logsA := seedFailingTask(t, root, "t-ok-a")
+	seedFailingTask(t, root, "t-ok-b")
+	m.Ensure("t-ok-a", 1, 1, "genet-deploy")
+	m.Ensure("t-ok-b", 1, 1, "genet-deploy")
+
+	waitFor(t, 3*time.Second, "both tasks resolved", func() bool { return src.probes.Load() > 0 })
+	time.Sleep(100 * time.Millisecond)
+	if got := src.probes.Load(); got != 1 {
+		t.Fatalf("同一命名空间应只自检一次，得到 %d 次", got)
+	}
+	if got := len(src.logLines("pod log access verified in namespace argus-svc")); got != 1 {
+		t.Fatalf("应有一条权限确认日志，得到 %d 条", got)
+	}
+	podsJSON := filepath.Join(logsA, PodsJSONName)
+	waitFor(t, 3*time.Second, "pods.json written", func() bool { return fileExists(podsJSON) })
+	if fileContains(podsJSON, "access_error") {
+		t.Fatalf("有权限时 pods.json 不应带 access_error：\n%s", readLogFile(t, podsJSON))
+	}
+}
+
+// TestFinalSnapshotKeepsContainers：收尾快照必须保留最后一轮匹配的容器拓扑——
+// 容器级 log_error（例如"没有 pods/log 权限"）是任务结束后回答"日志为什么没有"的依据；
+// 现场恰恰是任务结束才来看日志。此前收尾用裸 Pod（只有名字），containers 与 log_error 全丢。
+func TestFinalSnapshotKeepsContainers(t *testing.T) {
+	src := &failingSource{}
+	src.fail.Store(true)
+	src.setPods([]ports.PodInfo{{
+		Name: "arg-fail-0", Namespace: "argus-svc",
+		Labels:     map[string]string{"helm-release-name": "arg-fail"},
+		Containers: []ports.ContainerInfo{{Name: "main"}},
+	}})
+	m, root := newFailingManager(t, src)
+	const taskID = "t-final"
+	logsDir := seedFailingTask(t, root, taskID)
+	podsJSON := filepath.Join(logsDir, PodsJSONName)
+	m.Ensure(taskID, 1, 1, "genet-deploy")
+
+	waitForDump(t, 3*time.Second, "stream error recorded", podsJSON, func() bool {
+		return fileContains(podsJSON, `"log_error"`)
+	})
+
+	// 收集停止（clean finished / Task 终态）：收尾快照仍要带着容器与 log_error。
+	m.StopAll("clean finished")
+	m.Wait()
+	raw, err := os.ReadFile(podsJSON)
+	if err != nil {
+		t.Fatalf("收尾后应仍有 pods.json：%v", err)
+	}
+	var doc podsJSONDoc
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("pods.json 解析失败：%v", err)
+	}
+	if len(doc.Pods) != 1 {
+		t.Fatalf("收尾快照应保留匹配的 Pod：%s", string(raw))
+	}
+	pod := doc.Pods[0]
+	if len(pod.Containers) == 0 || pod.Containers[0].LogError == "" {
+		t.Fatalf("收尾快照丢失了容器级 log_error：%s", string(raw))
+	}
+	if !strings.Contains(pod.Containers[0].LogError, "is forbidden") {
+		t.Fatalf("log_error 应是开流失败原文：%q", pod.Containers[0].LogError)
 	}
 }

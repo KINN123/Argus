@@ -198,7 +198,7 @@ const onFrame = (e: Envelope) => {
 |---|---|---|
 | runner JSONL 输入（D-88） | 每个 runner 仍只有一个 `input` 原始字符串，以「原文 / 结构化」分段切换；`placeholder` 取 `runner.placeholder`（与 `input_format` 同格式，D-67）；下方静态提示"公共参数（`AG_SERVED_*`）由平台经环境变量注入，不需要写在输入里" | 不新增提交字段，不自动注入 `default`，不按 Runner 名写专属表单；Agent / CLI / API / Runner 契约不变 |
 | JSONL 原文模式 | CodeMirror 6（等宽 12.5px / 1.7 行高），开启**软换行**（仅视觉折行，不插入换行）；按实际渲染内容增高、封顶 50vh，用户手动调高后优先用户高度；保留语法高亮、逻辑行号、错误标行与即时语法/类型/required 校验。「校验输入 / 格式化 / 填入示例」只在此模式显示，格式化失败行原样保留 | 前端校验不替代服务端 dry-run；不做范围/枚举/路径/跨字段等业务语义校验 |
-| JSONL 结构化模式 | 按 `parameters` 生成多记录编辑器，新增、删除、编辑时保持记录顺序；`required: true` 字段默认显示，optional 字段手动添加，object/array 只用通用 JSON 子编辑器。桌面普通参数两列且字段名与控件同行，Runner `description` 由参数名后的问号 Tooltip 展示（支持悬停与键盘聚焦），只有错误就地向下展开，窄屏收为单列。以原文为权威，仅重写被编辑记录；未知字段、注释、空行与未编辑记录无损保留，非法原文标错且不得静默转换，无法安全映射时禁止切入结构化模式并提示；无 `parameters` 时不从样例或现有记录猜 required | 不递归生成嵌套业务表单，不把默认值写入未编辑记录；服务端 dry-run 与 D-67 校验职责不变 |
+| JSONL 结构化模式 | **默认视图是原始 JSONL**（2026-12-05，D-88），结构化为可选切换。按 `parameters` 生成多记录编辑器，新增、删除、编辑时保持记录顺序；`required: true` 字段默认显示，optional 字段手动添加，object/array 只用通用 JSON 子编辑器。桌面普通参数两列且字段名与控件同行，Runner `description` 由参数名后的问号 Tooltip 展示（支持悬停与键盘聚焦），只有错误就地向下展开，窄屏收为单列。以原文为权威，仅重写被编辑记录；未知字段、注释、空行与未编辑记录无损保留，非法原文标错且不得静默转换，无法安全映射时禁止切入结构化模式并提示；无 `parameters` 时不从样例或现有记录猜 required | 不递归生成嵌套业务表单，不把默认值写入未编辑记录；服务端 dry-run 与 D-67 校验职责不变 |
 | Runner 输入 / 部署 YAML 展开 | 复用文件预览的 `Dialog size="xl"`，展开后只保留弹窗内一份编辑器。结构化模式使用记录行 × 参数列的可编辑表格，列宽按类型设下限、超出横向滚动，支持添加可选列与逐行增删改；原始 JSONL 使用同一原文编辑器并可直接粘贴/输入。服务部署 YAML 同样支持大窗编辑并保留行号与错误定位。关闭后焦点回到展开按钮 | 不生成第二份提交状态，不改变 `input` 原文契约；表格空单元格不自动写入空字符串、0 或默认值 |
 | 照上次配置 | `?from=<task_id>` 时用 `GET /tasks/{id}/manifest` 回填最近一次 Task 的 runner 组合与 `input` **原文**（§11.2 唯一允许的预填：填的是上一次的输入） | 不推导、不合并、不"智能补全" |
 | Task `env` | 行编辑器（key / value / 删除 / + 一行），明文可回显可编辑；**Task 级填一次，注入全部 runner**（§12.4） | 不脱敏、不折叠（§12.4 裁决） |
@@ -383,7 +383,7 @@ CI 阶段（单流水线，按 `paths` 过滤触发）：
 | build / image | `go build` + `pnpm build` + 体积 budget 检查；buildx 多架构（amd64/arm64）→ push → 打 digest | budget 超 10% 阻断；image 仅 `main` 与 tag 推送 |
 | helm | `helm lint` + `helm template` + `ct lint` + `helm package` | 阻断 |
 
-Runner 镜像流水线（独立 workflow）：`runners/*/` 变化触发矩阵，**上下文 = Runner 根目录**、`-f build/Dockerfile`（§5.5），tag 取该目录 `runner.yaml.version`；构建后冒烟：按 `runner.yaml.entry[0]` 检查 entry 文件存在且可执行（`docker run --rm --entrypoint test <image> -x <entry[0]>`，§5.6），**不在 CI 里跑真实测试**（那是 Runner 自己的 `tests/`）。合并到 `main` 才推送；PR 只构建不推送。
+Runner 镜像流水线（独立 workflow）：`runners/*/` 变化触发矩阵，**上下文 = Runner 根目录**、`-f build/Dockerfile`（§5.5），tag 取该目录 `runner.yaml.version`（仅此一个 tag，不打 `:latest`、不打 `:sha-<12>`；CI 不设镜像字节级的钉死闸——同 `name@version` 的内容一致性由注册表指纹把关，execution §10，基础镜像漂移的重建不再卡死发版）；构建后冒烟：按 `runner.yaml.entry[0]` 检查 entry 文件存在且可执行（`docker run --rm --entrypoint test <image> -x <entry[0]>`，§5.6），**不在 CI 里跑真实测试**（那是 Runner 自己的 `tests/`）。合并到 `main` 才推送；PR 只构建不推送。平台 release 的 release-notes job 逐一验证 Runner 镜像存在并把 index digest 写进发版镜像清单——Runner 版本没发出来会卡住发版。
 
 > 控制面镜像的构建上下文是**仓库根**（要用 `server/`、`web/`、`runners/` 三个目录）；`.dockerignore` 排除 `design/`、`web/node_modules`、`.git`，避免几 MB 原型与依赖进构建层。
 
@@ -399,7 +399,7 @@ resources: { requests: {cpu: 500m, memory: 512Mi}, limits: {cpu: "2", memory: 2G
 storage: { existingClaim: argus-storage, mountPath: /storage-root }
 database: { host: "", port: 5432, name: argus, sslMode: require, existingSecret: argus-db }
 oidc: { issuer: "", clientId: "", existingSecret: argus-oidc, roleClaim: groups, viewerGroups: [], operatorGroups: [], adminGroups: [] }
-# v2（D-70）：无 genet 平台配置——Genet OpenAPI 地址与 Open API Key 由 Task 级 secrets 注入
+# v2（D-70）：无 genet 平台配置——Genet OpenAPI 地址与 Open API Key 由 Task 级 secrets 注入（Key 也可走平台默认绑定）
 # service-deploy / service-clean runner（secret_env）；genet-local 地址在 dev values 里经 runner env 传入
 bootstrap:                         # 结论：Profile / 集群由 DB 维护（§12.5 由 admin 管），values 只做首次 seed
   executionProfiles: []            # 例：[{name: k8s-npu, cluster: cluster-01, namespace: argus, mounts: [...]}]

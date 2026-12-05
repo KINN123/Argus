@@ -21,15 +21,18 @@ description: 在 Argus 平台端到端提交并跟踪一个评测 Task——PAT 
 - **dev subject 不是 PAT**：只有服务端明确为 `AG_AUTH_MODE=dev` 时才能用
   `Authorization: Bearer <subject>`；dev 模式也不消费 PAT。
 - **Genet Open API Key 不是 Argus PAT**：`genet-deploy` / 其配对的 `genet-clean` 需要的是 Runner 环境变量
-  `GENET_API_KEY`。Task 的 `secrets` 只写管理员已登记的 Secret **引用名**，不写 `gk_…` 明文，也不能拿 PAT 代替：
+  `GENET_API_KEY`。**可以完全不写**：管理员已登记同名凭据引用（`POST /admin/secrets`，name=`GENET_API_KEY`，
+  位置在 Runner 命名空间）时，平台在提交时自动绑定（平台默认绑定），202 应答的 `default_secrets` 会列出被
+  绑定的变量名。要显式指定时，`secrets` 的键是环境变量名（必须同时是已登记的引用名），值是 Runner
+  命名空间内的 `<Secret 名>/<key>`；不写 `gk_…` 明文，也不能拿 PAT 代替：
 
   ```yaml
   task:
     secrets:
-      GENET_API_KEY: <registered-secret-reference>
+      GENET_API_KEY: argus-genet/api-key
   ```
 
-  平台把该 Secret 注入 deploy 与 clean；引用名可通过 `GET /api/v1/secrets` 发现。已有服务的
+  平台把该 Secret 注入 deploy 与 clean；已登记的引用名可通过 `GET /api/v1/secrets` 发现。已有服务的
   `ENDPOINT_API_KEY` 等同样按 Runner `env` 声明走 Task `secrets`，不要把 Secret 值放进 input、日志或对话。
 
 ## 30 秒快速通道（本地 kind，且确认为 dev 鉴权）

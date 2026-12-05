@@ -1,22 +1,21 @@
-# Runner 镜像独立流水线（实现 design/impl/web-and-delivery.md §8「Runner 镜像流水线」、
+# Runner 镜像独立流水线（design/impl/web-and-delivery.md §8「Runner 镜像流水线」、
 # design/views/05-development-view.md §8「Runner 镜像 tag 取该目录 runner.yaml.version」）
 #
-# 与平台 release（release.yml）解耦——v0.2.0 的教训：runner 镜像曾跟着平台 tag 打 argus
-# 版本号，两套版本号挤在同一根 tag 轴上（argus-runner-endpoint-probe:0.2.0 装的是
-# endpoint-probe 1.0.3），镜像 tag 失去版本含义。本工作流把口径收敛回设计：
-#
+# 口径（2026-12-05 简化，见 execution.md §6.2「镜像引用」）：
 #   - 触发：runners/** 变化（PR 只构建不推送）+ 手工 dispatch（补发 / 指定 Runner / 指定平台）
-#   - 镜像落点：ghcr.io/<owner>/argus-runner-<name>:<runner.yaml.version> + :sha-<12>
-#   - 版本钉死闸（K-3 / §5.7 的 CI 前置）：GHCR 上该版本 tag 已存在且 index digest 不同 →
-#     拒绝发布——改了内容（含 description/placeholder）必须升 runner.yaml.version
-#   - 不打 :latest（W-8：避免隐式漂移）
+#   - 镜像落点：ghcr.io/<owner>/argus-runner-<name>:<runner.yaml.version>，仅此一个 tag
+#   - runner.yaml 的 image 是 CI 发布的**默认引用**；部署侧用 Helm values（AG_RUNNER_IMAGE_*
+#     前缀重写 / 按 runner 覆盖）改写，不改 yaml。**没有** :latest、**没有** :sha-<12> 内容 tag、
+#     **没有** CI 侧版本钉死闸——同 name+version 的内容一致性由注册表在 argusd 启动时把关
+#     （RUNNER_VERSION_PINNED 的对象是 runner.yaml+entry 的内容指纹，不是镜像字节；
+#     基础镜像漂移导致的重建不再卡死发版，2026-12-04 的教训）。
 #   - 冒烟只验 runner.yaml.entry[0] 在镜像里存在且可执行（§5.6）；不在 CI 里跑真实测试
 #     （那是各 Runner 自己 tests/ 的职责）
 #
 # 构建策略与 release.yml 同款（2026-11-27 起双 job 原生 runner，不走 QEMU）：
 #   discover 生成「runner × 平台」叉积矩阵，amd64 腿 `ubuntu-latest`、arm64 腿
 #   `ubuntu-24.04-arm` 各自原生构建、`push-by-digest`；merge job 用 imagetools create
-#   合成 manifest list，**先打 :sha-<12>（内容地址）→ 钉死闸 → 再打 :<version>**。
+#   把两腿合成 manifest list 并直接打 :<version>。
 #   aisbench-* 这类要 pip install torch 的镜像在 QEMU 下要几十分钟，原生 arm 是分钟级。
 name: runner
 
@@ -219,9 +218,9 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # 两腿 digest → imagetools create 合成 manifest list → 先打 :sha-<12> → 钉死闸 → 打 :<version>
+  # 两腿 digest → imagetools create 合成 manifest list → 直接打 :<version>
   merge:
-    name: 合并清单、钉死闸、打 tag（${{ matrix.image }}）
+    name: 合并清单并打 tag（${{ matrix.image }}）
     needs: [discover, build]
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -256,43 +255,19 @@ jobs:
           echo "short=${short}" >> "$GITHUB_OUTPUT"
           echo "ref=${ref}" >> "$GITHUB_OUTPUT"
 
-      # 先只打 :sha-<12>（内容地址、重推幂等），拿到 index digest 后再过钉死闸
-      - name: 合成清单并打 :sha-<12>
+      # 两腿 digest → manifest list → 直接打 :<version>（唯一 tag；重跑会用新构建覆盖，
+      # 生产按 digest 钉镜像——release notes 的镜像清单里有当版 digest）。
+      - name: 合成清单并打 :<version>
         id: merge
         working-directory: ${{ runner.temp }}/digests
         run: |
           ref="${{ steps.meta.outputs.ref }}"
-          args=( -t "$ref:sha-${{ steps.meta.outputs.short }}" )
+          args=( -t "$ref:${{ matrix.version }}" )
           for d in *; do args+=( "$ref@sha256:$d" ); done
           docker buildx imagetools create "${args[@]}"
-          index_digest="$(docker buildx imagetools inspect "$ref:sha-${{ steps.meta.outputs.short }}" \
-            --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          index_digest="$(docker buildx imagetools inspect "$ref:${{ matrix.version }}"             --format '{{json .Manifest.Digest}}' | tr -d '"')"
           echo "index_digest=$index_digest" >> "$GITHUB_OUTPUT"
           echo "index digest：$index_digest"
-
-      # 同版本不同内容 = RUNNER_VERSION_PINNED（§5.7）：注册表会拒启动，镜像层先挡一道。
-      # 放行条件：版本 tag 不存在，或已存在且 index digest 与本次一致（幂等补发）。
-      - name: 版本钉死闸
-        run: |
-          ref="${{ steps.meta.outputs.ref }}"
-          ver_ref="${ref}:${{ matrix.version }}"
-          ours="${{ steps.merge.outputs.index_digest }}"
-          remote="$(docker buildx imagetools inspect "$ver_ref" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || true)"
-          if [ -n "$remote" ] && [ "$remote" != "$ours" ]; then
-            echo "❌ RUNNER_VERSION_PINNED（§5.7）：${ver_ref} 已存在且内容不同"
-            echo "    已存在：${remote}"
-            echo "    本次：  ${ours}（在 ${ref}:sha-${{ steps.meta.outputs.short }}，可复核）"
-            echo "    改了 Runner 内容（含 description/placeholder）就必须升 runner.yaml.version；"
-            echo "    确认只是补发同一内容时，先排查基础镜像/Dockerfile 漂移再 dispatch。"
-            exit 1
-          fi
-          echo "版本 tag 落点：${ver_ref} → ${ours}"
-
-      - name: 把 :<version> 指到本次清单
-        run: |
-          docker buildx imagetools create \
-            -t "${{ steps.meta.outputs.ref }}:${{ matrix.version }}" \
-            "${{ steps.meta.outputs.ref }}@${{ steps.merge.outputs.index_digest }}"
 
       - name: 校验平台清单（不许静默降级）
         run: |
@@ -312,9 +287,7 @@ jobs:
 
       - name: 冒烟：entry 存在且可执行（§5.6，amd64 腿）
         run: |
-          docker run --platform linux/amd64 --rm --entrypoint test \
-            "${{ steps.meta.outputs.ref }}@${{ steps.merge.outputs.index_digest }}" -x "${{ matrix.entry }}" \
-            || { echo "❌ entry 不可执行：${{ matrix.entry }}（runner.yaml entry 与镜像内文件不一致）"; exit 1; }
+          docker run --platform linux/amd64 --rm --entrypoint test             "${{ steps.meta.outputs.ref }}@${{ steps.merge.outputs.index_digest }}" -x "${{ matrix.entry }}"             || { echo "❌ entry 不可执行：${{ matrix.entry }}（runner.yaml entry 与镜像内文件不一致）"; exit 1; }
 
       - name: 写 job summary
         run: |
@@ -323,11 +296,9 @@ jobs:
             echo ""
             echo "| 项 | 值 |"
             echo "|---|---|"
-            echo "| 镜像 | \`${{ steps.meta.outputs.ref }}\` |"
-            echo "| tag | \`${{ matrix.version }}\`（来自 runner.yaml.version）/ \`sha-${{ steps.meta.outputs.short }}\` |"
-            echo "| 平台 | \`${{ inputs.platforms || 'linux/amd64,linux/arm64' }}\` |"
+            echo "| 镜像 | \`${{ steps.meta.outputs.ref }}:${{ matrix.version }}\` |"
             echo "| index digest | \`${{ steps.merge.outputs.index_digest }}\` |"
+            echo "| 平台 | \`${{ inputs.platforms || 'linux/amd64,linux/arm64' }}\` |"
             echo ""
-            echo '让 `runners/${{ matrix.name }}/runner.yaml` 的 `image:` 指向该产物（digest 优先，§5.6）；'
-            echo '`image:` 变了 `version:` 必须一起变（deploy/docker/README.md「Runner 发版流程约束」）。'
+            echo '内网部署换仓库用 Helm values（\`runners.imagePrefixMap\` / \`runners.imageOverrides\`），不改 runner.yaml。'
           } >> "$GITHUB_STEP_SUMMARY"

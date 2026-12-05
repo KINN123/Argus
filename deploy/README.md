@@ -242,6 +242,23 @@ docker exec argus-control-plane crictl images | Select-String endpoint-probe
 > 因为 tag 不是 `:latest`，`imagePullPolicy` 是 `IfNotPresent`（E-2.4），节点已有该引用时 kubelet
 > 就直接使用本地镜像，不需要推送 GHCR，也不用为本地环境另造一套 `runner.yaml`。
 
+**内网镜像仓库（Helm 部署）**：`runner.yaml` 的 `image` 是 CI 发布的默认引用，内网拉不到
+ghcr.io 时**不要 fork `runner.yaml`**（改 yaml 会改变 Runner 内容指纹，同版本被
+`RUNNER_VERSION_PINNED` 拒掉），在 values 里改写部署引用：
+
+```yaml
+runners:
+  # 整批换仓库前缀（最长前缀优先）
+  imagePrefixMap:
+    "ghcr.io/ucm-system/": "harbor.local/mirrors/ucm-system/"
+  # 个别 Runner 整体指定镜像（优先级最高）
+  imageOverrides:
+    genet-deploy: "registry.local/argus/argus-runner-genet-deploy:1.0.4"
+```
+
+对应环境变量 `AG_RUNNER_IMAGE_PREFIX_MAP` / `AG_RUNNER_IMAGE_OVERRIDES`（JSON）。改写只影响
+这次部署用哪个镜像，不参与 Runner 内容指纹（execution §10），也不改变 `imagePullPolicy` 口径。
+
 验收时确认用上述引用启动的 `restricted` Job 满足：运行用户 `uid=10001`、`/runner/run.sh`
 可执行，且无需外网拉取。
 
@@ -505,7 +522,9 @@ curl -s -o /dev/null -w '%{http_code}\n' $B/services/not-exist       # → 404
 | `AG_OBSERVE_EVENT_WINDOW` | `30m` | K8s Event 回看窗口 |
 
 RBAC：`rbac.clusterRead=true`（默认）时 ClusterRole 已含 `pods` / `events` 的
-`get,list,watch`（只读，不碰 exec/写事件）。
+`get,list,watch`，以及 `pods/log` 的 `get`（只读，不碰 exec/写事件）。`pods/log get` 是
+部署 Pod 日志采集必需的：服务 Pod 落在 Genet 的命名空间，平台命名空间内的 Role 管不到；
+关掉 `clusterRead` 时服务 Pod 日志不会被采集，argusd 启动后的采集日志会给出权限告警。
 
 ### 8.3 降级态排查（先看 `sources.*.detail`，再对号入座）
 

@@ -246,9 +246,11 @@ Invoke-RestMethod -Uri "$BASE/api/open/helm/releases/arg-ucs-0001" -Headers @{ A
    新增 4 个坑：kubeconfig 丢 `kind-argus`（从容器导 admin.conf 改 server 端口）；github 不通
    （cert-manager 改走 jetstack helm chart + quay.io）；`kind load` 沙箱管道受限（docker save +
    `ctr --namespace=k8s.io images import`，`docker cp` 在本环境静默失败勿用）；helm 配置目录
-   权限（`--repository-config/--repository-cache` flag 重定向）。**Task 级 secrets 现在是硬要求**：
-   `secrets: {GENET_API_KEY: argus-genet/api-key}`，且提交体 `deploy` 需显式
-   `runner: genet-deploy` + `version`（openapi 文档尚未跟上，只有 provider 会 400）。
+   权限（`--repository-config/--repository-cache` flag 重定向）。提交体 `deploy` 需显式
+   `runner: genet-deploy` + `version`（openapi 契约；旧的 provider-only 形态 400）。
+   `secrets` 在当时（2026-12-02）是硬要求，**2026-12-05 起可省略**：平台登记同名凭据引用
+   （name=GENET_API_KEY，位置在 Runner 命名空间）即自动绑定；显式
+   `secrets: {GENET_API_KEY: argus-genet/api-key}` 仍然可用。
    旧阻塞 #1（终态卸载没接上）复核不成立：genet-clean 在管道内正常 DELETE 并双确认删干净。
 1. ~~`runs.deploy` 的 §4.4 字段不全~~（2026-12-02 复核已补齐）：Task 详情的 `deploy` 投影现在有
    `{phase, genet_status, release_name, namespace, label_selector, spec_digest, queue, waited_seconds,

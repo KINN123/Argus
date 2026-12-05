@@ -102,6 +102,12 @@ data:
   AG_OAUTH2_GROUPS_FIELD: {{ . | quote }}
   {{- end }}
   {{- end }}
+  {{- /* Runner 镜像的部署侧改写（内网镜像仓库）：只改这次部署用哪个镜像，
+       不参与 Runner 内容指纹（RUNNER_VERSION_PINNED 口径不变，execution §6.2）。
+       runner.yaml 的 image 是 CI 发布的默认引用（05 §8）；内网换仓库在这里配，
+       不要 fork runner.yaml——改 yaml 会改变内容指纹，被迫升 version。 */}}
+  AG_RUNNER_IMAGE_PREFIX_MAP: {{ toJson (default (dict) .Values.runners.imagePrefixMap) | quote }}
+  AG_RUNNER_IMAGE_OVERRIDES: {{ toJson (default (dict) .Values.runners.imageOverrides) | quote }}
   {{- /* 任意追加/覆盖键：给"代码新增了环境变量、chart 还没跟上"留出口 */}}
   {{- range $k, $v := .Values.config.extra }}
   {{ $k }}: {{ $v | quote }}

@@ -29,6 +29,9 @@ const (
 	DefaultRediscoverInterval = 30 * time.Second
 	DefaultStreamRetryWait    = 3 * time.Second
 	DefaultSegmentMaxBytes    = 200 << 20
+	// DefaultStreamErrorSlowAfter：同一个开流错误持续这么久仍未恢复，才记一条告警。
+	// 容器启动期的瞬时错误（还没起来、ContainerCreating）几秒内就会过去，不值得每次都报。
+	DefaultStreamErrorSlowAfter = 30 * time.Second
 	// MaxSegments 是单 Pod 保留的滚档段上限（api 读取窗口 deployPodLogSegments 只认 1..99）。
 	MaxSegments = 99
 	// PodsJSONName 是 Pod 拓扑快照文件名（与日志同目录）。
@@ -49,6 +52,8 @@ type Options struct {
 	RediscoverInterval time.Duration
 	// StreamRetryWait 是日志流断开后的重开等待。
 	StreamRetryWait time.Duration
+	// StreamErrorSlowAfter 是开流错误的告警阈值（默认 30s，DefaultStreamErrorSlowAfter）。
+	StreamErrorSlowAfter time.Duration
 	// Logf 是日志钩子（nil = 静默）。
 	Logf func(format string, args ...any)
 }
@@ -66,6 +71,9 @@ func (o *Options) withDefaults() Options {
 	if o.StreamRetryWait <= 0 {
 		o.StreamRetryWait = DefaultStreamRetryWait
 	}
+	if o.StreamErrorSlowAfter <= 0 {
+		o.StreamErrorSlowAfter = DefaultStreamErrorSlowAfter
+	}
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
@@ -78,13 +86,82 @@ type Manager struct {
 	mu       sync.Mutex
 	sessions map[string]*session
 	wg       sync.WaitGroup
+
+	// namespace 级自检结果：probed 记录"查过"，查到没有权限时记下原因（nsErrors）。
+	// 自检每个命名空间只做一次；以真实的开流结果为准——日志流成功打开就清掉 nsErrors
+	// （markNamespaceOK），运维补上权限后提示自动消失，不重启 argusd。
+	probed   map[string]bool
+	nsErrors map[string]string
 }
 
 // New 构造 Manager。Source 或 StorageRoot 为空时返回的 Manager 所有方法都是 no-op
 // （平台没挂存储 / 没有集群客户端时不影响主流程）。
 func New(opts Options) *Manager {
 	o := opts.withDefaults()
-	return &Manager{opts: o, sessions: make(map[string]*session)}
+	return &Manager{
+		opts:     o,
+		sessions: make(map[string]*session),
+		probed:   make(map[string]bool),
+		nsErrors: make(map[string]string),
+	}
+}
+
+// probeNamespace 在首次解析到某个服务命名空间时，自检一次当前身份能否读取该命名空间的
+// Pod 日志（pods/log get）。没有这项权限时日志流会一直打不开，而 follower 只会静默重试，
+// 现场表现是界面上一直"尚未落盘"、日志里毫无线索——所以在这里把原因说清楚。
+// Source 不支持自检（未实现 PodLogAccessProbe）时跳过。
+func (m *Manager) probeNamespace(ctx context.Context, ns string) {
+	if ns == "" {
+		return
+	}
+	m.mu.Lock()
+	if m.probed[ns] {
+		m.mu.Unlock()
+		return
+	}
+	m.probed[ns] = true
+	m.mu.Unlock()
+
+	probe, ok := m.opts.Source.(ports.PodLogAccessProbe)
+	if !ok {
+		return
+	}
+	allowed, err := probe.CanReadPodLogs(ctx, ns)
+	switch {
+	case err != nil:
+		m.opts.Logf("logcollect: WARN cannot verify pod log access in namespace %s: %v", ns, err)
+	case !allowed:
+		m.mu.Lock()
+		m.nsErrors[ns] = "自检 SelfSubjectAccessReview 不允许在 " + ns + " 读取 pods/log"
+		m.mu.Unlock()
+		m.opts.Logf("logcollect: WARN no permission to read pod logs in namespace %s (pods/log get): "+
+			"service pod logs will NOT be collected; grant it to the argusd ServiceAccount", ns)
+	default:
+		m.opts.Logf("logcollect: pod log access verified in namespace %s", ns)
+	}
+}
+
+// markNamespaceOK 在某个命名空间的日志流成功打开后调用：权限已经具备，清掉自检记下的问题。
+// 返回 true 表示清掉了一条既有问题（调用方据此刷新快照）。
+func (m *Manager) markNamespaceOK(ns string) bool {
+	if ns == "" {
+		return false
+	}
+	m.mu.Lock()
+	_, had := m.nsErrors[ns]
+	delete(m.nsErrors, ns)
+	m.mu.Unlock()
+	if had {
+		m.opts.Logf("logcollect: pod log access recovered in namespace %s (a log stream opened successfully)", ns)
+	}
+	return had
+}
+
+// NamespaceError 返回某命名空间的权限问题说明；没有问题时返回空串。
+func (m *Manager) NamespaceError(ns string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.nsErrors[ns]
 }
 
 // Enabled 报告采集是否可用（装配层健康检查与测试用）。
@@ -196,6 +273,8 @@ type session struct {
 	phase      string
 	stopReason string                  // Stop 的原因（finalize 写标记用）
 	followers  map[string]*podFollower // key: pod + "\x00" + container
+	// lastMatched 是最近一轮发现的匹配 Pod（刷新 pods.json 时复用，不重新 LIST）。
+	lastMatched []ports.PodInfo
 }
 
 // run 是会话主循环：未解析时短轮询 deploy-state.json；解析后按 RediscoverInterval
@@ -261,6 +340,8 @@ func (s *session) tryResolve() {
 	s.mu.Unlock()
 	s.mgr.opts.Logf("logcollect: resolved task=%s attempt=%d ns=%s selector=%q release=%q",
 		s.taskID, s.attemptNo, s.ns, s.selector, s.release)
+	// 知道服务在哪个命名空间了：自检一次有没有读日志的权限（每个命名空间只查一次）。
+	s.mgr.probeNamespace(s.ctx, s.ns)
 }
 
 // selectorCandidates 是发现依据的兜底链（issue #190 M1）：
@@ -340,6 +421,21 @@ func (s *session) rediscover() {
 	}
 	s.mu.Unlock()
 
+	s.mu.Lock()
+	s.lastMatched = matched
+	s.mu.Unlock()
+	s.writePodsJSON(matched)
+}
+
+// refreshPodsJSON 在两轮发现之间刷新快照：follower 的开流失败状态变了（出错 / 恢复），
+// 读取端靠 pods.json 的 log_error 解释"日志为什么还没落盘"，不能等到下一轮（30s）才更新。
+func (s *session) refreshPodsJSON() {
+	s.mu.Lock()
+	matched := s.lastMatched
+	s.mu.Unlock()
+	if matched == nil {
+		return // 还没发现过 Pod：下一轮发现会写完整快照
+	}
 	s.writePodsJSON(matched)
 }
 
@@ -362,6 +458,9 @@ func (s *session) finalize() {
 		followers = append(followers, f)
 	}
 	resolved := s.resolved
+	// 收尾快照沿用最后一轮匹配的拓扑：bare Pod（只有名字）会丢掉 containers——
+	// 容器级的 log_error 是"任务结束后日志为什么没有"的答案，现场恰恰是这时候看的。
+	matched := s.lastMatched
 	s.mu.Unlock()
 	if reason == "" {
 		reason = "unknown"
@@ -370,7 +469,7 @@ func (s *session) finalize() {
 		f.Stopped(reason)
 	}
 	if resolved {
-		s.writePodsJSON(nil)
+		s.writePodsJSON(matched)
 	}
 	s.mgr.opts.Logf("logcollect: session stopped task=%s attempt=%d reason=%q", s.taskID, s.attemptNo, reason)
 }

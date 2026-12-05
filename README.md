@@ -73,7 +73,7 @@ argus wait "$TASK_ID" --follow
 
 REST 前缀是 `/api/v1`，静态机器入口为 `/openapi.yaml` 与 `/llms.txt`。详细的密钥区分、Manifest、SSE、错误处理和产物下载见 [Agent 操作手册](docs/agents/argus-playbook.md)。
 
-> Genet Open API Key 不是 Argus PAT。Genet Runner 的 `GENET_API_KEY` 要在 Task 级 `secrets` 中填 **Secret 引用名**，不要把 `gk_…` 明文写进 Manifest。
+> Genet Open API Key 不是 Argus PAT，不要把 `gk_…` 明文写进 Manifest。管理员登记同名凭据引用后（管理台 → 凭据引用），`GENET_API_KEY` 由平台在提交时**自动绑定**，Task 无须手填；要显式指定时 `secrets` 写 `GENET_API_KEY: <Secret名>/<key>`（执行层渲染 secretKeyRef）。
 
 ## Runner 契约速览
 

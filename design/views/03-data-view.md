@@ -394,7 +394,7 @@ CREATE INDEX shared_mounts_enabled_idx ON shared_mounts (enabled) WHERE enabled;
 都不重复）由管理面 API 与渲染层校验，jsonb 无法表达跨行唯一约束。
 
 CREATE TABLE secret_refs (
-  name         text PRIMARY KEY,                            -- Manifest 里写的字符串
+  name         text PRIMARY KEY,                            -- 环境变量名（task.secrets 的键；平台默认绑定按同名查找）
   namespace    text NOT NULL,
   secret_name  text NOT NULL,
   key          text NOT NULL,

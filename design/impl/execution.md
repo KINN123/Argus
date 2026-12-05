@@ -302,7 +302,7 @@ GC 只删 Job/Pod/NetworkPolicy/Lease，不碰 NFS；`argus-` 前缀但 label �
 | gap | `--- [log gap: 06:52:10 – 06:55:40, collector restarted] ---`；**宁可标缺口也不补**（§8.6） |
 | argusd 重启 | 旧进程退出时给在采文件写 `--- [collection stopped: argusd shutting down at …] ---`；新进程**启动即**对未终态（running / cancelling）的部署 Task 重开会话，不等对账节拍（默认 30s——重启后几秒内 clean 就跑完的取消路径会整段漏采） |
 | 停止 | **clean 完成或 Task 终态** → `--- [collection stopped: clean finished at …] ---` 并关闭；**不是**测试一结束就停（采集范围：deploy runner 成功起，到 clean 完成或 Task 终态止，§8.6） |
-| `pods.json` | 每 30s 原子写（temp + rename）：Pod 名、角色、节点、重启次数、就绪、日志区间 |
+| `pods.json` | 每 30s 原子写（temp + rename）：Pod 名、角色、节点、重启次数、就绪、日志区间。**采集失败不得静默**：命名空间级问题记 `access_error`（解析部署时用 SelfSubjectAccessReview 自检一次 `pods/log get`，没有权限立即 WARN），单个日志流打不开记 `containers[].log_error` / `log_error_since`（同一错误持续超过 30s 记 WARN）；读取端把它翻译成"日志尚未落盘"的真实原因。权限：服务 Pod 落在 Genet 的命名空间，chart 的命名空间级 `Role` 管不到，`pods/log get` 必须来自集群级授权（`rbac.clusterRead` 的 `<release>-view` ClusterRole，06 §4.4） |
 
 ### 7.3 选主与故障语义
 全局 Lease `argus-collector-leader`（TTL 15s / 5s 续约）负责分配归属、写 `pods.json`、清理死 follower；**每个 Job 一个** Lease `arg-log-<jobhash>`（TTL 30s / 10s 续约），持有者才能写该执行记录的 stdout/stderr。Lease 过期后新持有者从 checkpoint 续采并写 gap 标记；旧持有者恢复后发现 Lease 被占即停写。同一文件同一时刻只有一个写者（`O_APPEND` + Lease）。
@@ -532,6 +532,7 @@ func (s *Store) ArchiveDeployState(ctx, taskID string, attemptNo int, b []byte) 
 | 范围 | 只看 `runners/*/` 根的 `runner.yaml`；entry 文件由 `runner.yaml.entry` 指向（文件名不限，§5.2）。`build/`、`tests/`、`run-local.sh`、`.local/` 不参与（§5.5） |
 | 内置角色 | `service-deploy` / `service-clean` / `endpoint-probe` 随平台镜像同目录扫描（`role: deploy/clean` 仅允许出现在这三个内置目录，见下 #5）；用户目录声明这两个角色一律拒绝 |
 | 输出 | 启动时 `SyncDiff{added, unchanged, changed, removed}` + 逐条 `FieldError{path, message}`；**同版本不同内容 → 拒绝启动**（`RUNNER_VERSION_PINNED`，K-3） |
+| 镜像引用 | `runner.yaml` 的 `image` 是 **CI 发布的默认引用**（`ghcr.io/<owner>/argus-runner-<name>:<version>`，05 §8）；部署侧可用 `AG_RUNNER_IMAGE_PREFIX_MAP`（整批换仓库前缀，最长前缀优先）与 `AG_RUNNER_IMAGE_OVERRIDES`（按 runner 名整体指定）改写——Helm values `runners.imagePrefixMap` / `runners.imageOverrides` 注入。改写**不参与 ContentSHA**：内网换仓库不 fork yaml、不升 version，两个部署对同一 `name@version` 的钉死判定一致 |
 
 | # | 校验项（不过即 `RUNNER_INVALID`，带字段路径） |
 |---|---|

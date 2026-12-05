@@ -149,3 +149,73 @@ test('多容器 Pod：容器页签切换日志流，请求带 container 参数',
   expect(seen[0], '首屏不带 container，由服务端取第一条流').toBe('')
   expect(seen.at(-1), '切页签后按所选容器请求').toBe('vllm')
 })
+
+test('日志尚未落盘且采集器没有权限：横幅说明原因，文件名不再编造 .main.log，也不显示"最后更新"', async ({ page }) => {
+  await asOperator(page, LIVE_RUN)
+  // 现场（2026-12-05）：chart 的集群只读 Role 漏了 pods/log get，采集器一直开流失败。
+  // 服务端按真实原因回应：collector_error + 快照里的容器拓扑（单容器 Pod = 默认容器）。
+  const message =
+    'Pod genet-denied-0 的日志文件尚未落盘：采集器没有读取 genet-infer 命名空间 Pod 日志的权限（pods/log get）。请给 argusd 的 ServiceAccount 授予该权限'
+  await page.evaluate(async (msg: string) => {
+    const mod = (await import('/src/api/mock.ts')) as unknown as { mockApi: Record<string, (...args: any[]) => Promise<unknown>> }
+    mod.mockApi.getTaskDeploy = async (taskId: string) => ({
+      task_id: taskId,
+      deploy: { phase: 'ready' },
+      // 部署方给的角色是 main：它不是容器名，前端不得据此拼出 <pod>.main.log
+      pods: [{ name: 'genet-denied-0', ready: true, restarts: 0, role: 'main' }],
+    })
+    mod.mockApi.getTaskDeployLogs = async (taskId: string) => ({
+      task_id: taskId,
+      pods: [
+        {
+          name: 'genet-denied-0',
+          ready: true,
+          restarts: 0,
+          size_bytes: 0,
+          containers: [{ name: '', size_bytes: 0, log_error: 'pods "genet-denied-0" is forbidden' }],
+        },
+      ],
+      entries: [],
+      gaps: [],
+      window: 'full',
+      truncated: false,
+      next_offset: 0,
+      message: msg,
+      collector_error: 'no permission to read pod logs in namespace genet-infer',
+    })
+  }, message)
+  await openDeployPods(page)
+  await expect(page.getByTestId('deploy-log-collector-error')).toContainText(message)
+  await expect(page.getByText('genet-denied-0.log', { exact: true })).toBeVisible()
+  await expect(page.getByText(/genet-denied-0\.main\.log/)).toHaveCount(0)
+  // 没有日志行就没有"最后更新"：空响应不是一次刷新。
+  await expect(page.getByTestId('deploy-log-last-updated')).toHaveCount(0)
+})
+
+test('日志尚未落盘且服务端没给容器清单：按默认容器显示 <pod>.log，不按角色猜', async ({ page }) => {
+  await asOperator(page, LIVE_RUN)
+  await page.evaluate(async () => {
+    const mod = (await import('/src/api/mock.ts')) as unknown as { mockApi: Record<string, (...args: any[]) => Promise<unknown>> }
+    mod.mockApi.getTaskDeploy = async (taskId: string) => ({
+      task_id: taskId,
+      deploy: { phase: 'ready' },
+      pods: [{ name: 'genet-pending-0', ready: true, restarts: 0, role: 'main' }],
+    })
+    mod.mockApi.getTaskDeployLogs = async (taskId: string) => ({
+      task_id: taskId,
+      pods: [],
+      entries: [],
+      gaps: [],
+      window: 'full',
+      truncated: false,
+      next_offset: 0,
+      message: 'Pod genet-pending-0 的日志文件尚未落盘：采集器还没写出这个 Pod 的日志（尚未解析到部署，或容器还没有输出），落盘后自动显示',
+    })
+  })
+  await openDeployPods(page)
+  // 运行中、采集器还没跟上：原因留在终端里，不出横幅。
+  await expect(page.getByTestId('deploy-log-empty-entries')).toContainText('落盘后自动显示')
+  await expect(page.getByTestId('deploy-log-collector-error')).toHaveCount(0)
+  await expect(page.getByText('genet-pending-0.log', { exact: true })).toBeVisible()
+  await expect(page.getByText(/genet-pending-0\.main\.log/)).toHaveCount(0)
+})

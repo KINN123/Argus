@@ -62,7 +62,10 @@ subjects:
 ---
 {{- /* 集群级**只读**：队列看板与 waiting_reason 的数据源（Volcano Queue / PodGroup），
      以及观测层（资源池/服务/阻塞诊断）的 pods / events 只读采集。
-     红线：只读四动词之一都不多给——不碰 pods/exec，不写 events。 */}}
+     pods/log get 是部署 Pod 日志采集（D-59 / execution.md §7.2）的需要：服务 Pod 落在 Genet 的
+     命名空间（如 genet-infer），上面的命名空间级 Role 管不到那里。缺了它，采集器能列出服务 Pod
+     却读不到日志——界面上表现为 Pod 日志一直"尚未落盘"。
+     红线：只读——不碰 pods/exec，不写 events。 */}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -76,6 +79,9 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "events"]
     verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
   - apiGroups: ["scheduling.volcano.sh"]
     resources: ["queues", "podgroups"]
     verbs: ["get", "list", "watch"]

@@ -53,7 +53,7 @@ flowchart LR
 | Secret | `argus-db` / `-oidc` / `-genet` / `-clusters` / `-session` | `existingSecret` 引用 | chart **不生成明文**；kubeconfig 以文件挂到 `/etc/argus/clusters`（K-4）；Genet Open API Key 以 Task 级 secret 注入 deploy / clean runner（§12.4） |
 | ServiceAccount | `argus` | `automountServiceAccountToken: true` | 只有控制面需要；Runner Pod 一律 `false`——runner 不绑 ServiceAccount（§12.2、D-72） |
 | Role / RoleBinding | `argus` | `jobs`、`pods`、`pods/log`、`persistentvolumeclaims`、`events`、`leases`（动词见 W-9） | namespace 级；**不授予 `secrets`**、不授予 `pods/exec`（见 §4.4） |
-| ClusterRole（只读） | `argus-view` | `nodes` | 看板节点状态；`insufficient_resources` 判定的数据源 |
+| ClusterRole（只读） | `argus-view` | `nodes`；`pods` / `events` 的 `get,list,watch`（观测层）；`pods/log` 的 `get` | 看板节点状态；`insufficient_resources` 判定的数据源。`pods/log get` 是部署 Pod 日志采集（D-59 / execution §7.2）的权限：服务 Pod 落在 Genet 的命名空间，namespace 级 `Role` 绑不到，缺了它采集器能列出 Pod 却读不到日志 |
 | ClusterRole（只读） | `argus-volcano-view` | Volcano `queues` / `podgroups`：`get,list`（**不 watch**；Volcano `jobs` 暂不读） | 队列展示与 `waiting_reason` 的集群侧数据源。**两者都是 cluster-scoped**，namespace 级 `Role` 绑不到（见 §2.1） |
 | PVC | `argus-storage` | `ReadWriteMany`、`storageClassName: nfs-csi`、容量按保留期规划（示例 `20Ti`，以 03 §8 估算校准） | 只挂控制面到 `/storage-root`；Runner 用同 PVC 的 subPath（D-41：v1 `testplane-storage` → v2 `argus-storage`） |
 | NetworkPolicy | `argus-default-deny` + 放行条目 | ingress/egress 双向默认拒绝 | 见 §4；每 Job 另生成一条同名策略（E-2.1） |

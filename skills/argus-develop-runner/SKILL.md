@@ -64,8 +64,10 @@ runners/<name>/
 
 - **任何内容变化（含 description/placeholder/display_name）都必须 bump `version`**——注册表按
   name+version 钉内容 sha（normalize(runner.yaml)+normalize(entry 文件)），同版本不同内容启动即拒
-  （`RUNNER_VERSION_PINNED`）；CI（runner.yml）也有版本钉死闸：GHCR 上同版本 tag 内容不同直接拒发。
-  **镜像 tag 就是 runner.yaml.version**（runner.yml 发布口径）——升了版本才会出新镜像 tag。
+  （`RUNNER_VERSION_PINNED`）。**镜像 tag 就是 runner.yaml.version**（runner.yml 发布口径，仅此一个
+  tag；CI 不设镜像字节级的钉死闸——基础镜像漂移的重建不再卡死发版，内容一致性由注册表把关）——
+  升了版本才会出新镜像 tag。`image:` 保持 `ghcr.io/...:<version>` 默认引用，不回填 digest；
+  内网换仓库/钉 digest 用部署侧 values（`runners.imageOverrides`，execution §10），不改 yaml。
 - **注册 = argusd 启动时扫描 runners/ 目录落库（K-3），无运行时注册**。新 runner = 建目录 +
   重启 argusd（本地 kind 重灌动线见 `argus-local-dev` 技能）。
 

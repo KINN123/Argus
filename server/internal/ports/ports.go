@@ -282,3 +282,10 @@ type PodLogSource interface {
 	ListPods(ctx context.Context, namespace string) ([]PodInfo, error)
 	StreamLogs(ctx context.Context, namespace, pod, container string, opts LogStreamOptions) (io.ReadCloser, error)
 }
+
+// PodLogAccessProbe 是 PodLogSource 的**可选**能力：报告当前身份能否读取某命名空间的 Pod 日志
+// （pods/log get）。采集器在解析到服务命名空间时自检一次——没有权限时日志流只会静默重试，
+// 必须把原因显式报出来。
+type PodLogAccessProbe interface {
+	CanReadPodLogs(ctx context.Context, namespace string) (bool, error)
+}

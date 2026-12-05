@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/ucm-system/testplane/server/internal/orchestrator"
 	"github.com/ucm-system/testplane/server/internal/store"
 )
 
@@ -233,12 +234,41 @@ func toTaskDTO(t *store.Task) taskDTO {
 		Endpoint:       store.JSONOrNil(t.Endpoint),
 		Deploy:         store.JSONOrNil(t.Deploy),
 		Env:            store.JSONOrNil(t.Env),
-		SecretEnv:      store.JSONOrNil(t.SecretEnv),
+		SecretEnv:      secretEnvDTO(t.SecretEnv),
 		Error:          store.JSONOrNil(t.Error),
 		RetryOf:        t.RetryOf,
 		CurrentAttempt: t.CurrentAttempt,
 		Revision:       t.Revision,
 	}
+}
+
+// secretEnvDTO 投影 tasks.secret_env（openapi SecretEnv[]：{name, secret_ref, source?}）。
+//
+// 平台默认绑定的项（提交体没给、按已登记的同名凭据引用自动绑定，source=platform）**不回显
+// 位置**：secret_ref 换成登记的引用名。凭据的 namespace / secret_name / key 属于内部拓扑，
+// 不给调用方（07 §2.3，与 GET /secrets 同一口径）。执行层读的是库里的原文，不受投影影响。
+func secretEnvDTO(raw []byte) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	var refs []map[string]any
+	if json.Unmarshal(raw, &refs) != nil {
+		return raw
+	}
+	changed := false
+	for _, ref := range refs {
+		if ref["source"] == orchestrator.SecretSourcePlatform {
+			ref["secret_ref"], changed = ref["name"], true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	out, err := json.Marshal(refs)
+	if err != nil {
+		return raw
+	}
+	return out
 }
 
 func toAttemptDTO(a *store.Attempt) attemptDTO {

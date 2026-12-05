@@ -521,3 +521,108 @@ func TestIT_FilesPathTraversalRejected(t *testing.T) {
 		}
 	}
 }
+
+// integrationServerWithRequiredDeploySecret 与 integrationServer 同构，但 service-deploy /
+// service-clean 额外声明必填的 GENET_API_KEY（对齐真实 genet-deploy / genet-clean 的 runner.yaml），
+// 用于平台默认绑定的集成验证。
+func integrationServerWithRequiredDeploySecret(t *testing.T) (*Server, *store.Store, func()) {
+	t.Helper()
+	c := itTestCatalog()
+	for _, name := range []string{"service-deploy", "service-clean"} {
+		spec := c.specs[name+"@1.0.0"]
+		spec.Env = map[string]domain.EnvVar{"GENET_API_KEY": {Required: true, Secret: true}}
+		c.specs[name+"@1.0.0"] = spec
+	}
+	srv, st, cleanup := integrationServer(t)
+	srv.assemble.Catalog = c
+	return srv, st, cleanup
+}
+
+// TestIT_DefaultSecretBinding：Runner 声明的必填 secret 环境变量在提交体没给时，
+// 按已登记的同名凭据引用自动绑定（平台默认绑定）——用户不必手填 GENET_API_KEY。
+// 绑定项在详情里只回显引用名（凭据位置属内部拓扑，07 §2.3）；显式提交体始终优先。
+func TestIT_DefaultSecretBinding(t *testing.T) {
+	srv, st, cleanup := integrationServerWithRequiredDeploySecret(t)
+	defer cleanup()
+	if err := st.SeedDefaults(context.Background()); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	manifest := `{"task":{"name":"it-default-secret","deploy":{"runner":"service-deploy","version":"1.0.0","input":"model: x"},"precheck":"auto","runners":[]}}`
+
+	// 先验证"没有登记引用又没显式给"：提交期就报出来（以前要到 runner 运行才失败）。
+	rec := srv.do(t, http.MethodPost, "/api/v1/tasks", manifest)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("缺必填凭据应 400: %d %s", rec.Code, rec.Body.String())
+	}
+	body := decodeBody(t, rec)
+	issues, _ := body["detail"].(map[string]any)["issues"].([]any)
+	found := false
+	for _, is := range issues {
+		m, _ := is.(map[string]any)
+		if m["code"] == "SECRET_REQUIRED" && strings.Contains(fmt.Sprint(m["message"]), "GENET_API_KEY") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("应有 SECRET_REQUIRED 且点名 GENET_API_KEY：%s", rec.Body.String())
+	}
+
+	// 登记 name=GENET_API_KEY 的凭据引用（值只在 Secret Store 侧维护，平台不收，C-10）。
+	rec = srv.do(t, http.MethodPost, "/api/v1/admin/secrets",
+		`{"name":"GENET_API_KEY","namespace":"argus","secret_name":"argus-genet","key":"api-key","description":"genet key"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("登记凭据引用应 201: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// dry-run：default_secrets 告诉调用方"不用自己填"。
+	rec = srv.do(t, http.MethodPost, "/api/v1/tasks?dry_run=true", manifest)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("dry_run 应 200: %d %s", rec.Code, rec.Body.String())
+	}
+	if got, _ := decodeBody(t, rec)["default_secrets"].([]any); len(got) != 1 || got[0] != "GENET_API_KEY" {
+		t.Fatalf("dry_run.default_secrets = %v，应为 [GENET_API_KEY]", decodeBody(t, rec)["default_secrets"])
+	}
+
+	// 正式提交：202 应答同样带 default_secrets。
+	rec = srv.do(t, http.MethodPost, "/api/v1/tasks", manifest)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("提交应 202: %d %s", rec.Code, rec.Body.String())
+	}
+	if got, _ := decodeBody(t, rec)["default_secrets"].([]any); len(got) != 1 || got[0] != "GENET_API_KEY" {
+		t.Fatalf("202.default_secrets = %v", decodeBody(t, rec)["default_secrets"])
+	}
+	taskID, _ := decodeBody(t, rec)["task"].(map[string]any)["id"].(string)
+
+	// 任务详情：secret_env 有绑定，且回显被遮蔽成引用名（不回显 <Secret>/<key> 位置）。
+	rec = srv.do(t, http.MethodGet, "/api/v1/tasks/"+taskID, "")
+	if rec.Code != 200 {
+		t.Fatalf("详情应 200: %d", rec.Code)
+	}
+	envs, _ := decodeBody(t, rec)["secret_env"].([]any)
+	if len(envs) != 1 {
+		t.Fatalf("secret_env = %v，应恰一条（deploy + clean 共用 Task 级绑定）", decodeBody(t, rec)["secret_env"])
+	}
+	binding, _ := envs[0].(map[string]any)
+	if binding["name"] != "GENET_API_KEY" || binding["secret_ref"] != "GENET_API_KEY" || binding["source"] != "platform" {
+		t.Fatalf("默认绑定应 {name, secret_ref=引用名, source=platform}：%v", binding)
+	}
+
+	// 显式提交体优先：不再标记 platform，回显原值。
+	rec = srv.do(t, http.MethodPost, "/api/v1/tasks",
+		`{"task":{"name":"it-explicit-secret","deploy":{"runner":"service-deploy","version":"1.0.0","input":"model: x"},"precheck":"auto","runners":[],"secrets":{"GENET_API_KEY":"team-a/genet-key"}}}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("显式 secrets 提交应 202: %d %s", rec.Code, rec.Body.String())
+	}
+	if got, _ := decodeBody(t, rec)["default_secrets"].([]any); len(got) != 0 {
+		t.Fatalf("显式给了 secrets 时 default_secrets 应为空：%v", got)
+	}
+	taskID, _ = decodeBody(t, rec)["task"].(map[string]any)["id"].(string)
+	rec = srv.do(t, http.MethodGet, "/api/v1/tasks/"+taskID, "")
+	envs, _ = decodeBody(t, rec)["secret_env"].([]any)
+	binding, _ = envs[0].(map[string]any)
+	if binding["secret_ref"] != "team-a/genet-key" || binding["source"] != nil {
+		t.Fatalf("显式引用应原样回显且无 source：%v", binding)
+	}
+
+}

@@ -43,11 +43,16 @@ async function openRichSchemaSubmit(page: Page): Promise<void> {
   })
   await page.getByRole('link', { name: '概览' }).click()
   await page.getByRole('link', { name: '提交 Task' }).click()
+  await page.getByTestId('input-mode-1').getByRole('button', { name: '结构化' }).click()
   await expect(page.getByTestId('runner-structured-input-1')).toBeVisible({ timeout: 15_000 })
 }
 
-test('结构化默认只展开必填；可选参数、抽屉添加和 dry-run 原文保持一致', async ({ page }) => {
+test('默认原始 JSONL；切到结构化后只展开必填，可选参数、抽屉添加和 dry-run 原文保持一致', async ({ page }) => {
   await openSubmit(page)
+  // 默认视图是原始 JSONL（2026-12-05 决策）：提交原文是唯一事实，结构化是可选视图。
+  await expect(page.getByTestId('jsonl-editor-1')).toBeVisible()
+  await expect(page.getByTestId('input-validate-1')).toBeVisible()
+  await page.getByTestId('input-mode-1').getByRole('button', { name: '结构化' }).click()
   const form = page.getByTestId('runner-structured-input-1')
   const raw = page.getByTestId('runner-structured-input-1-value')
   await expect(form).toBeVisible()
@@ -174,6 +179,7 @@ test('六种参数类型写回真实 JSON 类型，并区分 false、0、空字�
 
 test('多记录新增、编辑、切换与删除保持执行顺序', async ({ page }) => {
   await openSubmit(page)
+  await page.getByTestId('input-mode-1').getByRole('button', { name: '结构化' }).click()
   const form = page.getByTestId('runner-structured-input-1')
   const raw = form.getByTestId('runner-structured-input-1-value')
   await form.getByTestId('runner-structured-input-1-field-dataset').fill('/data/a')
@@ -251,6 +257,7 @@ test('原始 JSONL 软换行：无横向溢出，行号/错误仍按逻辑行且
 test('窄屏结构化表单可换行布局，记录与模式操作不产生页面横向溢出', async ({ page }) => {
   await openSubmit(page)
   await page.setViewportSize({ width: 600, height: 900 })
+  await page.getByTestId('input-mode-1').getByRole('button', { name: '结构化' }).click()
   const form = page.getByTestId('runner-structured-input-1')
   await expect(form).toBeVisible()
   await form.getByTestId('runner-structured-input-1-field-dataset').fill('/data/mobile')
@@ -261,23 +268,20 @@ test('窄屏结构化表单可换行布局，记录与模式操作不产生页�
   await expect(page.getByLabel('runner 1 输入')).toHaveValue('{"dataset":"/data/mobile","limit":2}')
 })
 
-test('展开编辑器可输入原始 JSONL，再切回一条记录一行的结构化表格', async ({ page }) => {
+test('展开编辑器默认原始 JSONL，可输入后切回一条记录一行的结构化表格', async ({ page }) => {
   await openSubmit(page)
   await page.getByTestId('input-expand-1').click()
   const dialog = page.getByRole('dialog')
   await expect(dialog).toBeVisible()
-  await expect(page.getByTestId('expanded-runner-structured-input-1')).toHaveAttribute('data-layout', 'table')
-  await expect(page.getByTestId('expanded-input-validate-1')).toHaveCount(0)
-  await expect(page.getByTestId('expanded-input-format-1')).toHaveCount(0)
-  await expect(page.getByTestId('expanded-input-1-fill-example')).toHaveCount(0)
-
-  await page.getByTestId('expanded-input-mode-1').getByRole('button', { name: '原始 JSONL' }).click()
-  const rawText = '{"dataset":"/data/a","limit":2}\n{"dataset":"/data/b"}'
-  await page.getByLabel('展开 runner 1 输入').fill(rawText)
+  // 展开与内嵌视图同一种模式：默认原始 JSONL，原文工具直接可用。
   await expect(page.getByTestId('expanded-jsonl-editor-1')).toBeVisible()
   await expect(page.getByTestId('expanded-input-validate-1')).toBeVisible()
   await expect(page.getByTestId('expanded-input-format-1')).toBeVisible()
   await expect(page.getByTestId('expanded-input-1-fill-example')).toBeVisible()
+
+  const rawText = '{"dataset":"/data/a","limit":2}\n{"dataset":"/data/b"}'
+  await page.getByLabel('展开 runner 1 输入').fill(rawText)
+  await expect(page.getByTestId('expanded-jsonl-editor-1')).toBeVisible()
 
   await page.getByTestId('expanded-input-mode-1').getByRole('button', { name: '结构化' }).click()
   const table = page.getByTestId('expanded-runner-structured-input-1')

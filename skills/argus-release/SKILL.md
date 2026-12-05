@@ -26,11 +26,16 @@ description: Argus 发版流程——chart 版本三件套、tag 触发多架构
    `.github/workflows/release.yml` 自动发 **3 镜像 × amd64/arm64**（server、web、mock-llm）。
    mock-llm 的构建上下文是**上游 GPT-Zero 直链**（D-85）：ref 钉在
    `deploy/docker/mock-llm-upstream.ref`（单行 tag），要升 GPT-Zero 版本就在发版 PR 里改这一个文件。
-   **Runner 镜像不在平台 release 里**：`runners/**` 变化由 `.github/workflows/runner.yml`
-   独立发布，tag 取该目录 `runner.yaml.version`（加 runner 不用改任何 workflow）。
+   **Runner 镜像不由平台 release 构建**：`runners/**` 变化由 `.github/workflows/runner.yml`
+   独立发布，tag 取该目录 `runner.yaml.version`（加 runner 不用改任何 workflow）；
+   release-notes job 会**逐一验证**每个 Runner 镜像在 GHCR 上存在并把 index digest
+   写进镜像清单——runner.yml 没发出来的版本会直接卡住发版。
    构建策略（2026-11-27 起）：**双 job 原生 runner，不走 QEMU**——amd64 腿 `ubuntu-latest`、
    arm64 腿 `ubuntu-24.04-arm`（public 仓库免费）各自 `push-by-digest`，`merge` job 用
    `imagetools create` 合 manifest list 并打 tag。`platforms` 输入单平台时 verify 只校验请求的平台。
+   **打 tag 前自检**：`runners/*/runner.yaml` 当前的每个 `version` 在 GHCR 都已有镜像
+   （`docker buildx imagetools inspect ghcr.io/ucm-system/argus-runner-<name>:<version>`）——
+   没有的先 dispatch runner.yml 补发，否则 release-notes 验证会卡住发版。
 3. **提取 digest**：merge job 的 job summary 直接给出 index digest，`release-notes`
    job 会把它自动汇进 draft Release 的镜像清单与 artifact（`release-notes-vX.Y.Z`）；
    人工复核仍用 `docker buildx imagetools inspect ghcr.io/ucm-system/argus-<name>:<tag>`
@@ -46,15 +51,16 @@ description: Argus 发版流程——chart 版本三件套、tag 触发多架构
 
 **骨架与镜像清单由 release.yml 自动生成，不许手写**：四段式 `主题 / 主要变更 /
 镜像清单 / 升级注意`。镜像清单是机器事实——平台镜像带 merge job 实测的 index
-digest；Runner 镜像逐行完整 ref，解析自 tag 处 `runners/*/runner.yaml`（口径同
-runner.yml：目录名 = name，有 `build/Dockerfile` 才算发布镜像）。发页 run 的
-job summary 与 artifact `release-notes-vX.Y.Z` 有同款清单，发布前逐行核对。
+digest；Runner 镜像逐行完整 ref **且带实测 index digest**（release-notes job
+逐一验证过存在，不是从 yaml 读出来就完事；口径同 runner.yml：目录名 = name，
+有 `build/Dockerfile` 才算发布镜像）。发页 run 的 job summary 与 artifact
+`release-notes-vX.Y.Z` 有同款清单，发布前逐行核对。
 
 红线（每条都翻过车）：
 
 1. **清单必须完整、必须是完整 ref**：平台镜像 + 全部 Runner 一个不落，Runner 一行一个
-   `ghcr.io/ucm-system/argus-runner-<name>:<version>`。禁止 `agentx@1.0.19` 这种散文
-   简写、禁止只列平台镜像不列 Runner（v0.6.0 翻车点）。
+   `ghcr.io/ucm-system/argus-runner-<name>:<version>` 且带 index digest。禁止
+   `agentx@1.0.19` 这种散文简写、禁止只列平台镜像不列 Runner（v0.6.0 翻车点）。
 2. **Runner 版本一律取 `runner.yaml.version`**，不许跟平台 tag 套号（v0.2.0 教训：
    `argus-runner-*:0.2.0` 装的是 endpoint-probe 1.0.3）。
 3. **平台镜像必须带 index digest**（发布即钉，digest 回填 PR 用同一份值）。
@@ -69,11 +75,14 @@ job summary 与 artifact `release-notes-vX.Y.Z` 有同款清单，发布前逐�
 - 触发：改了 `runners/<name>/**` 合入 main → `runner.yml` 自动发 `argus-runner-<name>:<runner.yaml.version>`；
   手工补发用 workflow_dispatch（可指定 Runner 与平台）。
 - **改内容必须升 `runner.yaml.version`**（含 description/placeholder/display_name）——
-  workflow 里有版本钉死闸：GHCR 上同版本 tag 已存在且 digest 不同 → 拒绝发布
-  （`RUNNER_VERSION_PINNED`，§5.7；注册表同版本不同内容也会拒启动）。
-- 镜像 tag 一套两件：`:<runner.yaml.version>` + `:sha-<12>`，不打 `:latest`（W-8）。
-- 发布后按 deploy/docker/README.md「Runner 发版流程约束」回填 `runner.yaml.image`（digest 优先），
-  `image:` 变了 `version:` 必须一起变。
+  同 `name@version` 的内容一致性由**注册表**在 argusd 启动时把关（`RUNNER_VERSION_PINNED`，§5.7，
+  指纹 = runner.yaml + entry 文件）。CI 里**没有**镜像字节级的钉死闸（2026-12-04 教训：
+  基础镜像漂移会让内容未变的重建永远过不了闸，卡死发版）；重跑 workflow 会用新构建覆盖
+  `:<version>` tag，生产按 release notes 里的 digest 钉。
+- 镜像 tag 只有一个：`:<runner.yaml.version>`，不打 `:latest`（W-8），也不打 `:sha-<12>`。
+- `runner.yaml` 的 `image` 保持 `ghcr.io/...:<version>` 默认引用，**不回填 digest**；
+  内网换仓库 / 换镜像用部署侧 Helm values（`runners.imagePrefixMap` / `runners.imageOverrides`，
+  execution §10），不改 yaml——改 yaml 会改变内容指纹，被迫升 version。
 
 ## 语义与坑
 

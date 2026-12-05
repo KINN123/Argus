@@ -120,6 +120,9 @@ func run() error {
 	// ---- Runner 注册表（启动扫描一次，K-3）----
 	reg := registry.New(&registryStorage{reg: store.NewRunnerRegistry(st)}, registry.Options{
 		Logf: func(format string, args ...any) { logger.Info(fmt.Sprintf(format, args...), "component", "registry") },
+		// 部署侧镜像改写（内网仓库）：只改引用，不参与 Runner 内容指纹。
+		ImagePrefixMap: cfg.RunnerImagePrefixMap,
+		ImageOverrides: cfg.RunnerImageOverrides,
 	})
 	runnersDir := resolveRunnersDir(cfg.RunnersDir, logger)
 	if _, err := reg.Load(ctx, runnersDir); err != nil {

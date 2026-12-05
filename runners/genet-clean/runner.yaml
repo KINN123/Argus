@@ -1,5 +1,5 @@
 name: genet-clean
-version: 1.0.3
+version: 1.0.4
 display_name: 服务拆除（内置）
 description: |
   内置 clean Runner：消费 deploy 导出的 AG_DEPLOY_REF（缺失时用确定性 releaseName 兜底并注明 fallback），
@@ -18,7 +18,7 @@ input_format: jsonl             # 本 Runner 无业务参数；平台按 jsonl �
 
 # 镜像由 CI 构建产出（build/Dockerfile 与 README 构建节；§6.2）。平台不 build、不解析形态（§5.6）。
 # 本地联调 tag：argus-service-clean:dev（见 run-local.sh）。
-image: ghcr.io/ucm-system/argus-runner-genet-clean:1.0.3
+image: ghcr.io/ucm-system/argus-runner-genet-clean:1.0.4
 
 resources:
   cpu: "1"                      # 只调 Genet OpenAPI 查询/删除，不消耗加速卡
@@ -53,7 +53,7 @@ env:
   GENET_API_KEY:
     required: true
     secret: true
-    description: "Genet Open API Key（Bearer）——必须与部署时用的是同一把（namespace 绑定）。由 Task 级 secrets 注入；Runner 只读不打印（§12.4）。"
+    description: "Genet Open API Key（Bearer）——必须与部署时用的是同一把（namespace 绑定）。由 Task 级 secrets 或平台默认绑定（同名凭据引用）注入；Runner 只读不打印（§12.4）。"
   AG_CLEAN_VERIFY_TIMEOUT:
     required: false
     secret: false

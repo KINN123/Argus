@@ -46,6 +46,11 @@ type podFollower struct {
 	restartPend  *restartPend    // 待写的重启标记（session 观测到 restartCount 增加时设置）
 	streamCtx    context.Context // 当前日志流的 ctx（Restarted 借它打断 pump）
 	streamCancel context.CancelFunc
+
+	// 开流失败的现状（pods.json 快照与告警用）。streamErr 为空 = 没有在失败。
+	streamErr       string
+	streamErrSince  string // 该错误首次出现的时间（RFC3339）
+	streamErrLogged bool   // 持续失败已告警过
 }
 
 type restartPend struct {
@@ -96,6 +101,49 @@ func logFileName(pod, container string) string {
 	return pod + "." + container + ".log"
 }
 
+// setStreamError 记录一次开流失败。错误内容变化时刷新快照（pods.json 的 log_error）；
+// 同一个错误持续超过 StreamErrorSlowAfter 仍未恢复才记一条告警——容器启动期的瞬时错误
+// 几秒内就会过去，不必每次都报，但"权限不足"这种永久性失败不能毫无痕迹。
+func (f *podFollower) setStreamError(err error) {
+	msg := err.Error()
+	f.mu.Lock()
+	changed := f.streamErr != msg
+	if changed {
+		f.streamErr = msg
+		f.streamErrSince = nowRFC3339()
+		f.streamErrLogged = false
+	}
+	since, _ := time.Parse(time.RFC3339, f.streamErrSince)
+	slow := !f.streamErrLogged && time.Since(since) >= f.mgr.opts.StreamErrorSlowAfter
+	if slow {
+		f.streamErrLogged = true
+	}
+	f.mu.Unlock()
+	if slow {
+		f.mgr.opts.Logf("logcollect: WARN stream logs task=%s pod=%s container=%q failing since %s: %s",
+			f.sess.taskID, f.pod, f.container, f.streamErrSince, msg)
+	}
+	if changed || slow {
+		f.sess.refreshPodsJSON()
+	}
+}
+
+// clearStreamError 在成功打开日志流后清除失败记录；返回是否清掉了一条既有记录。
+func (f *podFollower) clearStreamError() bool {
+	f.mu.Lock()
+	had := f.streamErr != ""
+	f.streamErr, f.streamErrSince, f.streamErrLogged = "", "", false
+	f.mu.Unlock()
+	return had
+}
+
+// StreamError 返回最近一次开流失败的错误原文与起始时间；没有失败时都返回空串。
+func (f *podFollower) StreamError() (msg, since string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.streamErr, f.streamErrSince
+}
+
 // run 是 follower 主循环：
 //
 //	开流 → 泵行 → 流结束 → 分类（重启标记 / gap 标记 / 等 session 分类）→ 重开。
@@ -125,10 +173,18 @@ func (f *podFollower) run() {
 			if f.ctx.Err() != nil {
 				return
 			}
-			// Pod 尚未起（ContainerCreating）或已删除（404）：静默重试；
+			// Pod 尚未起（ContainerCreating）或已删除（404）时重试是正常的；但权限不足这类
+			// 永久性失败也会走到这里——不能只静默重试，要把错误记下来（快照可见、持续失败告警）。
 			// 已删除的 Pod 会在 session 重新发现时被 terminated 收掉。
+			f.setStreamError(err)
 			sleepCtx(f.ctx, f.mgr.opts.StreamRetryWait)
 			continue
+		}
+		// 开流成功即证明该命名空间的权限没问题：清掉自检记下的权限问题（运维补权限后提示自动消失）。
+		nsRecovered := f.mgr.markNamespaceOK(f.sess.ns)
+		hadError := f.clearStreamError()
+		if nsRecovered || hadError {
+			f.sess.refreshPodsJSON()
 		}
 		perr := f.pump(stream)
 		stream.Close()

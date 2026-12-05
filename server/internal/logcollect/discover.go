@@ -152,9 +152,11 @@ func podRole(name string) string {
 // ---- pods.json（§7.2：Pod 名、角色、节点、重启、就绪、每段区间）-----------------
 
 type podsJSONDoc struct {
-	GeneratedAt string         `json:"generated_at"`
-	Namespace   string         `json:"namespace,omitempty"`
-	Selector    string         `json:"selector,omitempty"`
+	GeneratedAt string `json:"generated_at"`
+	Namespace   string `json:"namespace,omitempty"`
+	Selector    string `json:"selector,omitempty"`
+	// AccessError 是命名空间级的采集问题（例如没有读取 Pod 日志的权限）；正常时省略。
+	AccessError string         `json:"access_error,omitempty"`
 	Pods        []podJSONEntry `json:"pods"`
 }
 
@@ -172,10 +174,16 @@ type containerJSON struct {
 	Name     string `json:"name"`
 	Restarts int32  `json:"restarts"`
 	LastExit string `json:"last_exit,omitempty"`
+	// LogError 是该容器日志流最近一次打开失败的错误原文（空 = 正常）；读取端据此解释
+	// "日志文件尚未落盘"的原因。LogErrorSince 是该错误首次出现的时间。
+	LogError      string `json:"log_error,omitempty"`
+	LogErrorSince string `json:"log_error_since,omitempty"`
 }
 
 // writePodsJSON 每 30s（rediscover）与停采集时各写一份：temp + rename 原子落盘。
-// matched 传 nil 表示收尾快照（跟随者区间冻结在停采集时刻）。
+// 收尾快照传**最后一轮匹配集**（区间冻结在停采集时刻；bare Pod 会丢 containers 与
+// 容器级 log_error——"任务结束后日志为什么没有"靠它回答）；只有从未发现过 Pod 时才是 nil，
+// 此时仍把在跟的 Pod 记上（区间是仅存的事实）。
 func (s *session) writePodsJSON(matched []ports.PodInfo) {
 	s.mu.Lock()
 	ns := s.ns
@@ -190,6 +198,7 @@ func (s *session) writePodsJSON(matched []ports.PodInfo) {
 		GeneratedAt: time.Now().UTC().Format(time.RFC3339Nano),
 		Namespace:   ns,
 		Selector:    selector,
+		AccessError: s.mgr.NamespaceError(ns),
 		Pods:        []podJSONEntry{},
 	}
 	seen := map[string]bool{}
@@ -205,7 +214,16 @@ func (s *session) writePodsJSON(matched []ports.PodInfo) {
 			Ready: p.Ready,
 		}
 		for _, c := range p.Containers {
-			e.Containers = append(e.Containers, containerJSON{Name: c.Name, Restarts: c.Restarts, LastExit: c.LastExit})
+			cj := containerJSON{Name: c.Name, Restarts: c.Restarts, LastExit: c.LastExit}
+			// 单容器 Pod 的日志流不区分容器名（follower key 的 container 为空）。
+			key := followerKey(p.Name, c.Name)
+			if len(p.Containers) <= 1 {
+				key = followerKey(p.Name, "")
+			}
+			if f := followers[key]; f != nil {
+				cj.LogError, cj.LogErrorSince = f.StreamError()
+			}
+			e.Containers = append(e.Containers, cj)
 			if c.Restarts > e.Restarts {
 				e.Restarts = c.Restarts
 			}

@@ -107,6 +107,8 @@ interface DeployLogView {
   logDir?: string
   /** 服务端对"这次没有日志行"的说明（尚未落盘等），有就原样展示 */
   message?: string
+  /** 采集器的命名空间级错误（典型：没有读取 Pod 日志的权限）——有它就说明日志根本没在采集 */
+  collectorError?: string
 }
 
 /** `container` 是用户在容器页签上选的流；没选（null）时不带参数，由服务端取该 Pod 的第一条流。 */
@@ -124,7 +126,13 @@ function toView(data: DeployLogs): DeployLogView {
     pods: data.pods ?? [],
     logDir: data.log_dir,
     message: data.message,
+    collectorError: data.collector_error,
   }
+}
+
+/** 这次响应有没有带来日志行（"最后更新"只跟真正的日志行走，空响应不算刷新） */
+function hasLogLines(entries: DeployLogEntry[]): boolean {
+  return entries.some((entry) => entry.line_count > 0)
 }
 
 export interface DeployLogsPanelProps {
@@ -196,31 +204,24 @@ export function DeployLogsPanel({
     return pods.some((item) => item.name === wanted) ? (wanted as string) : (pods[0]?.name ?? null)
   }, [pods, pod, podProp])
 
-  const selectedPodMeta = useMemo(
-    () => pods.find((item) => item.name === selectedPod) ?? null,
-    [pods, selectedPod],
-  )
-
   /**
-   * 当前 Pod 的容器日志流。权威来源是 `/deploy/logs` 的 `pods[].containers`（按真实落盘文件列出，
-   * 默认容器 `name: ''` 排第一）；响应还没到或服务端没给时，退回按已返回 entry 的 container 与 Pod 角色推断。
+   * 当前 Pod 的容器日志流。权威来源是 `/deploy/logs` 的 `pods[].containers`（服务端按落盘文件与
+   * 采集器快照给出，默认容器 `name: ''` 排第一；日志尚未落盘的容器也在内）。
+   * 响应还没到或服务端没给时，退回已返回 entry 的 container；都没有就按默认容器（`<pod>.log`）
+   * 显示。**不按 Pod 角色猜容器名**——曾把单容器 Pod 显示成不存在的 `<pod>.main.log`，
+   * 让人以为文件名约定出了问题。
    */
   const containerNames = useMemo(() => {
     const meta = data?.pods.find((item) => item.name === selectedPod)
     // 服务端给了清单就以它为准（单容器 Pod 是 ['']：默认容器，没有页签）；空名不丢弃，
-    // 否则会落回下面的角色猜测，把不存在的容器名拼进文件名。
+    // 否则会落回下面的推断，把不存在的容器名拼进文件名。
     if (meta?.containers && meta.containers.length > 0) return meta.containers.map((item) => item.name)
     const names = new Set<string>()
     for (const entry of data?.entries ?? []) {
       if (entry.pod === selectedPod && entry.container) names.add(entry.container)
     }
-    if (names.size === 0 && selectedPodMeta) {
-      // 单容器主 Pod 常叫 main / server；PD 分离的 Pod 名自带角色段
-      const role = selectedPodMeta.role
-      names.add(role && role !== 'main' ? role : 'main')
-    }
-    return [...names]
-  }, [selectedPodMeta, data, selectedPod])
+    return names.size > 0 ? [...names] : ['']
+  }, [data, selectedPod])
 
   /** 当前展示的容器页签（第一条流的下标即服务端不带 `container` 时取的那一条） */
   const selectedContainer = container && containerNames.includes(container) ? container : (containerNames[0] ?? null)
@@ -301,7 +302,8 @@ export function DeployLogsPanel({
           putData(toView(next), selectedPod)
           setSwitching(false)
           setLoading(false)
-          setLastUpdatedAt(Date.now())
+          // "最后更新"只跟真正的日志走：尚未落盘的空响应不是一次刷新，不能显示成"刚刚更新过"。
+          if (hasLogLines(next.entries)) setLastUpdatedAt(Date.now())
         },
         (e: unknown) => {
           if (!alive) return
@@ -337,16 +339,18 @@ export function DeployLogsPanel({
               gaps: next.gaps,
               truncated: next.truncated,
               next_offset: next.next_offset,
-              // "尚未落盘"这类空响应带的 pods 是 []：别用它清掉已有的容器流清单。
+              // "尚未落盘"这类空响应带的 pods 可能只有采集器快照里的拓扑：别用它清掉已有的容器流清单。
               pods: next.pods?.length ? next.pods : previous.pods,
               logDir: next.log_dir ?? previous.logDir,
               // 新日志行到达后，之前"尚未落盘"的说明就不该再挂着。
               message: next.message ?? (next.entries.length > 0 ? undefined : previous.message),
+              // 采集器的错误以最新一次响应为准：授权修好后它消失，横幅随之收起。
+              collectorError: next.collector_error,
             }
           : toView(next)
         putData(merged, selectedPod)
         setAppended((count) => count + next.entries.reduce((sum, entry) => sum + entry.line_count, 0))
-        setLastUpdatedAt(Date.now())
+        if (hasLogLines(next.entries)) setLastUpdatedAt(Date.now())
         setError(null)
       } catch (e) {
         if (!alive) return
@@ -473,6 +477,13 @@ export function DeployLogsPanel({
 
   const gaps = data.gaps.filter((gap) => gap.pod === selectedPod)
   const lineCount = data.entries.reduce((sum, entry) => sum + entry.line_count, 0)
+  // 采集器报出的错误（没有读取 Pod 日志的权限等）用横幅说明：日志根本没在采集，不是"容器还没输出"，
+  // 不能只在终端里留一行灰字。Task 已结束却一行都没有，同样值得一条明确说明。
+  const collectorNotice = data.collectorError
+    ? { tone: 'warn' as const, title: '服务 Pod 日志没有被采集', testId: 'deploy-log-collector-error' }
+    : !live && lineCount === 0 && data.message
+      ? { tone: 'info' as const, title: '没有采集到这个 Pod 的日志', testId: 'deploy-log-no-log' }
+      : null
 
   const panel = (
     <div ref={panelRef} className={cn('flex flex-col gap-2', expanded ? 'min-h-0 flex-1' : 'px-5 py-4')}>
@@ -490,6 +501,11 @@ export function DeployLogsPanel({
         <p data-testid="deploy-log-download-error" role="alert" className="text-xs text-danger-text">
           {downloadError.code}：{downloadError.message}
         </p>
+      ) : null}
+      {collectorNotice ? (
+        <Banner tone={collectorNotice.tone} title={collectorNotice.title} data-testid={collectorNotice.testId}>
+          {data.message ?? '该 Pod 运行期间没有采到日志内容（原因见服务端 collector_error / 容器的 log_error）。'}
+        </Banner>
       ) : null}
       {/* Pod 页签（多 Pod 不合并，切页签 = 换 ?pod=）+ 容器页签 + 面板特有动作；状态与复制/下载在下一行工具条 */}
       <div className="flex flex-wrap items-center gap-2">
@@ -597,9 +613,10 @@ export function DeployLogsPanel({
           )}
         >
           {data.entries.length === 0 ? (
-            // 服务端给了原因（日志尚未落盘等）就原样转述，别只留一句"没有日志行"让人猜。
+            // 服务端给了原因（日志尚未落盘等）就原样转述，别只留一句"没有日志行"让人猜；
+            // 已经用横幅说明过的（采集器错误 / Task 已结束）这里不再重复。
             <p className="py-6 text-center font-mono text-xs text-log-muted" data-testid="deploy-log-empty-entries">
-              {data.message ? `（${data.message}）` : '（这段区间没有日志行）'}
+              {data.message && !collectorNotice ? `（${data.message}）` : '（没有可显示的日志行）'}
             </p>
           ) : (
             data.entries.map((entry, index) => (

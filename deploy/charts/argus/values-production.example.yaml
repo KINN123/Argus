@@ -156,3 +156,13 @@ sharedMounts:
 sharedMountsDisabledProfiles: []
 
 extraObjects: []
+# ---- Runner 镜像的部署侧改写（内网镜像仓库；execution §10）----
+# runner.yaml 的 image 是 CI 发布的默认引用；内网拉不到 ghcr.io 时在这里改写，
+# 不要 fork runner.yaml（改 yaml 会改变 Runner 内容指纹，同版本被 RUNNER_VERSION_PINNED 拒掉）。
+#runners:
+#  # 整批换仓库前缀（最长前缀优先）
+#  imagePrefixMap:
+#    "ghcr.io/ucm-system/": "harbor.local/mirrors/ucm-system/"
+#  # 个别 Runner 整体指定镜像（优先级最高）
+#  imageOverrides:
+#    genet-deploy: "registry.local/argus/argus-runner-genet-deploy:1.0.5"

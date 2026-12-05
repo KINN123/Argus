@@ -27,8 +27,8 @@
 
 | 用途 | 怎么配置 | 不要做什么 |
 |---|---|---|
-| Genet 部署/拆除 | 让用户提供已登记的 Secret 引用名，Task 级 `secrets` 写 `GENET_API_KEY: <secret-reference>` | 不要把 `gk_…` 明文写进 Manifest，也不要拿 Argus PAT 代替 |
-| 已有服务鉴权 | 按 Runner `env` 声明，在 Task `secrets` 中给 `ENDPOINT_API_KEY` 等配置引用名 | 不在 input、日志或对话中回显 Secret 值 |
+| Genet 部署/拆除 | 平台已登记同名凭据引用时**不填**（提交应答 `default_secrets` 会列出自动绑定的变量）；显式指定时 `secrets` 写 `GENET_API_KEY: <Secret名>/<key>` | 不要把 `gk_…` 明文写进 Manifest，也不要拿 Argus PAT 代替 |
+| 已有服务鉴权 | 按 Runner `env` 声明，在 Task `secrets` 中给 `ENDPOINT_API_KEY` 等写 `<Secret名>/<key>`（值为 Runner 命名空间内的 Secret 与 key） | 不在 input、日志或对话中回显 Secret 值 |
 | OIDC/Session/控制面观测 | `AG_OIDC_CLIENT_SECRET`、`AG_SESSION_KEY`、控制面观测用 `AG_GENET_API_KEY` 由部署管理员配置 | 不要把它们当普通 Agent 用户令牌 |
 
 CLI 全局选项放在子命令之前；通常直接设置环境变量最简洁：
@@ -71,7 +71,7 @@ curl -sS "$API/api/v1/profiles" -H "Authorization: Bearer $TOKEN"
 | `parameters` | jsonl 输入的字段 schema：`name` / `type` / `required`（提交期校验）；`default` / `minimum` / `description` 只是文档语义，平台不校验 |
 | `placeholder` | 与 `input_format` 同格式的合法输入示例片段（UI 占位用，平台不解析）——Agent 照着它构造 `input` 最稳 |
 | `exports` / `consumes` | 组合期校验依据：下游 runner 的 `consumes` 必须能被上游 `exports` 或 `service` / deploy 导出闭合（§5.12），否则提交 400 |
-| `env` | Runner 声明读取的环境变量；`required: true` 且 `secret: true` 的要在 Task 级 `secrets` 给引用名 |
+| `env` | Runner 声明读取的环境变量；`required: true` 且 `secret: true` 的要有来源——Task 级 `secrets` 显式给（值 = `<Secret名>/<key>`），或平台登记同名凭据引用后自动绑定（`default_secrets` 列出） |
 | `entry` / `image` | 参考信息：argv 恒空（D-66），业务参数全部走 `input` |
 | `latest` / `retired` / `orphaned` | 默认列表只回每个 name 的最新版本；`retired/orphaned` 行仍可按 name@version 引用历史 Task |
 
@@ -100,8 +100,9 @@ task:
   env:
     AG_GENET_BASE_URL: http://genet-backend.genet.svc:8080
     LOG_LEVEL: info
+  # 可省略：平台登记同名凭据引用后自动绑定（default_secrets 列出）；显式时值是 <Secret名>/<key>
   secrets:
-    GENET_API_KEY: <genet-secret-reference>  # 只填引用名，永不回显（C-10）
+    GENET_API_KEY: argus-genet/api-key  # 永不回显值（C-10）
   runners:
     - name: accuracy-dataset-a
       runner: <discovered-test-runner>

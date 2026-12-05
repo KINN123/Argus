@@ -29,8 +29,8 @@ PAT 走 Bearer 鉴权，不需要 CSRF 头。401 时检查地址、令牌是否�
 
 ### Other keys are not Argus PATs
 
-- **Genet 部署**：`genet-deploy` / `genet-clean` 需要 Genet Open API Key。让用户提供已登记的 Secret 引用名，并在 Task 级 `secrets` 中配置，例如 `GENET_API_KEY: <secret-reference>`；不要让用户把 `gk_…` 明文粘进 Manifest。Argus PAT 不能代替 Genet Key。
-- **已有服务鉴权**：Runner 声明的 `ENDPOINT_API_KEY` 等 Secret 同样只填引用名。
+- **Genet 部署**：`genet-deploy` / `genet-clean` 需要 Genet Open API Key。平台已登记同名凭据引用时 Task **不必填** `secrets`（提交应答 `default_secrets` 列出自动绑定的变量）；显式指定时写 `GENET_API_KEY: <Secret名>/<key>`。不要让用户把 `gk_…` 明文粘进 Manifest，Argus PAT 不能代替 Genet Key。
+- **已有服务鉴权**：Runner 声明的 `ENDPOINT_API_KEY` 等 Secret 在 Task `secrets` 里写 `<Secret名>/<key>`（键是环境变量名，须为已登记的凭据引用名）。
 - **部署管理员配置**：`AG_OIDC_CLIENT_SECRET`、`AG_SESSION_KEY` 和控制面观测用的 `AG_GENET_API_KEY` 属于运维配置，不是 Agent 调 Argus API 的用户凭据。
 
 ## Integrate

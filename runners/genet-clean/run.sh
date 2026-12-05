@@ -29,7 +29,7 @@
 # =============================================================================
 set -euo pipefail
 
-VERSION="1.0.0"
+VERSION="1.0.4"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 mkdir -p "${OUT}/logs" "${OUT}/raw" 2>/dev/null || { echo "无法创建输出目录 ${OUT}" >&2; exit 2; }
 
@@ -106,21 +106,32 @@ API_KEY="${GENET_API_KEY:-}"
 
 # --- Genet OpenAPI 客户端（connect 5s / 总 10s，§9.2；与 service-deploy 同款）----
 RAW="${OUT}/raw"
-GENET_CURL_RC=0
+# curl 退出码走**文件**而不是父级变量：genet_request 恒被 `$(genet_request …)` 调用，
+# 函数在命令替换子 shell 里执行，改父级变量传不出来——日志会恒显示 "curl rc=0"。
 genet_request() { # $1=method $2=path $3=响应体落盘路径；stdout=HTTP code（000=连接失败）
   local method="$1" path="$2" outfile="${3:-${RAW}/body.json}" code
-  GENET_CURL_RC=0
+  printf '0' > "${RAW}/curl-rc.txt"
   code="$(curl -sS --noproxy '*' --connect-timeout 5 --max-time 10 \
             -H "Authorization: Bearer ${API_KEY}" \
             -o "${outfile}" -w '%{http_code}' -X "${method}" \
-            "${GENET_BASE}${path}" 2>"${RAW}/curl-error.txt")" || GENET_CURL_RC=$?
+            "${GENET_BASE}${path}" 2>"${RAW}/curl-error.txt")" \
+    || printf '%s' "$?" > "${RAW}/curl-rc.txt"
   case "${code:-}" in ''|*[!0-9]*) code="000" ;; esac
   printf '%s' "${code}"
 }
+curl_rc() { cat "${RAW}/curl-rc.txt" 2>/dev/null || printf '0'; }
 genet_err_msg() { jq -r '(.message // .error // "") | tostring' "${RAW}/body.json" 2>/dev/null | head -c 300 | tr '\r\n' '  ' || true; }
 curl_err_msg()  { head -c 200 "${RAW}/curl-error.txt" 2>/dev/null | tr '\r\n' '  ' || true; }
 
 window_left() { local l=$(( VERIFY_TIMEOUT - $(date +%s) + START )); [ "${l}" -lt 0 ] && l=0; printf '%s' "${l}"; }
+
+# 取消即退（C-6.1 的 runner 侧）：PID1 不装 trap 时内核对 SIGTERM 的默认处置是忽略，
+# Job 被删除后 Pod 会挂满 gracePeriod。验证循环的 sleep 用 `& wait` 让信号立刻打断。
+on_term() {
+  log "收到 SIGTERM（Job 被删除 / Task 取消）→ 立即退出，不再验证"
+  exit 143
+}
+trap on_term TERM INT
 
 # --- 第 2 步：卸载（DELETE；404 视为已干净；结果未知交给验证循环）----------------
 DEL_PATH="/api/open/helm/releases/${REF}?keepHistory=false&force=true"
@@ -136,7 +147,7 @@ case "${CODE}" in
     finish 2 "Genet 认证失败（DELETE HTTP ${CODE}：$(genet_err_msg)；检查 GENET_API_KEY 是否与部署时同一把——namespace 绑定）"
     ;;
   *)
-    log "DELETE ${CODE}（curl rc=${GENET_CURL_RC}: $(curl_err_msg) $(genet_err_msg)）→ 结果未知，交由验证循环判定"
+    log "DELETE ${CODE}（curl rc=$(curl_rc): $(curl_err_msg) $(genet_err_msg)）→ 结果未知，交由验证循环判定"
     ;;
 esac
 
@@ -176,7 +187,7 @@ while :; do
   else
     # 查询失败 ≠ 为空（R9）：任何一次查询失败都不得判成功，重试到窗口用尽
     REL_CURL_ERR=""
-    if [ "${REL_QUERY_OK}" -eq 0 ]; then REL_CURL_ERR="curl_rc=${GENET_CURL_RC}: $(curl_err_msg)"; fi
+    if [ "${REL_QUERY_OK}" -eq 0 ]; then REL_CURL_ERR="curl_rc=$(curl_rc): $(curl_err_msg)"; fi
     log "第 ${N} 轮：查询失败（release GET=${REL_CODE} ${REL_CURL_ERR}；pods GET=${PODS_CODE}）→ 不判成功，重试"
   fi
 
@@ -191,5 +202,6 @@ while :; do
   L="$(window_left)"
   if [ "${S}" -gt "${L}" ]; then S="${L}"; fi
   if [ "${S}" -lt 1 ]; then S=1; fi
-  sleep "${S}"
+  sleep "${S}" &
+  wait $!
 done

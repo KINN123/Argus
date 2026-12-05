@@ -50,7 +50,7 @@
 # =============================================================================
 set -euo pipefail
 
-VERSION="1.0.0"
+VERSION="1.0.5"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 mkdir -p "${OUT}/logs" "${OUT}/raw" 2>/dev/null || { echo "无法创建输出目录 ${OUT}" >&2; exit 2; }
 
@@ -239,19 +239,23 @@ log "Genet=${GENET_BASE} package_type=${PACKAGE_TYPE} spec=${PARAMS_FILE}（${BY
 # --- Genet OpenAPI 客户端（单飞；connect 5s / 总 10s，§9.2）----------------------
 RAW="${OUT}/raw"
 # genet_request METHOD PATH [BODY]：stdout=HTTP code（000=连接失败）；
-# 响应体 → ${RAW}/body.json；curl 退出码 → GENET_CURL_RC。函数恒返回 0（配合 set -e）。
-GENET_CURL_RC=0
+# 响应体 → ${RAW}/body.json；curl 退出码 → ${RAW}/curl-rc.txt。函数恒返回 0（配合 set -e）。
+# 退出码走**文件**而不是父级变量：genet_request 恒被 `CODE="$(genet_request …)"` 调用，
+# 函数在命令替换子 shell 里执行，改父级变量传不出来——日志会恒显示 "curl rc=0"
+# （2026-12-05 现场即如此，连接失败却标 rc=0，误导排障）。
 genet_request() {
   local method="$1" path="$2" body="${3:-}" code
   local args=(-sS --noproxy '*' --connect-timeout 5 --max-time 10
               -H "Authorization: Bearer ${API_KEY}"
               -o "${RAW}/body.json" -w '%{http_code}' -X "${method}")
   [ -n "${body}" ] && args+=(-H 'Content-Type: application/json' --data-binary "${body}")
-  GENET_CURL_RC=0
-  code="$(curl "${args[@]}" "${GENET_BASE}${path}" 2>"${RAW}/curl-error.txt")" || GENET_CURL_RC=$?
+  printf '0' > "${RAW}/curl-rc.txt"
+  code="$(curl "${args[@]}" "${GENET_BASE}${path}" 2>"${RAW}/curl-error.txt")"     || printf '%s' "$?" > "${RAW}/curl-rc.txt"
   case "${code:-}" in ''|*[!0-9]*) code="000" ;; esac
   printf '%s' "${code}"
 }
+# curl_rc 读最近一次 curl 的退出码（文件缺失 = 还没发起过请求）。
+curl_rc() { cat "${RAW}/curl-rc.txt" 2>/dev/null || printf '0'; }
 
 # Genet 错误响应里的 reason 原文（截断 300B；带上下文进日志与 failure.message，D-47）。
 genet_err_msg() {
@@ -378,6 +382,16 @@ classify_release() {  # 前提：parse_release 已执行
   esac
 }
 
+# --- 取消即退（C-6.1 的 runner 侧）----------------------------------------------
+# 平台取消 = 删 Job：kubelet 对容器 PID1 发 SIGTERM，宽限期后 SIGKILL。PID1 不装 trap 时
+# 内核对它的默认处置是忽略——Pod 会挂满 gracePeriod，白占资源还拖慢取消收口。
+# nap 用 `sleep & wait` 让 TERM 打断睡眠：收到信号立刻退出（收尾标注由平台 canceled 落库）。
+on_term() {
+  log "收到 SIGTERM（Job 被删除 / Task 取消）→ 立即退出，不再轮询"
+  exit 143
+}
+trap on_term TERM INT
+
 # --- 幂等拉起（§9.3 第 2 步）----------------------------------------------------
 POLL_INTERVAL="${FAST_INTERVAL}"
 backoff() { # 指数退避：快速窗之后 interval 翻倍至上限
@@ -389,11 +403,12 @@ backoff() { # 指数退避：快速窗之后 interval 翻倍至上限
   fi
   return 0
 }
-nap() { # 睡眠不超过窗口剩余
+nap() { # 睡眠不超过窗口剩余；`sleep & wait` 让 TERM 信号立刻打断（取消即退）
   local s="${POLL_INTERVAL}" left; left="$(window_left)"
   [ "${s}" -gt "${left}" ] && s="${left}"
   [ "${s}" -lt 1 ] && s=1
-  sleep "${s}"
+  sleep "${s}" &
+  wait $!
 }
 
 # 先落状态再发起任何 Genet 调用（POST 超时不代表没创建；execution §9.2）。
@@ -474,9 +489,9 @@ while :; do
             ;;
           000|5*)
             # 超时 / 5xx：**不得断定未创建**（202 后台异步，R-G:320）→ 按受理处理进轮询。
-            log "POST ${CODE}（curl rc=${GENET_CURL_RC}: $(curl_err_msg) $(genet_err_msg)）→ 不断定未创建，进入轮询"
+            log "POST ${CODE}（curl rc=$(curl_rc): $(curl_err_msg) $(genet_err_msg)）→ 不断定未创建，进入轮询"
             ACCEPTED_AT="$(date +%s)"
-            set_phase accepted "POST outcome unknown (${CODE}, curl rc=${GENET_CURL_RC}); polling with 404 grace"
+            set_phase accepted "POST outcome unknown (${CODE}, curl rc=$(curl_rc)); polling with 404 grace"
             ;;
           *)
             finish 1 blocked "POST 意外响应 HTTP ${CODE}（$(genet_err_msg)）" \
@@ -490,8 +505,8 @@ while :; do
         ;;
       *)
         # 5xx / 连接失败 / 其他：瞬态，重试 GET（不盲 POST——release 可能已存在）。
-        log "GET ${CODE}（curl rc=${GENET_CURL_RC}: $(curl_err_msg) $(genet_err_msg)）→ 瞬态，重试"
-        set_phase queued "genet unreachable before POST (GET ${CODE}, curl rc=${GENET_CURL_RC}); retrying"
+        log "GET ${CODE}（curl rc=$(curl_rc): $(curl_err_msg) $(genet_err_msg)）→ 瞬态，重试"
+        set_phase queued "genet unreachable before POST (GET ${CODE}, curl rc=$(curl_rc)); retrying"
         backoff; nap
         continue
         ;;
@@ -520,8 +535,8 @@ while :; do
         ;;
       *)
         # 5xx / 000 / 其他 4xx：瞬态，不得断定失败，继续轮询到窗口用尽。
-        log "GET ${CODE}（curl rc=${GENET_CURL_RC}: $(curl_err_msg) $(genet_err_msg)）→ 瞬态，继续轮询"
-        set_phase "${LAST_PHASE}" "genet transient failure (GET ${CODE}, curl rc=${GENET_CURL_RC}); polling continues"
+        log "GET ${CODE}（curl rc=$(curl_rc): $(curl_err_msg) $(genet_err_msg)）→ 瞬态，继续轮询"
+        set_phase "${LAST_PHASE}" "genet transient failure (GET ${CODE}, curl rc=$(curl_rc)); polling continues"
         ;;
     esac
   fi

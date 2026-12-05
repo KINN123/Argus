@@ -28,9 +28,11 @@
 #       ref 钉在 deploy/docker/mock-llm-upstream.ref（单行 tag），升级 = 改那一个文件；
 #       不 fork 不 vendor，上游 Dockerfile（非 root UID 10001 / :8090 / /health）原样用。
 #
-# **Runner 镜像不在平台 release 里**：runner 镜像 tag 取各自 `runner.yaml.version`
-# （05-development-view §8），由 `.github/workflows/runner.yml` 在 runners/** 变化时
-# 独立发布——平台版本与 Runner 版本是两套号，不再互相套。
+# Runner 镜像不由本流水线构建：tag 取各自 `runner.yaml.version`（05-development-view §8），
+# 由 `.github/workflows/runner.yml` 在 runners/** 变化时独立发布——平台版本与 Runner 版本是
+# 两套号，不再互相套。但 release-notes 会**逐一验证**每个 Runner 镜像在 GHCR 上存在（并取
+# index digest 进镜像清单）：runner.yml 没跑成的版本会直接卡住发版，而不是让清单里躺着
+# 一个拉不到的镜像（2026-12-04 runner.yml 钉死闸卡死发版的教训）。
 #
 # 需要的权限：packages: write（本文件已声明）；repository 设置里无需任何 Secret。
 name: release
@@ -360,6 +362,14 @@ jobs:
       # tag push 默认检出 tag 指向的提交 → Runner 版本随 tag，不发漂移
       - uses: actions/checkout@v4
 
+      # 私有仓库的 GHCR 需要 token 才能读 manifest（公开仓库匿名也可）。
+      - name: 登录 GHCR（读 Runner 镜像 manifest）
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: 下载各镜像发布数据（merge job 逐镜像导出）
         uses: actions/download-artifact@v4
         with:
@@ -386,19 +396,31 @@ jobs:
             done
           } > "$platform_table"
 
-          # ---- Runner 镜像：完整 ref 逐行清单（禁止散文简写）----
-          runner_list="$RUNNER_TEMP/runner-list.md"
-          : > "$runner_list"
-          for d in runners/*/; do
-            d="${d%/}"
-            name="${d#runners/}"
-            [ -f "$d/runner.yaml" ] || continue
-            [ -f "$d/build/Dockerfile" ] || continue
-            rv="$(grep -E '^version:' "$d/runner.yaml" | head -n1 | awk '{print $2}' | tr -d '"')"
-            [ -n "$rv" ] || { echo "::error::$d/runner.yaml 缺顶层 version（附录 C）"; exit 1; }
-            echo "ghcr.io/${OWNER}/argus-runner-${name}:${rv}" >> "$runner_list"
-          done
-          [ -s "$runner_list" ] || { echo "::error::未解析到任何 Runner 镜像（runners/*/runner.yaml 全缺？）"; exit 1; }
+          # ---- Runner 镜像：逐个验证在 GHCR 上存在，digest 进清单（机器事实）----
+          # runner.yml 在 runners/** 变化时独立发布；这里只验证 + 取 digest，不重建。
+          # 拉不到 = 该版本的镜像没发出来（runner.yml 挂了 / version 升了没构建），
+          # 卡住发版让问题暴露在发版动作里，而不是让用户部署时才发现镜像 404。
+          runner_table="$RUNNER_TEMP/runner-table.md"
+          {
+            echo '| 镜像 | index digest |'
+            echo '|---|---|'
+            for d in runners/*/; do
+              d="${d%/}"
+              name="${d#runners/}"
+              [ -f "$d/runner.yaml" ] || continue
+              [ -f "$d/build/Dockerfile" ] || continue
+              rv="$(grep -E '^version:' "$d/runner.yaml" | head -n1 | awk '{print $2}' | tr -d '"')"
+              [ -n "$rv" ] || { echo "::error::$d/runner.yaml 缺顶层 version（附录 C）"; exit 1; }
+              ref="ghcr.io/${OWNER}/argus-runner-${name}:${rv}"
+              digest="$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || true)"
+              if [ -z "$digest" ]; then
+                echo "::error::Runner 镜像不存在：${ref}（runners/** 的 runner.yml 没发布这个版本？去 Actions 手动 dispatch runner.yml 补发，再重打 tag）"
+                exit 1
+              fi
+              echo "| \`${ref}\` | \`${digest}\` |"
+            done
+          } > "$runner_table"
+          [ "$(grep -c '^| ' "$runner_table")" -gt 2 ] || { echo "::error::未解析到任何 Runner 镜像（runners/*/runner.yaml 全缺？）"; exit 1; }
 
           images="$RUNNER_TEMP/images-section.md"
           {
@@ -408,11 +430,11 @@ jobs:
             echo ''
             cat "$platform_table"
             echo ''
-            echo '### Runner 镜像（tag 跟随各自 `runner.yaml.version`，与平台版本两套号，runner.yml 发布）'
+            echo '### Runner 镜像（tag 跟随各自 `runner.yaml.version`，与平台版本两套号，runner.yml 发布；本清单已逐一验证存在）'
             echo ''
-            echo '```text'
-            cat "$runner_list"
-            echo '```'
+            cat "$runner_table"
+            echo ''
+            echo '内网镜像仓库：用 Helm values 的 `runners.imagePrefixMap` / `runners.imageOverrides` 改写以上引用（execution §6.2），不改 runner.yaml。'
           } > "$images"
 
           notes="$RUNNER_TEMP/release-notes.md"

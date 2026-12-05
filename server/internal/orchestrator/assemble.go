@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"sigs.k8s.io/yaml"
@@ -29,7 +30,8 @@ import (
 //	 7. input 按 input_format 校验（jsonl 逐行带行号 + 字段名，D-67）
 //	 8. exports/consumes 闭合；任何两个 runner 的 exports 不允许同名 key（§5.12）
 //	 9. on_failure 不得弱化 Runner 声明；pre_check 必须 abort_task
-//	10. required 的 env 都有来源；secrets 引用存在
+//	10. required 的 env 都有来源；secrets 引用存在。Runner 声明的**必填 secret** 环境变量
+//	    Task 没给时按平台登记的同名凭据引用自动绑定（平台默认绑定，见 bindDefaultSecret）
 //	11. precheck: auto 时注册表恰好一个 role=pre_check
 //	12. timeout_seconds ≤ 24h；task.name ≤ 200（D-58，仅在用户给了名字时校验）
 //
@@ -123,6 +125,14 @@ type Assembler struct {
 	// ProfileExists / SecretExists 是引用校验依赖（store 提供；测试注入假实现）。
 	ProfileExists func(ctx context.Context, name string) (bool, error)
 	SecretExists  func(ctx context.Context, name string) (bool, error)
+	// SecretRefLookup 返回已登记凭据引用的位置（secret_refs 的一行）；未登记时 ok=false。
+	// 平台默认绑定用：Runner 声明的必填 secret 环境变量在 Task 里没给时，按同名登记项绑定。
+	// 可选依赖——没接线时没有默认绑定（必填检查照旧报 ENV_MISSING）。
+	SecretRefLookup func(ctx context.Context, name string) (SecretRefLocation, bool, error)
+	// RunnerNamespace 是 Runner Job 所在命名空间。Secret 只能同命名空间引用：登记项指向
+	// 别的命名空间时不做默认绑定，报出原因而不是让 Job 卡在 CreateContainerConfigError。
+	// 为空时不校验登记项的命名空间。
+	RunnerNamespace string
 	// DefaultTimeoutSeconds 是未显式给 timeout 时的平台默认（AG_RUNNER_TIMEOUT）。
 	DefaultTimeoutSeconds int
 	// MaxTimeoutSeconds 是覆盖上限（AG_RUNNER_TIMEOUT_MAX，默认 24h；
@@ -167,7 +177,21 @@ type Pipeline struct {
 	DeployDoc *domain.DeployDoc
 	// Resolved 是冻结快照（已 marshal 进 Task.Resolved，冗余保留给 dry-run 预览）。
 	Resolved ResolvedSnapshot
+	// DefaultSecrets 是提交时由平台默认绑定的 secret 环境变量名（升序）：Task 没给、
+	// 按同名已登记凭据引用自动绑定。dry-run 与 202 应答据此告诉调用方"不用自己填"。
+	DefaultSecrets []string
 }
+
+// SecretRefLocation 是已登记凭据引用的物理位置（secret_refs 的一行）。平台只保存位置，
+// 不保存、不读取值（C-10）；执行层按它渲染同命名空间的 secretKeyRef。
+type SecretRefLocation struct {
+	Namespace  string
+	SecretName string
+	Key        string
+}
+
+// SecretSourcePlatform 标记 secret_env 里由平台默认绑定的一项（提交体没给）。
+const SecretSourcePlatform = "platform"
 
 // ResolvedSnapshot 是 tasks.resolved 的 jsonb 形状（03 §4.2）。
 type ResolvedSnapshot struct {
@@ -461,6 +485,65 @@ func (a *Assembler) Assemble(ctx context.Context, m *Manifest, taskID, actor str
 	if !ve.Empty() {
 		return nil, ve
 	}
+	// 平台默认绑定的凭据（env 名 → "<secret_name>/<key>"）：Task 没给、按同名已登记凭据引用绑定。
+	defaultSecrets := map[string]string{}
+	// checkRequiredEnv 校验一个 runner 的必填 env 是否都有来源。必填的 **secret** 变量在 Task
+	// 没给时先尝试平台默认绑定（defaultSecret）。secretsOnly 用于平台注入的行：它们的非敏感
+	// 必填变量（如 AG_GENET_BASE_URL）可以来自 runner.yaml 缺省值或平台配置，提交期不在这里查。
+	checkRequiredEnv := func(path string, env map[string]domain.EnvVar, secretsOnly bool) error {
+		for envKey, decl := range env {
+			if !decl.Required || (secretsOnly && !decl.Secret) {
+				continue
+			}
+			if _, ok := provided[envKey]; ok || isPublicParamEnv(envKey) {
+				continue
+			}
+			if decl.Secret {
+				ref, issue, err := a.defaultSecret(ctx, envKey)
+				if err != nil {
+					return err
+				}
+				if issue != "" {
+					ve.Add(path, domain.IssueCodeSecretRequired, "%s", issue)
+					continue
+				}
+				if ref != "" {
+					defaultSecrets[envKey] = ref
+					provided[envKey] = "secret"
+					continue
+				}
+				ve.Add(path, domain.IssueCodeSecretRequired,
+					"Runner 必填的凭据 %s 没有来源：task.secrets 未提供，平台也没有登记同名凭据引用——请在 task.secrets 提供，或由管理员登记 name=%s 的凭据引用（POST /admin/secrets，需位于 Runner 命名空间）后由平台自动绑定",
+					envKey, envKey)
+				continue
+			}
+			ve.Add(path, domain.IssueCodeEnvMissing,
+				"Runner 声明的必填环境变量 %s 没有来源（Task env / secrets / 上游 exports）", envKey)
+		}
+		return nil
+	}
+
+	// 平台注入的行（deploy / 它配对的 clean / precheck）的必填凭据同样要有来源。以前这里不查：
+	// 缺 GENET_API_KEY 要等 deploy runner 跑起来读不到才退出 2，提交时就能说清楚并自动绑定。
+	if deploySpec != nil {
+		if err := checkRequiredEnv("task.deploy", deploySpec.Env, true); err != nil {
+			return nil, err
+		}
+		if deploySpec.CleanRunner != "" {
+			// 解析失败留给 buildPipeline 报 RUNNER_INVALID（那里的错误信息更完整）。
+			if cleanSpec, cerr := a.Catalog.Resolve(ctx, deploySpec.CleanRunner, ""); cerr == nil {
+				if err := checkRequiredEnv("task.deploy", cleanSpec.Env, true); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	if precheck.runner != nil {
+		if err := checkRequiredEnv("task.precheck", precheck.runner.Env, true); err != nil {
+			return nil, err
+		}
+	}
+
 	// consumes 按管道序闭合：前序 runner 的 exports 对后续 runner 可见（§5.12）。
 	for i := range m.Task.Runners {
 		u := users[i]
@@ -470,18 +553,8 @@ func (a *Assembler) Assemble(ctx context.Context, m *Manifest, taskID, actor str
 					"consumes key %q 没有上游导出、静态 service 值或 Task 级来源（§5.12）", key)
 			}
 		}
-		for envKey, decl := range u.spec.Env {
-			if !decl.Required {
-				continue
-			}
-			if _, ok := provided[envKey]; ok {
-				continue
-			}
-			if isPublicParamEnv(envKey) {
-				continue
-			}
-			ve.Add(fmt.Sprintf("runners[%d].env", i), domain.IssueCodeEnvMissing,
-				"Runner 声明的必填环境变量 %s 没有来源（Task env / secrets / 上游 exports）", envKey)
+		if err := checkRequiredEnv(fmt.Sprintf("runners[%d].env", i), u.spec.Env, false); err != nil {
+			return nil, err
 		}
 		// 本 runner 的 exports 进入下游可见集合（管道序即依赖方向）。
 		for _, key := range u.spec.Exports {
@@ -506,7 +579,29 @@ func (a *Assembler) Assemble(ctx context.Context, m *Manifest, taskID, actor str
 	}
 
 	// ---- 组装管道 ----
-	return a.buildPipeline(ctx, m, users, precheck, deploySpec, taskID, actor, now)
+	return a.buildPipeline(ctx, m, users, precheck, deploySpec, taskID, actor, now, defaultSecrets)
+}
+
+// defaultSecret 是平台默认绑定：按环境变量名查已登记的凭据引用（secret_refs.name == 环境变量名，
+// 与 task.secrets 的键同名约定一致），命中且位于 Runner 命名空间时返回执行层可渲染的
+// "<secret_name>/<key>"。平台只搬运位置、不碰值（C-10）。
+//
+// 登记项在别的命名空间时不绑定，返回一段说明（issue）：Secret 只能同命名空间引用，
+// 硬绑会让 Job 卡在 CreateContainerConfigError。没有登记项时都返回空（调用方报"没有来源"）。
+func (a *Assembler) defaultSecret(ctx context.Context, envKey string) (ref, issue string, err error) {
+	if a.SecretRefLookup == nil {
+		return "", "", nil
+	}
+	loc, ok, err := a.SecretRefLookup(ctx, envKey)
+	if err != nil || !ok {
+		return "", "", err
+	}
+	if a.RunnerNamespace != "" && loc.Namespace != a.RunnerNamespace {
+		return "", fmt.Sprintf(
+			"Runner 必填的凭据 %s 没有来源：平台登记的同名凭据引用位于命名空间 %s，而 Runner 运行在 %s（Secret 只能同命名空间引用）；请在 %s 登记该凭据，或在 task.secrets 里显式提供",
+			envKey, loc.Namespace, a.RunnerNamespace, a.RunnerNamespace), nil
+	}
+	return loc.SecretName + "/" + loc.Key, "", nil
 }
 
 // defaultRunnerRowName 派生未命名 runner 的执行行名（D-78）：基名 = 解析出的注册表
@@ -609,7 +704,8 @@ func (a *Assembler) resolvePrecheck(ctx context.Context, raw json.RawMessage, ve
 //	seq=+1… 用户 runners[]（仅 test / 显式 pre_check）
 //	[deploy runner 声明了 clean_runner] seq=+n <clean runner>（finally，C-5.7）
 func (a *Assembler) buildPipeline(ctx context.Context, m *Manifest, users []resolvedUser, precheck precheckDecision,
-	deploySpec *domain.RunnerSpec, taskID, actor string, now domain.Clock) (*Pipeline, error) {
+	deploySpec *domain.RunnerSpec, taskID, actor string, now domain.Clock,
+	defaultSecrets map[string]string) (*Pipeline, error) {
 
 	// Task 名（D-78）：缺省用 Task ID 兜底；tasks.manifest 保持提交原文，不回填派生名。
 	taskName := strings.TrimSpace(m.Task.Name)
@@ -632,11 +728,21 @@ func (a *Assembler) buildPipeline(ctx context.Context, m *Manifest, users []reso
 	for name, ref := range m.Task.Secrets {
 		secretEnv = append(secretEnv, map[string]string{"name": name, "secret_ref": ref})
 	}
+	// 平台默认绑定的凭据与提交体给的一起落在 tasks.secret_env（执行层按它渲染 secretKeyRef）；
+	// source=platform 标记"提交体没给"，读取端据此不回显位置（07 §2.3）。tasks.manifest 仍是提交原文。
+	defaultNames := make([]string, 0, len(defaultSecrets))
+	for name, ref := range defaultSecrets {
+		secretEnv = append(secretEnv, map[string]string{
+			"name": name, "secret_ref": ref, "source": SecretSourcePlatform,
+		})
+		defaultNames = append(defaultNames, name)
+	}
+	sort.Strings(defaultNames)
 	if raw, err := json.Marshal(secretEnv); err == nil {
 		t.SecretEnv = raw
 	}
 
-	p := &Pipeline{Task: t}
+	p := &Pipeline{Task: t, DefaultSecrets: defaultNames}
 
 	// 外接模式：静态端点（"序号 0 的导出"）+ 全部 runner 的 endpoint_key。
 	if m.Task.Service != nil {

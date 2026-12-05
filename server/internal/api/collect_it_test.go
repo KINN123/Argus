@@ -315,6 +315,10 @@ func newCollectScheduler(t *testing.T, st *store.Store, src *collectSource, root
 		Namespace: "argus", StorageRoot: root,
 		DispatchInterval: time.Hour, WatchdogInterval: time.Hour, ReconcileInterval: time.Hour,
 		GCInterval: time.Hour, DeploySampleInterval: time.Hour,
+		// 共享测试库（api_collect）里留着被中断运行造成的幽灵 running 行，全局并发预算
+		// 会被它们占满，新任务的 deploy 永远排不上队（MaxGlobalConcurrency 默认 20）。
+		// 测试一次只跑一条管道，把上限放到不可能撞上。
+		MaxGlobalConcurrency: 500,
 	}
 	for _, f := range tune {
 		f(&cfg)
@@ -711,6 +715,44 @@ func TestIT_DeployLogsEmptyReasonsAndContainers(t *testing.T) {
 		t.Fatalf("log_dir = %q，应为可读布局下 deploy runner 的日志目录", dir)
 	}
 
+	// 2b) 采集器已发现 Pod 但没有读取 Pod 日志的权限（现场：chart 的集群只读 Role 漏了 pods/log get）：
+	//     响应带出 collector_error、容器拓扑（单容器 Pod 的日志流是默认容器 ""）与开流失败原文，
+	//     message 说明是权限问题——而不是一律"采集器还没写出"。
+	write("logs/pods.json", `{"namespace":"`+collectNS+`","access_error":"no permission to read pod logs in namespace `+collectNS+
+		`","pods":[{"name":"`+collectPodName+`","ready":true,"containers":[{"name":"mock","log_error":"pods \"`+collectPodName+
+		`\" is forbidden: cannot get resource \"pods/log\"","log_error_since":"2026-12-05T12:00:00Z"}]}]}`)
+	body = get("?pod=" + collectPodName)
+	if ce, _ := body["collector_error"].(string); !strings.Contains(ce, "no permission to read pod logs") {
+		t.Fatalf("无权限时响应应带 collector_error：%v", body)
+	}
+	if msg, _ := body["message"].(string); !strings.Contains(msg, "没有读取 "+collectNS+" 命名空间 Pod 日志的权限") || !strings.Contains(msg, "日志文件尚未落盘") {
+		t.Fatalf("无权限时的 message 应说明是权限问题：%q", msg)
+	}
+	snapPods, _ := body["pods"].([]any)
+	if len(snapPods) != 1 {
+		t.Fatalf("尚未落盘时也应给出采集器快照里的 Pod（供前端拼文件名）：%v", body["pods"])
+	}
+	snapContainers, _ := snapPods[0].(map[string]any)["containers"].([]any)
+	if len(snapContainers) != 1 || snapContainers[0].(map[string]any)["name"] != "" || snapContainers[0].(map[string]any)["size_bytes"].(float64) != 0 {
+		t.Fatalf("单容器 Pod 的容器流应是默认容器（size 0）：%v", snapPods[0])
+	}
+	if le, _ := snapContainers[0].(map[string]any)["log_error"].(string); !strings.Contains(le, `cannot get resource "pods/log"`) {
+		t.Fatalf("容器的开流失败应原样带出：%v", snapContainers[0])
+	}
+	// 快照里没有的容器：404 container_not_found，可选项是快照给出的日志流（默认容器 ""）。
+	cres := srv.do(t, http.MethodGet, "/api/v1/tasks/"+taskID+"/deploy/logs?pod="+collectPodName+"&container=vllm", "")
+	cbody := requireError(t, cres, http.StatusNotFound, domain.CodeNotFound)
+	detail := detailOf(t, cbody)
+	if reason, _ := detail["reason"].(string); reason != "container_not_found" {
+		t.Fatalf("快照里没有的容器应 404 container_not_found：%s", cres.Body.String())
+	}
+	if avail, _ := detail["available_containers"].([]any); len(avail) != 1 || avail[0] != "" {
+		t.Fatalf("available_containers 应为默认容器 [\"\"]：%v", detail["available_containers"])
+	}
+	if entries, _ := get("?pod=" + collectPodName + "&container=")["entries"].([]any); len(entries) != 0 {
+		t.Fatalf("默认容器尚未落盘时 entries 应为空")
+	}
+
 	// 3) 采集器已启动（写了 pods.json）但没匹配到 Pod。
 	write("logs/pods.json", `{"pods":[]}`)
 	if msg, _ := get("")["message"].(string); !strings.Contains(msg, "采集器已启动但还没有匹配到服务 Pod") {
@@ -756,5 +798,18 @@ func TestIT_DeployLogsEmptyReasonsAndContainers(t *testing.T) {
 	write("logs/"+collectPodName+".log", "main-line\n")
 	if entry := firstEntry(get("")); entry["container"] != "" || textOf(entry) != "main-line" {
 		t.Fatalf("缺省应优先读默认容器：%v", entry)
+	}
+
+	// 6) 文件存在但只有采集器标记行（采集窗口里没采到任何真实日志，如整段无权限）：
+	//    正常读取路径也要给出真实原因的 message，不能让人对着一行停止标记猜。
+	//    （快照恢复成 2b 的无权限状态——真实现场里它一直都在。）
+	write("logs/pods.json", `{"namespace":"`+collectNS+`","access_error":"no permission to read pod logs","pods":[{"name":"`+collectPodName+`","ready":true,"containers":[{"name":"mock","log_error":"pods \"`+collectPodName+`\" is forbidden"}]}]}`)
+	write("logs/"+collectPodName+".log", "--- [collection stopped: clean finished at 2026-12-05T13:05:04Z] ---\n")
+	body = get("")
+	if !strings.Contains(textOf(firstEntry(body)), "collection stopped") {
+		t.Fatalf("标记行应原样返回：%v", firstEntry(body))
+	}
+	if msg, _ := body["message"].(string); !strings.Contains(msg, "只有采集标记") || !strings.Contains(msg, "没有读取 "+collectNS+" 命名空间 Pod 日志的权限") {
+		t.Fatalf("只有标记行时 message 应给出真实原因（权限）：%q", msg)
 	}
 }

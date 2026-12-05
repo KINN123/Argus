@@ -106,7 +106,8 @@ func (s *Server) handleSubmitTask(w http.ResponseWriter, r *http.Request) {
 			"submitted_at":    created.SubmittedAt.UTC(),
 			"current_attempt": created.CurrentAttempt,
 		},
-		"runners": acceptedRunners(runners),
+		"runners":         acceptedRunners(runners),
+		"default_secrets": pipeline.DefaultSecrets,
 	})
 }
 
@@ -133,6 +134,8 @@ func dryRunResult(p *orchestrator.Pipeline) map[string]any {
 			"precheck": p.Resolved.Precheck,
 			"runners":  runners,
 		},
+		// 平台默认绑定的凭据（提交体没给、按同名已登记凭据引用自动绑定）：调用方据此知道不必自己填。
+		"default_secrets": p.DefaultSecrets,
 	}
 }
 

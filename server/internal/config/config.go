@@ -75,6 +75,14 @@ type Config struct {
 	// 注意：C-11 的部署默认值是 /app/runners；仓库内联调默认 `./runners`（目录已随
 	// Makefile/部署波次更名为 runners/）。
 	RunnersDir string
+	// RunnerImagePrefixMap 重写内置 Runner 镜像的仓库前缀（AG_RUNNER_IMAGE_PREFIX_MAP，JSON
+	// 对象，如 {"ghcr.io/ucm-system/": "harbor.local/mirrors/argus/"}）。内网部署整批换镜像
+	// 仓库用；最长前缀优先。只改部署引用，不参与 Runner 内容指纹（RUNNER_VERSION_PINNED 不受影响）。
+	RunnerImagePrefixMap map[string]string
+	// RunnerImageOverrides 按 Runner 名整体指定镜像（AG_RUNNER_IMAGE_OVERRIDES，JSON 对象，
+	// 如 {"genet-deploy": "registry.local/argus/argus-runner-genet-deploy:1.0.4"}）。
+	// 优先级高于 RunnerImagePrefixMap 与 runner.yaml 的 image 声明。
+	RunnerImageOverrides map[string]string
 	// Namespace 是 Job 与 PVC 所在 namespace（AG_EXECUTOR_NAMESPACE，默认 argus）。
 	Namespace string
 	// MaxGlobalConcurrency 是全局并发 runner 上限（AG_CONCURRENCY_MAX，默认 20，§12.7）。
@@ -339,6 +347,17 @@ func Load() (*Config, error) {
 	}
 	c.VolcanoNamespaces = volcanoNamespacesFromEnv()
 	c.K8sObserveNamespaces = observeNamespacesFromEnv()
+	// Runner 镜像的部署侧改写（内网仓库）：JSON 对象；非法值启动即报错。
+	prefixMap, err := stringMapEnv("AG_RUNNER_IMAGE_PREFIX_MAP")
+	if err != nil {
+		return nil, err
+	}
+	c.RunnerImagePrefixMap = prefixMap
+	overrides, err := stringMapEnv("AG_RUNNER_IMAGE_OVERRIDES")
+	if err != nil {
+		return nil, err
+	}
+	c.RunnerImageOverrides = overrides
 
 	if raw := env("AG_GENET_POLL_INTERVAL", ""); raw != "" {
 		d, err := time.ParseDuration(strings.TrimSpace(raw))
@@ -396,7 +415,7 @@ func Load() (*Config, error) {
 		c.HTTPAddr = ":8080"
 	}
 
-	var err error
+	// err 已在镜像改写解析处声明（stringMapEnv）。
 	if c.DBMaxConns, err = envInt32("AG_DB_MAX_OPEN_CONNS", c.DBMaxConns); err != nil {
 		return nil, err
 	}
@@ -568,6 +587,19 @@ func joinStorage(root string, parts ...string) string {
 		out += "/" + p
 	}
 	return out
+}
+
+// stringMapEnv 解析一个"字符串 → 字符串"的 JSON 对象 env（镜像改写用）；未设置 / 空返回 nil。
+func stringMapEnv(key string) (map[string]string, error) {
+	raw := strings.TrimSpace(env(key, ""))
+	if raw == "" {
+		return nil, nil
+	}
+	out := map[string]string{}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, fmt.Errorf("config: %s=%q 非法（应为 JSON 对象，如 {\"genet-deploy\":\"registry.local/argus/argus-runner-genet-deploy:1.0.4\"}）", key, raw)
+	}
+	return out, nil
 }
 
 // volcanoNamespacesFromEnv 解析 AG_VOLCANO_NAMESPACES：

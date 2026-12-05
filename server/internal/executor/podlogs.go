@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -61,6 +62,30 @@ func (e *Executor) StreamLogs(ctx context.Context, namespace, pod, container str
 
 // 编译期断言：Executor 实现了可选的 PodLogSource（D-59 / execution §7.2）。
 var _ ports.PodLogSource = (*Executor)(nil)
+
+// 编译期断言：Executor 实现了可选的 PodLogAccessProbe。
+var _ ports.PodLogAccessProbe = (*Executor)(nil)
+
+// CanReadPodLogs 用 SelfSubjectAccessReview 自检当前身份能否读取 namespace 的 Pod 日志
+// （pods/log get）。任何已认证身份都可以创建针对自己的访问自检，不需要额外授权；
+// 自检本身失败时返回错误，由调用方决定如何提示。
+func (e *Executor) CanReadPodLogs(ctx context.Context, namespace string) (bool, error) {
+	if namespace == "" {
+		namespace = e.namespace
+	}
+	review := &authorizationv1.SelfSubjectAccessReview{
+		Spec: authorizationv1.SelfSubjectAccessReviewSpec{
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Namespace: namespace, Verb: "get", Resource: "pods", Subresource: "log",
+			},
+		},
+	}
+	out, err := e.client.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, review, metav1.CreateOptions{})
+	if err != nil {
+		return false, fmt.Errorf("executor: self check pods/log get in %s: %w", namespace, err)
+	}
+	return out.Status.Allowed, nil
+}
 
 func podInfoOf(pod *corev1.Pod) ports.PodInfo {
 	info := ports.PodInfo{

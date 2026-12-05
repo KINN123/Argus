@@ -259,13 +259,17 @@ task:
 - `name`：Task 名称，展示用，≤200 字符（D-58）；**可选（D-78）**，缺省由平台取 Task ID 作为名称（202 应答与详情里的 `name` 即为生成值，`tasks.manifest` 保持提交原文）。
 - `deploy` XOR `service`：互斥，都填或都不填 → 400 `VALIDATION_ERROR`（D-27）。`deploy` 当前为 `runner` / `version` / `input`，按注册表选择内置 deploy Runner；`genet-deploy` 的 input 是 YAML 部署描述，`exist-deploy` / `mock-deploy` 的 input 是 JSONL。`service` 是兼容路径，直接给 `url` / `model_name` / `model_path`，新提交推荐 `deploy + exist-deploy`。
 - `precheck`：`auto`（默认）/ `off` / 显式对象。`auto` 取注册表里唯一 `role: pre_check` 的 Runner 注入为第一个测试类 runner（0 个或多个都拒绝提交）。
-- `env` / `secrets`：Task 级；`secrets` 只填引用名。
+- `env` / `secrets`：Task 级。`secrets` 的键是环境变量名（必须同时是已登记的凭据引用名 `secret_refs.name`），
+  值是 Runner 命名空间内的 `<Secret 名>/<key>`（执行层据此渲染 secretKeyRef）；平台不收、不回显值（C-10）。
+  **可以不填**：Runner 声明的必填 secret 变量在平台登记了同名凭据引用（且位于 Runner 命名空间）时自动绑定
+  ——平台默认绑定，`default_secrets`（202 / dry-run 应答）列出被绑定的变量名，Task 详情的 `secret_env`
+  以 `source: "platform"` 标记且只回显引用名；显式填写始终优先。
 - `runners[]`：**可为 0、至多 200 条**（D-77、§12.7）；严格串行执行。字段只有 `name`（可选，Task 内唯一）、`runner` + `version`（必填，必须命中已注册白名单；`role: deploy/clean` 不可引用——它们由平台自动配对注入）、`execution.profile`、`input`（输入原文，格式按该 Runner 的 `input_format`）、`on_failure`（`continue|abort_task`，不能弱化 Runner 声明）、`timeout_seconds`。**没有** `args`、**没有** `retry`、**没有** `cleanup.policy`（D-66/D-69/D-70）。`name` 缺省（D-78）由平台按解析出的注册表 Runner 名派生执行行名（重名追加 `-2`、`-3`…序号，避开用户显式名与 `precheck` 等注入行保留名）；显式给名时的唯一性 / 保留名约束不变。
 
 **平台校验**（全部 400 `VALIDATION_ERROR`，错误带行号 + 字段名）：
 
 1. 结构与互斥：`deploy` XOR `service`、`runners[]` 数量下限/上限；
-2. 引用命中：`runner@version` / `execution.profile` / `secrets` 引用必须存在（`RUNNER_NOT_FOUND` / `EXECUTION_PROFILE_NOT_FOUND`）；
+2. 引用命中：`runner@version` / `execution.profile` / `secrets` 引用必须存在（`RUNNER_NOT_FOUND` / `EXECUTION_PROFILE_NOT_FOUND`）；平台注入的 deploy/clean 行与其配对 clean、precheck 行的**必填凭据**同样在提交期检查——没有显式 `secrets`、平台也没有同名凭据引用时 400 `SECRET_REQUIRED`（附登记方法），登记项位于别的命名空间时一并说明（Secret 只能同命名空间引用）
 3. **jsonl 输入结构校验**（D-67）：逐行 `JSON.parse`、校验"是对象"、按 `runner.yaml.parameters` 校验**字段类型**与 **`required: true` 存在性**；枚举/范围/跨字段约束仍归 Runner；`yaml` / `text` 输入只做语法校验；
 4. exports/consumes 闭合：每个 runner 声明的 `consumes` key 必须有上游导出、静态值或 secret 来源；任何两个 runner 的 `exports` 不允许同名 key（§5.12）；
 5. `on_failure` 不得弱化 Runner 声明（§7.3）；必填 env 检查（§12.4）。
@@ -336,7 +340,7 @@ task:
 | `GET` | `/tasks/{id}/report.md` | `text/markdown` | 200 |
 | `GET` | `/tasks/{id}/manifest` | Manifest 快照（"照上次再来一次"） | 200 |
 | `GET` | `/tasks/{id}/deploy` | 部署快照（deploy-state 副本 / 排队水位 / Endpoint / Pods）。`pods[]` 取自归档副本 `deploy-state.json`，读取位置以 `task_attempts.deploy_state_ref` 为准（可读布局在 Task 根目录，旧 attempt 在 `attempts/<n>/`）；为空时 `pods_message` 说明原因 | 200 |
-| `GET` | `/tasks/{id}/deploy/logs` | `?attempt=&pod=`（**可选**）`&container=&offset=&limit=&tail_lines=`。读 `runners/<deploy_runner>/logs/<pod>.log`（旧 attempt 路径只读兼容）；多容器 Pod 每个容器一条流 `<pod>.<container>.log`，`container` 选流（缺省取第一条，默认容器优先；不存在的容器 **404 `container_not_found`**+`available_containers[]`），`pods[].containers[]` 列出各 Pod 的容器流。`pod` 缺省：0 Pod→200+`message`（说明是哪一种空）、1 Pod→直接服务、≥2 Pod→**409 `pod_ambiguous`**+`available_pods[]`。游标只在**单条 (Pod, container) 流**内；`tail_lines` 是一次性窗口（`window="tail"`、`truncated=false`、`next_offset=0`，不可续页），且与 `offset` 互斥。`log_dir` 是日志目录相对 Task 目录的引用（下载落盘日志用） | 200 / 409 |
+| `GET` | `/tasks/{id}/deploy/logs` | `?attempt=&pod=`（**可选**）`&container=&offset=&limit=&tail_lines=`。读 `runners/<deploy_runner>/logs/<pod>.log`（旧 attempt 路径只读兼容）；多容器 Pod 每个容器一条流 `<pod>.<container>.log`，`container` 选流（缺省取第一条，默认容器优先；不存在的容器 **404 `container_not_found`**+`available_containers[]`），`pods[].containers[]` 列出各 Pod 的容器流（采集器已发现但日志还没落盘的容器也在内，`size_bytes=0`、可带 `log_error`；容器页签与文件名以它为准，不按 Pod 角色猜）。日志尚未落盘时 `message` 说明**真实原因**（采集器没有 `pods/log get` 权限，另带 `collector_error` 原文 / 日志流打不开 / 采集已停止无法补采 / 采集器还没跟上），不是一律"还没写出"。`pod` 缺省：0 Pod→200+`message`（说明是哪一种空）、1 Pod→直接服务、≥2 Pod→**409 `pod_ambiguous`**+`available_pods[]`。游标只在**单条 (Pod, container) 流**内；`tail_lines` 是一次性窗口（`window="tail"`、`truncated=false`、`next_offset=0`，不可续页），且与 `offset` 互斥。`log_dir` 是日志目录相对 Task 目录的引用（下载落盘日志用） | 200 / 409 |
 | `GET` | `/tasks/{id}/runners` | 最新 attempt 的 runner 列表（按 seq；`?attempt=` 切历史） | 200 |
 | `GET` | `/tasks/{id}/runners/{seq}` | runner 执行详情（默认最新 attempt） | 200 |
 | `GET` | `/tasks/{id}/runners/{seq}/result` | 该 runner 的机器可读结果 `result.json`（默认最新 attempt，`?attempt=` 切历史；产物三选一，D-74——未产出 `result.json`（仅 html/csv）或三选一全缺时 404，`detail.produced[]` 列实际产物） | 200 |

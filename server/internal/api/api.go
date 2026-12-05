@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -136,6 +137,20 @@ func New(d Deps) *Server {
 				_, err := s.st.GetSecretRef(ctx, name)
 				return err == nil, nil
 			},
+			// 平台默认绑定：Runner 必填的 secret 变量在 Task 没给时，按同名已登记凭据引用绑定。
+			SecretRefLookup: func(ctx context.Context, name string) (orchestrator.SecretRefLocation, bool, error) {
+				ref, err := s.st.GetSecretRef(ctx, name)
+				if errors.Is(err, domain.ErrNotFound) {
+					return orchestrator.SecretRefLocation{}, false, nil
+				}
+				if err != nil {
+					return orchestrator.SecretRefLocation{}, false, err
+				}
+				return orchestrator.SecretRefLocation{
+					Namespace: ref.Namespace, SecretName: ref.SecretName, Key: ref.Key,
+				}, true, nil
+			},
+			RunnerNamespace:       s.cfg.Namespace,
 			DefaultTimeoutSeconds: int(s.cfg.RunnerTimeoutDefault / time.Second),
 			MaxTimeoutSeconds:     int(s.cfg.RunnerTimeoutMax / time.Second),
 			MaxRunners:            s.cfg.TaskMaxRunners,

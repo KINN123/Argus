@@ -272,10 +272,18 @@ export interface DeploySnapshot {
 
 /* ================================================================ Deploy 日志（契约内） */
 
-/** `DeployLogContainer` schema：Pod 的一个容器日志流（`name` 为空串 = 默认容器，文件 `<pod>.log`）。 */
+/**
+ * `DeployLogContainer` schema：Pod 的一个容器日志流（`name` 为空串 = 默认容器，文件 `<pod>.log`）。
+ * 采集器已发现、但日志还没落盘的容器也会列出（`size_bytes: 0`，可带 `log_error`）。
+ */
 export interface DeployLogContainer {
   name: string
+  /** 该容器日志流（含滚段）的落盘字节数；尚未落盘为 0 */
   size_bytes?: number
+  /** 采集器最近一次打开该容器日志流的失败原文；缺省 = 没有在失败 */
+  log_error?: string
+  /** `log_error` 首次出现的时间（RFC3339） */
+  log_error_since?: string
 }
 
 /** `DeployLogPod` schema：Deploy 日志的 Pod 页签。 */
@@ -325,8 +333,10 @@ export interface DeployLogs {
   truncated: boolean
   /** 下一次请求的 offset；0 表示没有更多 */
   next_offset: number
-  /** 排队中 / 外接模式 / 无 Pod / 日志尚未落盘时的说明 */
+  /** 排队中 / 外接模式 / 无 Pod / 日志尚未落盘时的说明（尚未落盘时带真实原因：权限 / 开流失败 / 采集已停止） */
   message?: string
+  /** 采集器记录的命名空间级采集错误原文（典型：argusd 没有服务命名空间的 `pods/log get` 权限）；正常时缺省 */
+  collector_error?: string
   /** 日志目录（相对 Task 目录，如 `runners/<deploy_runner>/logs`）；下载落盘日志用 */
   log_dir?: string
 }

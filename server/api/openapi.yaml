@@ -1113,6 +1113,12 @@ paths:
         还没有 Pod 快照（排队中 / 已回收）、快照里已有 Pod 但采集器还没写出日志、
         采集器已启动但没匹配到 Pod。
 
+        **日志文件尚未落盘时 `message` 说明真实原因**（取自采集器快照 `pods.json`），不再一律
+        "还没写出"：采集器没有读取服务所在命名空间 Pod 日志的权限（`pods/log get`；此时响应带
+        `collector_error` 原文，服务 Pod 在 Genet 的命名空间，需要集群级授权）、某个容器的日志流
+        打不开（`pods[].containers[].log_error`）、Task 已结束采集已停止（无法补采）、采集器还没跟上。
+        采集器未启用（argusd 未配置 `storage_root`）时同样明示。
+
         分页：`offset` 是所选 `(Pod, container)` 日志流里的行偏移，`limit` 是本次返回的行数上限；
         `truncated` 为 true 时用 `next_offset` 续读（`next_offset=0` 表示没有更多）。
         `tail_lines` 只取该流末尾 N 行（"先看最新"）。
@@ -4210,11 +4216,19 @@ components:
       properties:
         name:
           type: string
-          example: ENDPOINT_API_KEY
+          example: GENET_API_KEY
         secret_ref:
           type: string
-          description: Manifest 里写的引用名（`secret_refs.name`）
-          example: endpoint/prod-qwen
+          description: |
+            提交体里写的引用（`<Secret 名>/<key>`）。由平台默认绑定的项（`source: "platform"`）
+            不回显位置，这里是登记的凭据引用名（07 §2.3：凭据位置属内部拓扑，不给调用方）。
+          example: argus-genet/api-key
+        source:
+          type: string
+          enum: [platform]
+          description: |
+            `platform` = 提交体没有提供这个变量，平台按同名已登记凭据引用自动绑定；
+            缺省 = 提交体的 `task.secrets` 给的
 
     # ------------------------------------------------------------------
     # 部署（v2：平台不直连 Genet，deploy-state.json 由内置 service-deploy runner 产出，D-70）
@@ -4468,7 +4482,14 @@ components:
           type: string
           description: |
             说明（没有日志行时给出，正常返回可缺省）：排队中 / 外接模式无部署 / 采集器未跟上 /
-            该 Pod 的日志尚未落盘。有 `pod` 请求时 `entries` 为空也会带它，不是 404。
+            该 Pod 的日志尚未落盘（**带真实原因**：没有读取 Pod 日志的权限 / 日志流打不开 /
+            采集已停止无法补采）。有 `pod` 请求时 `entries` 为空也会带它，不是 404。
+        collector_error:
+          type: string
+          description: |
+            采集器记录的**命名空间级**采集错误原文（典型：argusd 的 ServiceAccount 在服务所在的
+            命名空间没有 `pods/log get` 权限，此时服务 Pod 日志不会被采集）。正常时缺省；
+            `message` 里已有面向用户的说明与修复指引，这里给原文供排障。
         log_dir:
           type: string
           description: |
@@ -4502,8 +4523,11 @@ components:
         containers:
           type: array
           description: |
-            该 Pod 已有日志文件的容器流，默认容器在前、其余按容器名排序；尚未落盘时为 `[]`。
-            单容器 Pod 只有一条 `name: ""`（默认容器，文件 `<pod>.log`）。
+            该 Pod 的容器日志流，默认容器在前、其余按容器名排序。有落盘文件的流带 `size_bytes`
+            （含滚段）；采集器已发现但日志还没落盘的容器也会列出（`size_bytes: 0`，可带
+            `log_error`）——**容器页签与落盘文件名以此为准，不要按 Pod 角色猜容器名**。
+            单容器 Pod 只有一条 `name: ""`（默认容器，文件 `<pod>.log`）。采集器尚未发现该 Pod
+            且没有任何日志文件时为 `[]`。
           items:
             $ref: '#/components/schemas/DeployLogContainer'
 
@@ -4518,7 +4542,15 @@ components:
         size_bytes:
           type: integer
           format: int64
-          description: 该容器日志流（含滚段）的落盘字节数
+          description: 该容器日志流（含滚段）的落盘字节数；日志尚未落盘为 `0`
+        log_error:
+          type: string
+          description: |
+            采集器最近一次打开该容器日志流的失败原文（空 / 缺省 = 没有在失败）。多为瞬时错误
+            （容器还没启动）；持续存在且各容器一致时通常是权限问题，见顶层 `collector_error`
+        log_error_since:
+          type: string
+          description: 该错误（log_error）首次出现的时间（RFC3339）
 
     DeployLogEntry:
       type: object
@@ -4678,9 +4710,15 @@ components:
           type: object
           additionalProperties:
             type: string
-          description: Task 级敏感值，**只填引用名**（`secret_refs.name`），不回显、不落明文
+          description: |
+            Task 级敏感值的引用，注入该 Task 全部 runner（§12.4）；平台不接收、不回显、不落明文（C-10）。
+            键是环境变量名，**必须同时是已登记的凭据引用名**（`secret_refs.name`，否则 400 `SECRET_NOT_FOUND`）；
+            值是 Runner 命名空间内的 `<Secret 名>/<key>`，执行层据此渲染 secretKeyRef。
+            **可以不填**：Runner 声明的必填 secret 变量（如 `genet-deploy` / `genet-clean` 的 `GENET_API_KEY`）
+            在平台登记了同名凭据引用、且该引用位于 Runner 命名空间时自动绑定（平台默认绑定），
+            应答的 `default_secrets` 列出被绑定的变量名；显式填写始终优先。
           example:
-            ENDPOINT_API_KEY: endpoint/prod-qwen
+            GENET_API_KEY: argus-genet/api-key
         runners:
           type: array
           description: |
@@ -4939,6 +4977,14 @@ components:
                 injected: true
               - seq: 3
                 name: accuracy-dataset-a
+        default_secrets:
+          type: array
+          description: |
+            平台默认绑定的凭据环境变量名（升序；没有时为 `[]`）：提交体的 `task.secrets` 没给、
+            按已登记的**同名**凭据引用自动绑定的必填 secret 变量（如 `GENET_API_KEY`）。
+          items:
+            type: string
+          example: [GENET_API_KEY]
 
     TaskAccepted:
       type: object
@@ -4953,6 +4999,11 @@ components:
           description: 含注入行的最终执行序
           items:
             $ref: '#/components/schemas/AcceptedRunner'
+        default_secrets:
+          type: array
+          description: 平台默认绑定的凭据环境变量名（同 `DryRunResult.default_secrets`；没有时为 `[]`）
+          items:
+            type: string
 
     AcceptedTaskRef:
       type: object

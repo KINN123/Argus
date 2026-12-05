@@ -48,7 +48,9 @@ serviceAccount:
 
 rbac:
   create: true
-  # 集群级**只读**（Volcano Queue / PodGroup、nodes）——队列看板的数据源
+  # 集群级**只读**（Volcano Queue / PodGroup、nodes，以及 pods/log get）——队列看板的数据源，
+  # 也是部署 Pod 日志采集的权限：服务 Pod 在 Genet 的命名空间里，命名空间级 Role 管不到。
+  # 关掉后服务 Pod 日志不会被采集。
   clusterRead: true
   # Runner Job 要落到其它命名空间时才开（权限面更大，需评审）
   executorClusterRole: false
@@ -149,6 +151,18 @@ genet:
   apiKeySecretRef:
     name: ""
     key: api-key
+
+# ---- Runner 镜像的部署侧改写（内网镜像仓库）----
+# runner.yaml 里的 image 是 CI 发布的默认引用（05 §8）；内网环境拉不到 ghcr.io 时在这里改写，
+# **不要 fork runner.yaml**——改 yaml 会改变 Runner 内容指纹，同版本直接被 RUNNER_VERSION_PINNED 拒掉。
+# 只改"这次部署用哪个镜像"，不参与内容指纹；Registry 启动扫描时应用（execution §6.2）。
+runners:
+  # 整批换仓库前缀：key 是被替换的前缀，value 是替换后的前缀（最长前缀优先）。
+  # 例：{"ghcr.io/ucm-system/": "harbor.local/mirrors/ucm-system/"}
+  imagePrefixMap: {}
+  # 按 Runner 名整体指定镜像（优先级最高），个别 Runner 换内部构建版本时用。
+  # 例：{"genet-deploy": "registry.local/argus/argus-runner-genet-deploy:1.0.4"}
+  imageOverrides: {}
 
 # ---- 观测层（资源池 / 服务 / 阻塞诊断，只读）----
 # 与上面的 genet 块**相互独立**（观测红线 #13：deploy runner 的 CA/Key 与

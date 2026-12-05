@@ -29,7 +29,7 @@ genet-clean/
 
 | 通道 | 内容 |
 |---|---|
-| env（必需） | `AG_GENET_BASE_URL`、`GENET_API_KEY`（**必须与部署时同一把**——namespace 由 API Key 绑定，§9.2） |
+| env（必需） | `AG_GENET_BASE_URL`、`GENET_API_KEY`（**必须与部署时同一把**——namespace 由 API Key 绑定，§9.2；Task 级 secrets 或平台默认绑定注入） |
 | env（来源） | `AG_DEPLOY_REF`（deploy 导出的 `namespace/releaseName`，`consumes` 声明） |
 | env（可选） | `AG_CLEAN_VERIFY_TIMEOUT`（判干净总窗口秒，缺省 600）、`AG_CLEAN_POLL_INITIAL_INTERVAL=2`、`AG_CLEAN_POLL_MAX_INTERVAL=15`、`AG_DEPLOY_STATE_FILE`（deploy-state 副本路径） |
 | env（元信息） | `AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` |

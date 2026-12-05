@@ -579,3 +579,56 @@ func TestParseResourcesShm(t *testing.T) {
 		t.Fatalf("resources.shm = %q, want 8Gi", spec.Resources.Shm)
 	}
 }
+
+// ---- 部署侧镜像改写（内网仓库）：只改引用，不进 ContentSHA（K-3 口径不变）--------------------
+
+// 内网部署典型形态：ghcr 拉不动，镜像由 harbor 代理；个别 runner 还要换内部构建的版本。
+// 改写必须只影响"这次部署用哪个镜像"——同 name+version 的内容指纹保持一致，
+// 否则内网 fork runner.yaml / 升 version 的维护成本会落回使用方。
+func TestScanRewritesImageByDeploymentPolicy(t *testing.T) {
+	root := t.TempDir()
+	writeRunnerDir(t, root, "my-runner", validManifest)
+	writeRunnerDir(t, root, "special", strings.Replace(strings.Replace(validManifest, "my-runner:1.2.3", "special-runner:2.0.0", 1), "name: my-runner", "name: special", 1))
+
+	reg := New(NewMemoryStore(), Options{
+		ImagePrefixMap: map[string]string{
+			"registry.example.com/argus/": "harbor.local/mirrors/argus/", // 整批换仓库
+			"registry.example.com/":       "harbor.local/mirrors/",       // 更短的兜底前缀
+		},
+		ImageOverrides: map[string]string{
+			"special": "registry.local/argus/argus-runner-special:2.0.0-hotfix", // 按 runner 名整体指定
+		},
+	})
+	if _, err := reg.Scan(context.Background(), root); err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	spec, err := reg.Resolve(context.Background(), "my-runner", "")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if spec.Image != "harbor.local/mirrors/argus/my-runner:1.2.3" {
+		t.Errorf("前缀改写 = %q，期望最长前缀命中", spec.Image)
+	}
+	special, err := reg.Resolve(context.Background(), "special", "")
+	if err != nil {
+		t.Fatalf("Resolve(special): %v", err)
+	}
+	if special.Image != "registry.local/argus/argus-runner-special:2.0.0-hotfix" {
+		t.Errorf("按名覆盖 = %q", special.Image)
+	}
+
+	// 同版本同内容在**无改写**的部署里仍是同一指纹：改写不进 ContentSHA，
+	// 两个部署对同一 runner 版本的钉死判定一致。
+	plain := New(NewMemoryStore(), Options{})
+	if _, err := plain.Scan(context.Background(), root); err != nil {
+		t.Fatalf("plain Scan: %v", err)
+	}
+	got, _ := reg.store.GetRunner(context.Background(), "my-runner", "1.2.3")
+	want, _ := plain.store.GetRunner(context.Background(), "my-runner", "1.2.3")
+	if got.ContentSHA != want.ContentSHA {
+		t.Errorf("镜像改写不得改变 ContentSHA：%s != %s", got.ContentSHA, want.ContentSHA)
+	}
+	if got.Spec.Image == want.Spec.Image {
+		t.Errorf("库里的镜像应保留部署侧改写结果，两边却相同：%s", got.Spec.Image)
+	}
+}

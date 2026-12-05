@@ -65,11 +65,14 @@ git push origin v0.1.0          # → 触发 .github/workflows/release.yml
 | `argus-web` | `deploy/docker/web.Dockerfile`（纯静态 + 可选 `/api` 反代） |
 | `argus-runner-<name>` | `runners/<name>/build/Dockerfile`（矩阵自动发现，加 Runner 不用改 workflow） |
 
-每个镜像三个 tag：`:<version>`（`v0.1.0` → `0.1.0`）、`:sha-<12>`、`:latest`；digest 写进 job summary，直接填进 Helm：
+tag 口径（W-8：不打 `:latest`）：平台镜像（server / web / mock-llm）随 `v*` tag 打
+`:<version>`（`v0.1.0` → `0.1.0`）+ `:sha-<12>`；**Runner 镜像只有 `:<runner.yaml.version>` 一个 tag**
+（`runner.yml` 发布；CI 不设镜像字节级的钉死闸，内容一致性由注册表指纹把关，execution §10）。
+digest 写进 job summary，生产直接钉进 Helm：
 
 ```yaml
 image:
-  repository: ghcr.io/ucm-system/testplane-server
+  repository: ghcr.io/ucm-system/argus-server
   digest: sha256:...
 ```
 

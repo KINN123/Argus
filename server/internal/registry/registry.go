@@ -178,6 +178,16 @@ type Options struct {
 	Logf func(format string, args ...any)
 	// AllowContentChange 仅测试使用：允许同版本不同内容（生产必须 false）。
 	AllowContentChange bool
+	// ImagePrefixMap 重写内置 Runner 镜像的**仓库前缀**（内网镜像代理场景）：
+	// key 是被替换的前缀（如 `ghcr.io/ucm-system/`），value 是替换后的前缀
+	// （如 `harbor.local/mirrors/argus/`）；命中多条时最长前缀优先。
+	// 只影响这次部署用哪个镜像，**不参与 ContentSHA**——版本钉死（K-3）的口径不变，
+	// 内网换仓库不需要 fork runner.yaml、也不需要升 version。
+	ImagePrefixMap map[string]string
+	// ImageOverrides 按 Runner 名整体指定镜像（优先级高于 ImagePrefixMap 与 runner.yaml 的
+	// image 声明）。同样不参与 ContentSHA。CI 发布的镜像名以 runner.yaml 为准，
+	// 这两个键只做部署侧改写（values / env 注入，05 §8 / execution §6.2）。
+	ImageOverrides map[string]string
 }
 
 func (o Options) withDefaults() Options {
@@ -195,6 +205,40 @@ func (o Options) withDefaults() Options {
 
 // IsBuiltin 报告该 Runner 名是否内置（deploy/clean 角色只对内置名单放行）。
 func (o Options) IsBuiltin(name string) bool { return o.withDefaults().Builtins[name] }
+
+// resolveImage 按部署侧镜像策略解析一个 Runner 的镜像引用：ImageOverrides（按名）优先，
+// 其次 ImagePrefixMap（最长前缀优先重写），都没有时保持 runner.yaml 声明的 image。
+//
+// runner.yaml 里的 image 是 **CI 发布的默认引用**（05 §8）；内网部署换仓库靠这里的两个
+// 部署选项，不动 yaml——改 yaml 既 fork 了上游，又会因指纹变化被迫升 version。
+func (r *Registry) resolveImage(spec domain.RunnerSpec) string {
+	if img, ok := r.opts.ImageOverrides[spec.Name]; ok && img != "" {
+		return img
+	}
+	if len(r.opts.ImagePrefixMap) == 0 {
+		return spec.Image
+	}
+	prefixes := make([]string, 0, len(r.opts.ImagePrefixMap))
+	for from := range r.opts.ImagePrefixMap {
+		if from != "" {
+			prefixes = append(prefixes, from)
+		}
+	}
+	// 最长前缀优先：`ghcr.io/ucm-system/argus/` 与 `ghcr.io/ucm-system/` 同时配置时，
+	// 更具体的规则赢；遍历顺序确定，同一配置两次扫描结果一致。
+	sort.Slice(prefixes, func(i, j int) bool {
+		if len(prefixes[i]) != len(prefixes[j]) {
+			return len(prefixes[i]) > len(prefixes[j])
+		}
+		return prefixes[i] < prefixes[j]
+	})
+	for _, from := range prefixes {
+		if strings.HasPrefix(spec.Image, from) {
+			return r.opts.ImagePrefixMap[from] + strings.TrimPrefix(spec.Image, from)
+		}
+	}
+	return spec.Image
+}
 
 // SyncDiff 是一次扫描的结果。
 type SyncDiff struct {
@@ -247,6 +291,7 @@ func (r *Registry) Scan(ctx context.Context, dir string) (SyncDiff, error) {
 		if err != nil {
 			return diff, err
 		}
+		rec.Spec.Image = r.resolveImage(rec.Spec)
 		if rec.Spec.Name != e.Name() {
 			return diff, &ValidationError{
 				Name: e.Name(),
@@ -440,6 +485,8 @@ func (r *Registry) registerRaw(ctx context.Context, raw []byte, builtin bool, sr
 		ContentSHA: contentSHA(raw, nil),
 		SourceFile: srcPrefix + spec.Key(),
 	}
+	// 部署侧镜像改写与 ContentSHA 无关：同 name+version 的指纹在任何部署里一致（K-3）。
+	rec.Spec.Image = r.resolveImage(rec.Spec)
 	key := spec.Key()
 
 	r.mu.RLock()

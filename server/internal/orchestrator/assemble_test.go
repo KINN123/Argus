@@ -565,3 +565,150 @@ func TestHumanDuration(t *testing.T) {
 func errAs(err error, target any) bool {
 	return errors.As(err, target)
 }
+
+// ---- 平台默认绑定：Runner 必填的 secret 变量在 Task 没给时，按同名已登记凭据引用绑定 ----
+
+// secretCatalog 的 genet-deploy / genet-clean 与真实 runner.yaml 一样声明必填的 GENET_API_KEY。
+func secretCatalog() *fakeCatalog {
+	c := catalogWithBuiltin()
+	deploy := builtin(builtinDeployName)
+	deploy.Env = map[string]domain.EnvVar{
+		"GENET_API_KEY":     {Required: true, Secret: true},
+		"AG_GENET_BASE_URL": {Required: true},
+		"ENDPOINT_API_KEY":  {Secret: true}, // 可选凭据：不自动绑定
+	}
+	deploy.Exports = []string{EnvServedURL, EnvServedModelName, EnvModelPath, EnvDeployRef}
+	c.specs[builtinDeployName+"@1.0.0"] = deploy
+	clean := builtin(builtinCleanName)
+	clean.Env = map[string]domain.EnvVar{"GENET_API_KEY": {Required: true, Secret: true}}
+	c.specs[builtinCleanName+"@1.0.0"] = clean
+	return c
+}
+
+// refLookup 是 SecretRefLookup 的假实现：refs 里有的名字才算已登记。
+func refLookup(refs map[string]SecretRefLocation) func(context.Context, string) (SecretRefLocation, bool, error) {
+	return func(_ context.Context, name string) (SecretRefLocation, bool, error) {
+		loc, ok := refs[name]
+		return loc, ok, nil
+	}
+}
+
+func secretEnvOf(t *testing.T, p *Pipeline) map[string]map[string]string {
+	t.Helper()
+	var refs []map[string]string
+	if err := json.Unmarshal(p.Task.SecretEnv, &refs); err != nil {
+		t.Fatalf("secret_env 不是 JSON 数组：%v（%s）", err, p.Task.SecretEnv)
+	}
+	out := map[string]map[string]string{}
+	for _, r := range refs {
+		out[r["name"]] = r
+	}
+	return out
+}
+
+func deployManifestNoSecrets() *Manifest {
+	return &Manifest{Task: TaskBody{
+		Name:    "demo",
+		Deploy:  &DeployManifest{Runner: builtinDeployName, Version: "1.0.0", Input: "model: Qwen3-32B\n"},
+		Runners: []RunnerInput{},
+	}}
+}
+
+func TestAssembleDefaultSecretBinding(t *testing.T) {
+	a := testAssembler(secretCatalog())
+	a.SecretRefLookup = refLookup(map[string]SecretRefLocation{
+		"GENET_API_KEY": {Namespace: "argus", SecretName: "argus-genet", Key: "api-key"},
+	})
+	a.RunnerNamespace = "argus"
+	p, err := a.Assemble(context.Background(), deployManifestNoSecrets(), "t-20261210-AAAA", "dev", nil)
+	if err != nil {
+		t.Fatalf("提交体没给 GENET_API_KEY 时应按已登记的同名凭据引用自动绑定，得到：%v", err)
+	}
+	if len(p.DefaultSecrets) != 1 || p.DefaultSecrets[0] != "GENET_API_KEY" {
+		t.Fatalf("DefaultSecrets = %v，应为 [GENET_API_KEY]", p.DefaultSecrets)
+	}
+	env := secretEnvOf(t, p)
+	if ref := env["GENET_API_KEY"]; ref["secret_ref"] != "argus-genet/api-key" || ref["source"] != SecretSourcePlatform {
+		t.Fatalf("默认绑定应落 <secret_name>/<key> 并标记 source=platform，得到 %v", ref)
+	}
+	// 可选凭据不自动绑定；非敏感必填变量（AG_GENET_BASE_URL，来自平台配置）不在提交期查。
+	if _, ok := env["ENDPOINT_API_KEY"]; ok {
+		t.Fatalf("可选凭据不应自动绑定：%v", env)
+	}
+	// tasks.manifest 保持提交原文：默认绑定不回填。
+	if strings.Contains(string(p.Task.Manifest), "argus-genet") || strings.Contains(string(p.Task.Manifest), "secret_ref") {
+		t.Fatalf("默认绑定不得改写提交原文 manifest：%s", p.Task.Manifest)
+	}
+}
+
+func TestAssembleExplicitSecretWinsOverDefault(t *testing.T) {
+	a := testAssembler(secretCatalog())
+	a.SecretRefLookup = refLookup(map[string]SecretRefLocation{
+		"GENET_API_KEY": {Namespace: "argus", SecretName: "argus-genet", Key: "api-key"},
+	})
+	a.RunnerNamespace = "argus"
+	m := deployManifestNoSecrets()
+	m.Task.Secrets = map[string]string{"GENET_API_KEY": "team-a/genet-key"}
+	p, err := a.Assemble(context.Background(), m, "t-20261210-AAAA", "dev", nil)
+	if err != nil {
+		t.Fatalf("assemble: %v", err)
+	}
+	if len(p.DefaultSecrets) != 0 {
+		t.Fatalf("显式给了 secrets 时不应有默认绑定：%v", p.DefaultSecrets)
+	}
+	if ref := secretEnvOf(t, p)["GENET_API_KEY"]; ref["secret_ref"] != "team-a/genet-key" || ref["source"] != "" {
+		t.Fatalf("显式引用应原样生效、不带 source，得到 %v", ref)
+	}
+}
+
+// 以前注入的 deploy / clean 行不查必填凭据：缺 GENET_API_KEY 要到 runner 运行才失败。
+// 现在提交时就报出来，并说明两条修法。
+func TestAssembleRequiredSecretOfInjectedRows(t *testing.T) {
+	a := testAssembler(secretCatalog()) // 没有登记任何凭据引用
+	a.RunnerNamespace = "argus"
+	_, err := a.Assemble(context.Background(), deployManifestNoSecrets(), "t-20261210-AAAA", "dev", nil)
+	var ve *domain.ValidationError
+	if !errAs(err, &ve) {
+		t.Fatalf("缺必填凭据应返回 ValidationError，得到 %v", err)
+	}
+	joined := ""
+	for _, is := range ve.Issues {
+		joined += is.Code + ":" + is.Message + "\n"
+	}
+	if !strings.Contains(joined, domain.IssueCodeSecretRequired) || !strings.Contains(joined, "GENET_API_KEY") ||
+		!strings.Contains(joined, "POST /admin/secrets") {
+		t.Fatalf("应报 SECRET_REQUIRED 并说明如何登记：%s", joined)
+	}
+
+	// 登记项在别的命名空间：Secret 只能同命名空间引用，不能硬绑（Job 会卡在 CreateContainerConfigError）。
+	a.SecretRefLookup = refLookup(map[string]SecretRefLocation{
+		"GENET_API_KEY": {Namespace: "argus-genet", SecretName: "argus-genet", Key: "api-key"},
+	})
+	_, err = a.Assemble(context.Background(), deployManifestNoSecrets(), "t-20261210-AAAA", "dev", nil)
+	if !errAs(err, &ve) {
+		t.Fatalf("登记项在别的命名空间应拒绝，得到 %v", err)
+	}
+	joined = ""
+	for _, is := range ve.Issues {
+		joined += is.Message + "\n"
+	}
+	if !strings.Contains(joined, "argus-genet") || !strings.Contains(joined, "Runner 运行在 argus") {
+		t.Fatalf("应说明命名空间不一致：%s", joined)
+	}
+
+	// 用户 runner 的必填凭据同样适用默认绑定。
+	c := secretCatalog()
+	acc := testSpec("aisbench-acc", "1.0.0", "test")
+	acc.Env = map[string]domain.EnvVar{"GENET_API_KEY": {Required: true, Secret: true}}
+	c.specs["aisbench-acc@1.0.0"] = acc
+	a = testAssembler(c)
+	a.SecretRefLookup = refLookup(map[string]SecretRefLocation{
+		"GENET_API_KEY": {Namespace: "argus", SecretName: "argus-genet", Key: "api-key"},
+	})
+	a.RunnerNamespace = "argus"
+	m := baseManifest()
+	m.Task.Runners[0].Input = `{"dataset":"/data/a"}`
+	if _, err := a.Assemble(context.Background(), m, "t-20261210-AAAA", "dev", nil); err != nil {
+		t.Fatalf("用户 runner 的必填凭据也应默认绑定：%v", err)
+	}
+}
