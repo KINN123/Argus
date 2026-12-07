@@ -6336,7 +6336,7 @@ components:
           description: 物理卡数（Genet physicalCapacity，缺省回退 K8s Σ allocatable）；-1 = 未知
         allocated:
           type: integer
-          description: 已用（Genet allocated）；-1 = 未知
+          description: 已用（Genet allocated，该表只列已占用的键——缺键回退 K8s Σ requests 并标注来源）；-1 = 未知
         schedulable:
           type: integer
           description: |
@@ -6353,7 +6353,7 @@ components:
     DeviceSources:
       type: object
       description: 各口径的取值来源。`genet_queue`（Genet 队列）| `k8s_node_allocatable` |
-        `k8s_node_allocatable_minus_requests` | `unknown`。
+        `k8s_node_allocatable_minus_requests` | `k8s_node_requests`（allocated 缺键回退，issue #241）| `unknown`。
       required: [physical, quota, allocated, schedulable]
       additionalProperties: true
       properties:

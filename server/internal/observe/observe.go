@@ -28,6 +28,7 @@ const (
 	SourceGenetQueue  = "genet_queue"
 	SourceK8sAlloc    = "k8s_node_allocatable"
 	SourceK8sMinusReq = "k8s_node_allocatable_minus_requests"
+	SourceK8sRequests = "k8s_node_requests"
 	SourceUnknown     = "unknown"
 )
 
@@ -444,6 +445,15 @@ func BuildPool(g genet.Snapshot, ks k8s.ObserveSnapshot, reserve float64, now ti
 			// Genet 没给 physical（池空 omitempty，红线 #3）→ 用 K8s 填充并标注来源。
 			dv.Physical = int(k8sPhysical[d.Type])
 			dv.Sources.Physical = SourceK8sAlloc
+		}
+		if dv.Sources.Allocated == SourceUnknown && k8sHasKey[d.Type] && ks.ClusterRequests != nil {
+			// Genet 的 allocated 表只列**已占用**的键（Volcano CRD 原样透传），池空闲时
+			// 加速卡键整个缺席——缺键在这里是 0 不是未知（issue #241：同瓦片上物理/
+			// 配额/可调度全已知、唯独已分配未知，且可调度恰由 K8s requests 推得）。
+			// 与上面 Physical 的回退对称：用 K8s Σ requests 填充并标注来源；
+			// 整张 allocated 表缺失 / queue 为 null 仍是 -1（Genet 降级 ≠ 0，红线 #1）。
+			dv.Allocated = int(ks.ClusterRequests[d.Type])
+			dv.Sources.Allocated = SourceK8sRequests
 		}
 		if !d.IsShare {
 			fillSchedulable(&dv, k8sPhysical, k8sHasKey, ks.ClusterRequests, reserve)

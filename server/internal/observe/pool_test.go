@@ -231,3 +231,23 @@ func findDevice(devices []DeviceView, key string) *DeviceView {
 	}
 	return nil
 }
+
+// issue #241：Genet 的 allocated 表只列**已占用**的键（Volcano CRD 原样透传），
+// 池空闲时加速卡键整个缺席——缺键回退 K8s Σ requests 并标注来源，不得显示为
+// 未知（—），否则同瓦片上物理/配额/可调度全已知、唯独已分配未知，容量环永不出现。
+func TestPool_AllocatedFilledFromK8sWhenIdle(t *testing.T) {
+	g := fixtureGenet()
+	g.Queue.Queue.Allocated = genet.QuantityMap{"cpu": "0", "memory": "0"} // 池空闲形态：无加速卡键
+	k := fixtureK8s()
+	pool := BuildPool(g, k, 0, time.Now()).Pool
+	asc := findDevice(pool.Devices, "huawei.com/Ascend910")
+	if asc.Allocated != 8 {
+		t.Fatalf("allocated = %d，期望 K8s Σ requests 的 8", asc.Allocated)
+	}
+	if asc.Sources.Allocated != SourceK8sRequests {
+		t.Fatalf("allocated 来源 = %q，期望 %s", asc.Sources.Allocated, SourceK8sRequests)
+	}
+	if asc.Schedulable < 0 {
+		t.Fatalf("schedulable = %d，物理 16 - 请求 8 不应为未知", asc.Schedulable)
+	}
+}
