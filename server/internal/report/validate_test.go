@@ -219,3 +219,65 @@ func TestParseExportsEnv_EmptyAndComments(t *testing.T) {
 		}
 	}
 }
+
+// ClassifyRunnerFailure（#236）：失败路径只认「存在、status=failed、标识一致、
+// error.code ∈ 附录 D」的自报码；其余一律 nil（回退 outcome 相位归因）。
+func TestClassifyRunnerFailure(t *testing.T) {
+	v := &Validator{MaxBytes: 1 << 20}
+	dir := t.TempDir()
+	one := int32(1)
+
+	failedWithCode := func() string {
+		return strings.Replace(strings.Replace(validResult2, `"status": "succeeded"`, `"status": "failed"`, 1),
+			`"metrics": [`, `"error": {"code": "VALIDATION_ERROR", "message": "第 1 行：repeat_rate 超出 [0%,100%]", "retryable": false}, "metrics": [`, 1)
+	}
+
+	// 自报附录 D 码 → 采纳（retryable 用 runner 实例值）。
+	writeOut(t, dir, "result.json", failedWithCode())
+	f := v.ClassifyRunnerFailure(context.Background(), key(), dir, &one)
+	if f == nil || f.Code != domain.CodeValidationError || f.Retryable {
+		t.Fatalf("应采纳自报 VALIDATION_ERROR，得到 %+v", f)
+	}
+	// runner 自己 error.detail 里的 exit_code（JSON → float64）被平台的 int32 值覆盖。
+	if ec, ok := f.Detail["exit_code"].(int32); !ok || ec != 1 {
+		t.Fatalf("detail 应合并 exit_code（int32 覆盖 JSON float64），得到 %#v", f.Detail["exit_code"])
+	}
+
+	// result.json 缺失 → nil（不产生 RESULT_MISSING，相位归因保持）。
+	if err := os.Remove(filepath.Join(dir, "result.json")); err != nil {
+		t.Fatal(err)
+	}
+	if f := v.ClassifyRunnerFailure(context.Background(), key(), dir, &one); f != nil {
+		t.Fatalf("缺失 result.json 应返回 nil，得到 %+v", f)
+	}
+
+	// 码不在附录 D（如中文 note）→ nil。
+	writeOut(t, dir, "result.json", strings.Replace(failedWithCode(),
+		`"code": "VALIDATION_ERROR"`, `"code": "未执行任何压测"`, 1))
+	if f := v.ClassifyRunnerFailure(context.Background(), key(), dir, &one); f != nil {
+		t.Fatalf("非枚举码应返回 nil，得到 %+v", f)
+	}
+
+	// 标识不一致（残留产物）→ nil。
+	writeOut(t, dir, "result.json", failedWithCode())
+	writeOut(t, dir, "result.json", strings.Replace(failedWithCode(), `"runner_seq": 3`, `"runner_seq": 9`, 1))
+	if f := v.ClassifyRunnerFailure(context.Background(), key(), dir, &one); f != nil {
+		t.Fatalf("标识不一致应返回 nil，得到 %+v", f)
+	}
+
+	// 自报 succeeded 但退出非零（契约矛盾）→ nil，保守回退。
+	writeOut(t, dir, "result.json", validResult2)
+	if f := v.ClassifyRunnerFailure(context.Background(), key(), dir, &one); f != nil {
+		t.Fatalf("status=succeeded 应返回 nil，得到 %+v", f)
+	}
+
+	// exit 0 / 无退出码 → nil。
+	writeOut(t, dir, "result.json", failedWithCode())
+	zero := int32(0)
+	if f := v.ClassifyRunnerFailure(context.Background(), key(), dir, &zero); f != nil {
+		t.Fatalf("exit 0 应返回 nil，得到 %+v", f)
+	}
+	if f := v.ClassifyRunnerFailure(context.Background(), key(), dir, nil); f != nil {
+		t.Fatalf("无退出码应返回 nil，得到 %+v", f)
+	}
+}

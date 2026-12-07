@@ -621,6 +621,15 @@ func (s *Scheduler) JobFinished(ctx context.Context, o ports.JobOutcome) error {
 		}
 		return s.settleCancel(ctx, k.TaskID)
 	default: // failed | timeout | unknown
+		// runner 自报失败码贯通（#236）：phase=failed 且 result.json 自报了附录 D
+		// 枚举码（ClassifyRunnerFailure 内部校验标识一致性与 status=failed）时采用，
+		// 否则照旧 failureFromOutcome——timeout / Pod 错误等相位归因不被产物内容覆盖。
+		if o.Phase == "failed" && s.validator != nil && s.cfg.StorageRoot != "" {
+			dir := s.runnerDir(k.TaskID, k.AttemptNo, k.Seq, artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name))
+			if f := s.validator.ClassifyRunnerFailure(ctx, k, dir, o.ExitCode); f != nil {
+				return s.finishFailed(ctx, k, *f, exitCode)
+			}
+		}
 		f := s.failureFromOutcome(rr, o)
 		return s.finishFailed(ctx, k, f, exitCode)
 	}

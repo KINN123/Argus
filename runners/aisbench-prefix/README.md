@@ -78,7 +78,7 @@ aisbench-prefix/
 │   ├── GSM8K.jsonl        #   题库（约 1300 行）
 │   └── VENDORED.md        #   来源 commit、blob 校验表、14 条本地改动
 ├── tests/
-│   ├── smoke.sh           # 离线冒烟（**唯一入口**，14 组断言 90 项，含多组输入用例）
+│   ├── smoke.sh           # 离线冒烟（**唯一入口**，14 组断言 96 项，含多组输入用例）
 │   ├── Dockerfile.stub    # 冒烟镜像（不进发布矩阵）
 │   ├── stub_aisbench.py   # 假 ais_bench（读模型配置、打印可解析的汇总表、推流量）
 │   ├── mock_endpoint.py   # 假服务端（/v1/models、/metrics 累计计数器、/__sim__/traffic）

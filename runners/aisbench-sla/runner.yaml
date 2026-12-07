@@ -1,11 +1,14 @@
 name: aisbench-sla
-version: 0.8.1
+version: 0.8.2
 display_name: AISBench 前缀缓存 SLA 搜索
 description: |
   用前缀缓存 SLA 搜索找出「满足延迟约束的最大并发」与「最高输出吞吐」。
   预检（并发=1）→ 指数阶梯（×2）→ 二分收敛，每条 SLA 约束是「指标.统计量:阈值」，多条 AND 生效；
   逐点写 ais_bench 配置并调用 ais_bench 压测，命中率按目标服务 /metrics 快照差分给出（只作证据，不参与判定）。
   只回答「这套服务在给定负载形态下能扛到几并发、吞吐多少」；是否达标由下游消费指标判断。
+
+  0.8.2 修 `hard_fail()` 形参错位（issue #237，同 aisbench-prefix 0.2.8）：error.code
+  此前落成中文 note；顺带把 run.sh 里滞留的 VERSION 串（0.8.0）对齐到实际版本。
 
   0.8.1 参数说明重写为白话（repeat_rate 三种写法列全、work_path/tolerance/max_bisect 去行话，
   issue #233 跟进），行为与镜像内容不变。
@@ -50,7 +53,7 @@ input_format: jsonl
 # 只有一种发布镜像：build/Dockerfile（FROM 官方 ais_bench 基础镜像，自带 ais_bench 3.1.20260330）。
 # stub 只用于离线冒烟（tests/Dockerfile.stub，不进发布矩阵），构建上下文都是 **Runner 目录**。
 # 0.4.0：密钥只走 env、sla_max_concurrency 需实测并发达标、指标名不再编码统计量/单位。
-image: ghcr.io/ucm-system/argus-runner-aisbench-sla:0.8.1
+image: ghcr.io/ucm-system/argus-runner-aisbench-sla:0.8.2
 
 resources:
   cpu: "2"

@@ -151,6 +151,56 @@ func (v *Validator) ValidateRunnerOutput(ctx context.Context, k domain.RunnerKey
 	return v.classifyNonzero(k, exitCode, &res)
 }
 
+// ClassifyRunnerFailure 是失败路径的轻量归类入口（#236）：
+// result.json 存在且可解析、status=failed、标识与执行记录一致、error.code ∈ 附录 D
+// 时，返回 runner 自报的 Failure（detail 合并 exit_code / 标识）；**其余一律返回
+// nil**——包括文件缺失 / 超限 / 非法 JSON / 码不在枚举内。失败路径不做三选一
+// 存在性与 schema 校验（那是 ValidateRunnerOutput 的事）：「跑挂了、压根没写产物」
+// 的 RESULT_MISSING / RESULT_INVALID 语义与超时 / 容器错误的相位归因不能互相覆盖。
+func (v *Validator) ClassifyRunnerFailure(ctx context.Context, k domain.RunnerKey,
+	outputDir string, exitCode *int32) *domain.Failure {
+
+	if exitCode == nil || *exitCode == 0 {
+		return nil
+	}
+	var size int64
+	if !isNotDir(outputDir) {
+		if info, err := os.Stat(filepath.Join(outputDir, "result.json")); err == nil && !info.IsDir() {
+			size = info.Size()
+		}
+	}
+	if size <= 0 { // 缺失或 0 字节：无可归类内容
+		return nil
+	}
+	if v.MaxBytes > 0 && size > v.MaxBytes {
+		return nil // 超限不读，交给成功路径的全量校验或相位归因
+	}
+	data, err := os.ReadFile(filepath.Join(outputDir, "result.json"))
+	if err != nil || !utf8.Valid(data) {
+		return nil
+	}
+	var res Result
+	if err := json.Unmarshal(data, &res); err != nil {
+		return nil
+	}
+	// 标识不一致 = 残留产物，自报码不可信 → 回退相位归因。
+	if res.TaskID != k.TaskID || res.AttemptNo != k.AttemptNo || res.RunnerSeq != k.Seq {
+		return nil
+	}
+	// runner 自报 succeeded 却退出非零：契约矛盾，保守走相位归因（不采纳自报码）。
+	if res.Status != ResultStatusFailed {
+		return nil
+	}
+	if res.Error == nil || res.Error.Code == "" || !domain.KnownCode(res.Error.Code) {
+		return nil
+	}
+	f := *res.Error
+	f.Detail = mergeDetail(f.Detail, map[string]any{
+		"exit_code": *exitCode, "task_id": k.TaskID, "attempt_no": k.AttemptNo, "seq": k.Seq,
+	})
+	return &f
+}
+
 // classifyNonzero 非零退出的失败归类（C-7.1 第 6 条）：result.json 的 error.code 属
 // 附录 D → 用该码 + 实例 retryable；否则回退 RUNNER_NONZERO_EXIT。
 func (v *Validator) classifyNonzero(k domain.RunnerKey, exitCode *int32, res *Result) *domain.Failure {

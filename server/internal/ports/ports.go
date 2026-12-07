@@ -209,6 +209,11 @@ const (
 // RUNNER_NONZERO_EXIT / EXPORT_INVALID ...）。
 type ResultValidator interface {
 	ValidateRunnerOutput(ctx context.Context, k domain.RunnerKey, role, outputDir string, exitCode *int32) *domain.Failure
+	// ClassifyRunnerFailure 是失败路径的轻量归类（#236）：result.json 存在且
+	// status=failed、error.code ∈ 附录 D、标识与执行记录一致时，返回 runner
+	// 自报的 Failure（detail 合并 exit_code 等）；其余一律返回 nil，调用方照旧
+	// 按 outcome 相位归因（timeout / Pod 错误等不被产物内容覆盖）。
+	ClassifyRunnerFailure(ctx context.Context, k domain.RunnerKey, outputDir string, exitCode *int32) *domain.Failure
 }
 
 // ReportWriter 生成 Task 终态后的 report.json / report.md / metadata.json /

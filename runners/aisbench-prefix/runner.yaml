@@ -1,10 +1,16 @@
 name: aisbench-prefix
-version: 0.2.7
+version: 0.2.8
 display_name: AISBench 前缀缓存性能测量
 description: |
   用 AISBench（ais_bench）压被测推理服务，量**前缀缓存场景**下的延迟与吞吐，并按目标服务
   /metrics 的 vllm:prefix_cache_* 计数器差分给出命中率。封装外部仓库
   aisbench_auto_tools_prefix（vendored 在 tool/，来源 commit 与逐条本地改动见 tool/VENDORED.md）。
+
+  0.2.8 修 `hard_fail()` 形参错位（issue #237）：函数体声明 (message, note, code,
+  retryable) 而带码调用点按 (message, code, note, retryable) 传参，error.code 落成
+  中文提示语（ENDPOINT_UNREACHABLE / VALIDATION_ERROR 被平台拒收后吞成
+  RUNNER_NONZERO_EXIT）。冒烟新增两断言：服务不可达 → ENDPOINT_UNREACHABLE、
+  工具 exit 2 → VALIDATION_ERROR。配合服务端 #236（失败码贯通）一起生效。
 
   0.2.7 修 `repeat_rate` 的口径与坏参数的报错方式（issue #233）：裸百分数 `90` 现在合法
   （= `90%`——比率 >1 没有别的含义，此前会在**每个并发点**各炸一次裸 traceback、全部跑完
@@ -97,7 +103,7 @@ input_format: jsonl
 # 直接 FROM 它过不了 release.yml 的双架构清单校验，所以这里按上游 docker/ubuntu/Dockerfile 的思路
 # 自己打：python:3.10-slim（多架构）+ `pip install ais-bench-benchmark==3.1.20260630`。
 # 本 Runner 只用 ais_bench 的 API 压测路径（HTTP 打被测服务），不需要镜像里的 NPU/CANN 栈。
-image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.7
+image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.8
 
 resources:
   cpu: "2"

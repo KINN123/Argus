@@ -17,7 +17,9 @@
 #   D 单点失败：ais_bench 崩 → 不再被 tee 吞掉（pipefail）；其余点仍算数
 #   E 超时：run_timeout 触发 → RUNNER_TIMEOUT
 #   F 参数错误：缺/空 concurrency、未声明字段、repeat_rate 超界 → exit 2 + VALIDATION_ERROR；
-#     repeat_rate 裸百分数 "90"（issue #233）照常出数
+#     repeat_rate 裸百分数 "90"（issue #233）照常出数；
+#     issue #237：工具 exit 2 → error.code=VALIDATION_ERROR、服务不可达 →
+#     ENDPOINT_UNREACHABLE（hard_fail 的 code/note 曾互换，落成中文提示语）
 #   G 凭据零泄漏：产物目录与 work_path 里 grep 不到明文 key
 #   H result.json 结构合法（装了 pyyaml+jsonschema 时按 openapi Result 校验）
 # =============================================================================
@@ -467,6 +469,24 @@ run_prefix "repeat-bare" "$(base_params 1 ',"repeat_rate":"90"')"
 if [ "${CASE_RC}" -eq 0 ]; then ok "repeat_rate=\"90\"（裸百分数）→ exit 0"; else bad "exit ${CASE_RC}（期望 0）"; tail -20 "${CASE_OUT}/stdout.log"; fi
 find "${CASE_OUT}/prefix_out/datasets" -iname '*repeatrate0.9*' | grep -q . \
     && ok "数据集文件名记 RepeatRate0.9（90 → 0.9 归一）" || bad "数据集文件名没体现 0.9 归一"
+# issue #237：hard_fail 的 code/note 曾互换（error.code 落成中文提示语，平台
+# KnownCode 拒收后吞成 RUNNER_NONZERO_EXIT）。两条带码失败路径各断言一次。
+# ① 工具退出码 2 → VALIDATION_ERROR（length_mean 单给，工具入口拒收）
+run_prefix "tool-exit2-code" "$(base_params 1 ',"length_mean":128')"
+# hard_fail 收口恒 exit 1（exit 2 只属于 param_error 的提交期拒绝路径）
+[ "${CASE_RC}" -eq 1 ] && ok "工具 exit 2 → hard_fail exit 1" || bad "exit ${CASE_RC}（期望 1）"
+[ "$(jqa "${CASE_OUT}/result.json" error.code)" = "VALIDATION_ERROR" ] \
+    && ok "error.code=VALIDATION_ERROR（不是中文提示语）" || bad "error.code=$(jqa "${CASE_OUT}/result.json" error.code 2>/dev/null)"
+[ "$(jqa "${CASE_OUT}/result.json" error.retryable)" = "False" ] \
+    && ok "VALIDATION_ERROR retryable=false" || bad "retryable=$(jqa "${CASE_OUT}/result.json" error.retryable 2>/dev/null)"
+# ② 被测服务不可达 → ENDPOINT_UNREACHABLE（死端口：connect 立刻 refused，
+# 12 次 × 5s 间隔约 1 分钟；retryable=true 与附录 D 一致）
+run_prefix "unreachable-code" "$(base_params 1)" AG_SERVED_URL="http://127.0.0.1:1/v1"
+[ "${CASE_RC}" -eq 1 ] && ok "服务不可达 → exit 1" || bad "exit ${CASE_RC}（期望 1）"
+[ "$(jqa "${CASE_OUT}/result.json" error.code)" = "ENDPOINT_UNREACHABLE" ] \
+    && ok "error.code=ENDPOINT_UNREACHABLE（不是中文提示语）" || bad "error.code=$(jqa "${CASE_OUT}/result.json" error.code 2>/dev/null)"
+[ "$(jqa "${CASE_OUT}/result.json" error.retryable)" = "True" ] \
+    && ok "ENDPOINT_UNREACHABLE retryable=true" || bad "retryable=$(jqa "${CASE_OUT}/result.json" error.retryable 2>/dev/null)"
 # 公共参数缺失也要**提前**报，而不是让 ais_bench 跑完压测才在汇总阶段炸（kind 实测）
 run_prefix "no-model-path" "$(base_params 1)" AG_MODEL_PATH= AGP_MODEL_PATH=
 [ "${CASE_RC}" -eq 2 ] && ok "缺 AG_MODEL_PATH → exit 2（提前拦，不烧压测时间）" || bad "exit ${CASE_RC}（期望 2）"

@@ -35,7 +35,7 @@
 # =============================================================================
 set -uo pipefail   # 不用 -e：任何一步失败也要把 result.json 写出来（§5.9）
 
-VERSION="0.2.7"
+VERSION="0.2.8"
 # 自身位置：镜像里是 /runner，仓库里直接跑就是 runners/aisbench-prefix——两种情况同构。
 SELF="${BASH_SOURCE[0]}"
 command -v readlink >/dev/null 2>&1 && SELF="$(readlink -f "${SELF}" 2>/dev/null || printf '%s' "${SELF}")"
@@ -157,10 +157,14 @@ param_error() {
 }
 
 # 运行期硬失败（不可写、目标不可达、全部点失败等）：exit 1 + 码表里的码
+# 形参约定 (message, code, note, retryable)——issue #237：此前函数体声明的是
+# (message, note, code, retryable)，带码调用点全按新约定传参，code/note 互换导致
+# result.json 的 error.code 落成中文提示语（ENDPOINT_UNREACHABLE/VALIDATION_ERROR
+# 被平台 KnownCode 拒收后吞成 RUNNER_NONZERO_EXIT）。
 hard_fail() {
   local message="$1"
-  local note="${2:-}"
-  local code="${3:-RUNNER_NONZERO_EXIT}"
+  local code="${2:-RUNNER_NONZERO_EXIT}"
+  local note="${3:-}"
   local retryable="${4:-false}"
   log "失败：${message}"
   AG_STATUS=failed AG_CODE="${code}" AG_REASON="${message}" \

@@ -55,7 +55,7 @@
 # =============================================================================
 set -uo pipefail   # 不用 -e：任何一步失败也要把 result.json 写出来（§5.9）
 
-VERSION="0.8.0"
+VERSION="0.8.2"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 LOG_DIR="${OUT}/logs"
 RAW_DIR="${OUT}/raw"
@@ -582,10 +582,11 @@ param_error() {
 # 运行期硬失败出口（work_path 不可写、摘要损坏等）：写 result.json 后退出 1。
 # 这些都不是参数错误（参数本身合法），所以退出码用 1、code 用 RUNNER_NONZERO_EXIT。
 # 可选第 3/4 参：平台码表里的 code 与 retryable（如 ENDPOINT_UNREACHABLE → retryable=true）。
+# 形参约定 (message, code, note, retryable)——issue #237（同 aisbench-prefix）。
 hard_fail() {
   local message="$1"
-  local note="${2:-}"
-  local code="${3:-RUNNER_NONZERO_EXIT}"
+  local code="${2:-RUNNER_NONZERO_EXIT}"
+  local note="${3:-}"
   local retryable="${4:-false}"
   log "失败：${message}"
   AG_STATUS=failed AG_CODE="${code}" AG_REASON="${message}" \
@@ -802,11 +803,11 @@ if [ ! -d "${WORK_PATH}" ]; then
 fi
 if [ ! -d "${WORK_PATH}" ]; then
   hard_fail "work_path 不可写：${WORK_PATH}（目录不存在且无法创建）。容器内请用 /tmp 下的路径，例如 /tmp/aisbench-ws —— 平台 Job 的根文件系统只读，/benchmark 之类不可写" \
-    "未执行任何压测；改 work_path 后重跑"
+    "" "未执行任何压测；改 work_path 后重跑"
 fi
 if ! { : > "${WORK_PATH}/.argus-write-probe" 2>/dev/null; }; then
   hard_fail "work_path 不可写：${WORK_PATH}（目录存在但不可写）。容器内请用 /tmp 下的路径，例如 /tmp/aisbench-ws" \
-    "未执行任何压测；改 work_path 后重跑"
+    "" "未执行任何压测；改 work_path 后重跑"
 fi
 rm -f "${WORK_PATH}/.argus-write-probe" 2>/dev/null || true
 
@@ -938,7 +939,7 @@ sys.exit(1)
 PYPROBE
 then
   hard_fail "被测服务不可达：${TARGET}（约 3 分钟内 12 次 TCP 连接都失败）。若 precheck 是通过的，说明是集群网络还没就绪或 NetworkPolicy 没放行被测端口" \
-    "" "ENDPOINT_UNREACHABLE" "true"
+    "ENDPOINT_UNREACHABLE" "" "true"
 fi
 printf '[%s] 命令：%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(mask_argv "${CMD[@]}")" >> "${LOG}"
 if [ -n "${ENDPOINT_API_KEY:-}" ]; then
