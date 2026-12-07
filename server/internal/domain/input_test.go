@@ -170,3 +170,29 @@ func TestReleaseName(t *testing.T) {
 		t.Error("不同 attempt 必须派生不同 release（fresh deploy，§7.8）")
 	}
 }
+
+// issue #238：数值/布尔给了 string 参数时，TYPE_MISMATCH 消息要带可操作提示。
+func TestValidateJSONLInputTypeMismatchHint(t *testing.T) {
+	params := []Param{
+		{Name: "repeat_rate", Type: "string", Required: true},
+		{Name: "flag", Type: "string"},
+	}
+	raw := `{"repeat_rate":90}` + "\n" + `{"repeat_rate":"0.9","flag":true}`
+	issues := ValidateJSONLInput(raw, params)
+	if len(issues) != 2 {
+		t.Fatalf("issues = %v，期望 2 条", issues)
+	}
+	for _, issue := range issues {
+		if issue.Code != IssueCodeTypeMismatch {
+			t.Fatalf("code = %s，期望 TYPE_MISMATCH", issue.Code)
+		}
+		if !strings.Contains(issue.Message, "声明为 string") || !strings.Contains(issue.Message, "加引号") {
+			t.Errorf("message 缺可操作提示：%s", issue.Message)
+		}
+	}
+	// 反向：string 参数给字符串值不报（hint 只该出现在数值/布尔给 string 的场景）。
+	issues = ValidateJSONLInput(`{"repeat_rate":"90","flag":"on"}`, params)
+	if len(issues) != 0 {
+		t.Fatalf("合法字符串不应报：%v", issues)
+	}
+}

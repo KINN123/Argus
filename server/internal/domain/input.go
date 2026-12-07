@@ -141,8 +141,14 @@ func ValidateJSONLInput(raw string, params []Param) []ValidationIssue {
 			typeOK := got == p.Type ||
 				(p.Type == "number" && got == "integer")
 			if !typeOK {
-				add(lineNo, IssueCodeTypeMismatch, name,
-					"第 %d 行字段 %q 类型为 %s，声明为 %s", lineNo, name, got, p.Type)
+				// issue #238：最常踩的是「值本身是数值/布尔，但参数声明为 string」
+				// （如 repeat_rate 写成裸数字 90）。只说「声明为 string」用户不知道
+				// 怎么改，补一句可操作提示。
+				msg := fmt.Sprintf("第 %d 行字段 %q 类型为 %s，声明为 %s", lineNo, name, got, p.Type)
+				if p.Type == "string" && (got == "number" || got == "integer" || got == "boolean") {
+					msg += "；该参数声明为字符串，请把值加引号写成字符串（如 \"90\"）"
+				}
+				add(lineNo, IssueCodeTypeMismatch, name, "%s", msg)
 			}
 		}
 	}
