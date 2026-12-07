@@ -5616,6 +5616,13 @@ components:
           description: '`true` 时提交期校验该字段必须存在（否则 400 `VALIDATION_ERROR`，issues 带行号）'
         default:
           description: 文档语义默认值（平台不注入；由 Runner 自行处理缺省）
+        example:
+          type: string
+          description: |
+            文档语义示例值（来自 runner.yaml `parameters[].example`；平台不校验、不注入）。
+            标量原样为文本（`"90%"`、`"128"`），数组/对象转紧凑 JSON 文本（`"[8,16,32]"`）——
+            前端用作输入框 placeholder。
+          example: "90%"
         minimum:
           description: 文档语义（范围归 Runner，平台不校验）
         enum_source:

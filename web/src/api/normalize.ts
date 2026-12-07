@@ -55,6 +55,7 @@ export function normalizeRunner(raw: unknown): Runner {
         type: String(decl?.['type'] ?? 'string'),
         required: decl?.['required'] === true,
         default: decl?.['default'],
+        example: decl?.['example'] == null ? undefined : String(decl['example']),
         description: String(decl?.['description'] ?? '').trim(),
       }))
 

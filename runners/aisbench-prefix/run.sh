@@ -35,7 +35,7 @@
 # =============================================================================
 set -uo pipefail   # 不用 -e：任何一步失败也要把 result.json 写出来（§5.9）
 
-VERSION="0.2.6"
+VERSION="0.2.7"
 # 自身位置：镜像里是 /runner，仓库里直接跑就是 runners/aisbench-prefix——两种情况同构。
 SELF="${BASH_SOURCE[0]}"
 command -v readlink >/dev/null 2>&1 && SELF="$(readlink -f "${SELF}" 2>/dev/null || printf '%s' "${SELF}")"
@@ -64,6 +64,9 @@ STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 START_EPOCH="$(date +%s)"
 
 is_uint() { case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
+# 正整数（issue #233：input_len/prefix_num/dp 等口径字段声明的是正整数，0 要在开跑前
+# 拒绝——prefix_num=0 会在工具里除零，0 长度口径只会跑出无意义的实验）
+is_pos() { is_uint "$1" && [ "$1" -ge 1 ]; }
 num_or() { if is_uint "$1"; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
 is_num() { case "$1" in ''|*[!0-9.]|*.*.*) return 1 ;; *) return 0 ;; esac; }
 # 「一行一个值」→ JSON 数组：metrics 端点里有 : / ? = &，用 JSON 交给工具比逗号拼接稳。
@@ -83,6 +86,7 @@ usage() {
 
 每组必填（0.2.6 起**无默认值**，缺了直接拒绝——默认值会把「忘了填」掩盖成口径错误的实验）:
   concurrency input_len output_len data_num request_rate repeat_rate prefix_num prefix_test
+  （repeat_rate 形如 "90%"、"90"——裸百分数——或 0.9；超界/写错在开跑前就拒绝，带行号）
 其余有默认：seed 缺省 0（纯随机，不可复现）；work_path 缺省 /tmp/prefix-ws；
   dataset_type 缺省 prefix_cache；dp 缺省 1；seed_per_point 缺省 true。
 例（4 组不同输入长度的对比实验）:
@@ -316,12 +320,38 @@ length_mean length_std length_min length_max""".split())
 
 # 负载口径必填（0.2.6 起，无默认值）。在拆组时就把关：缺参的错误**不该等** 3 分钟
 # 可达性预检跑完才暴露。缺省值只保留给非口径参数（seed=0 纯随机、work_path=/tmp/prefix-ws）。
+# issue #233：concurrency（含空数组）与 repeat_rate 的语义校验也在这里前置——
+# 本函数是所有输入的**权威预检门**（parse_params_file 只对已过本门的组文件再解析）。
 REQUIRED = {"concurrency", "input_len", "output_len", "data_num", "request_rate",
             "repeat_rate", "prefix_num", "prefix_test"}
 
 
 def scalar(value):
     return isinstance(value, (str, int, float, bool))
+
+
+def fail(lineno, message):
+    print(f"输入第 {lineno} 行：{message}", file=sys.stderr)
+    raise SystemExit(2)
+
+
+def check_repeat_rate(value, lineno):
+    # 与 tool/generate_dataset.py 的 parse_prefix_ratio 同一口径（issue #233）：
+    # "90%"、"0.9"、"90"（裸百分数）都合法；超界/写错在这里给带行号的一句话报错，
+    # 而不是等预检之后每个并发点各炸一次裸 traceback。
+    # 消息里含字面 %（"90%"、[0%,100%]），必须用 f-string——%-格式化会把 %、 当格式符炸掉。
+    text = str(value).strip()
+    try:
+        if text.endswith("%"):
+            v = float(text[:-1]) / 100.0
+        else:
+            v = float(text)
+            if v > 1.0:
+                v /= 100.0
+    except ValueError:
+        fail(lineno, f'repeat_rate 形如 "90%"、"90"（裸百分数）或 0.9，收到：{text}')
+    if not (0.0 <= v <= 1.0):
+        fail(lineno, f"repeat_rate 超出 [0%,100%]，收到：{text}")
 
 
 src, outdir = sys.argv[1], sys.argv[2]
@@ -348,8 +378,12 @@ with open(src, "r", encoding="utf-8") as handle:
             if key not in KNOWN:
                 print("输入第 %d 行含未声明字段：%s" % (lineno, key), file=sys.stderr)
                 raise SystemExit(2)
+            if key == "repeat_rate":
+                check_repeat_rate(value, lineno)
             if key in ("concurrency", "pods", "metrics_info"):
                 items = value if isinstance(value, list) else [value]
+                if key == "concurrency" and len(items) == 0:
+                    fail(lineno, "concurrency 不能为空数组（至少给一个并发点，形如 [8,16,32]）")
                 for item in items:
                     if not scalar(item):
                         print("输入第 %d 行：%s 的每一项必须是标量" % (lineno, key), file=sys.stderr)
@@ -423,17 +457,17 @@ prepare_group() {
   # 应用——缺省会带着**空路径**撞进下面的 hard_fail，报错文案里路径位置是空的，用户被迫每次手填）
   WORK_PATH="${WORK_PATH:-/tmp/prefix-ws}"
 
-  is_uint "${INPUT_LEN}"  || param_error "g=${G} input_len 必须是正整数"
-  is_uint "${OUTPUT_LEN}" || param_error "g=${G} output_len 必须是正整数"
-  is_uint "${DATA_NUM}"   || param_error "g=${G} data_num 必须是正整数"
+  is_pos  "${INPUT_LEN}"  || param_error "g=${G} input_len 必须是正整数（≥1）"
+  is_pos  "${OUTPUT_LEN}" || param_error "g=${G} output_len 必须是正整数（≥1）"
+  is_pos  "${DATA_NUM}"   || param_error "g=${G} data_num 必须是正整数（≥1）"
   is_uint "${SEED}"       || param_error "g=${G} seed 必须是非负整数（0=不固定，不可复现）"
-  is_uint "${DP}"         || param_error "g=${G} dp 必须是正整数"
-  is_uint "${PREFIX_NUM}" || param_error "g=${G} prefix_num 必须是正整数"
-  is_uint "${REPEAT}"     || param_error "g=${G} repeat 必须是正整数"
-  is_uint "${NPU_NUM}"    || param_error "g=${G} npu_num 必须是正整数"
+  is_pos  "${DP}"         || param_error "g=${G} dp 必须是正整数（≥1）"
+  is_pos  "${PREFIX_NUM}" || param_error "g=${G} prefix_num 必须是正整数（≥1，0 会在数据集生成时除零）"
+  is_pos  "${REPEAT}"     || param_error "g=${G} repeat 必须是正整数（≥1）"
+  is_pos  "${NPU_NUM}"    || param_error "g=${G} npu_num 必须是正整数（≥1）"
   is_num  "${REQUEST_RATE}" || param_error "g=${G} request_rate 必须是非负数（0=不限速）"
   is_num  "${RUN_TIMEOUT}"  || param_error "g=${G} run_timeout 必须是非负数（秒，0=不限）"
-  for c in "${CONCURRENCY_LIST[@]}"; do is_uint "${c}" || param_error "g=${G} concurrency 的每一项必须是正整数，收到：${c}"; done
+  for c in "${CONCURRENCY_LIST[@]}"; do is_pos "${c}" || param_error "g=${G} concurrency 的每一项必须是正整数（≥1），收到：${c}"; done
   # 组内去重：同组重复并发值会共用同一个点目录（g${G}-c${C}）→ 结论串台。
   # 跨组重复是**合法的**（不同组 = 不同实验），不再全局去重——那正是多组输入被
   # 吞掉的根因（2026-11-30 用户反馈）。
@@ -453,7 +487,7 @@ prepare_group() {
     case "${!flag}" in true|false) ;; *) param_error "g=${G} ${flag} 只能是 true 或 false（收到 ${!flag}）" ;; esac
   done
   case "${REPEAT_RATE}" in
-    *[!0-9.%]*|"") param_error "g=${G} repeat_rate 形如 \"90%\" 或 0.9，收到：${REPEAT_RATE}" ;;
+    *[!0-9.%]*|"") param_error "g=${G} repeat_rate 形如 \"90%\"、\"90\"（裸百分数）或 0.9，收到：${REPEAT_RATE}" ;;
   esac
   # metrics_info：每项要么是 http(s):// 开头的完整 URL，要么是 host:port（工具会补 /metrics）。
   # 首尾空白容忍（用户常从告警/文档里连空格一起拷），**中间**有空白直接拒。

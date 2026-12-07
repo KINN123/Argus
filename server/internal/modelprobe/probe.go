@@ -8,7 +8,9 @@
 //
 // 与 storage-smoke（deploy/k8s/storage-smoke-job.yaml）同一套安全上下文：restricted
 // PSA 下非 root、drop ALL、seccomp RuntimeDefault。探针 Job **不带** `argus.io/managed`
-// label —— GC 只回收 managed 对象，探针靠 ttlSecondsAfterFinished 自清（gc.go §6.3）。
+// label —— GC 只把 managed 对象当 runner 孤儿回收（会把运行中的探针抢删）；自清靠
+// ttlSecondsAfterFinished（gc.go §6.3）+ 读完日志删 Job，而 executor.CollectGarbage
+// 按 `argus.io/component=model-probe` 对**终态遗留**做兜底清扫（TTL/级联失灵时）。
 package modelprobe
 
 import (

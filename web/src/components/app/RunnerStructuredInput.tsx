@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { CircleHelp, Plus, Trash2 } from 'lucide-react'
+import * as PopoverPrimitive from '@radix-ui/react-popover'
 import {
   isInteger,
   isLosslessNumber,
@@ -11,8 +12,8 @@ import {
 import type { RunnerParameter } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Input, Label, Select, Textarea } from '@/components/ui/input'
+import { MarkdownView } from '@/components/ui/markdown-view'
 import { Table, TableWrap, TBody, TD, TH, THead, TR } from '@/components/ui/table'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/shadcn/tooltip'
 import type { InputIssue } from '@/lib/input-validate'
 import {
   addJsonlRecord,
@@ -202,6 +203,7 @@ export function RunnerStructuredInput({
           options={modelOptions}
           custom={customModels[key] ?? (current !== '' && !modelOptions.includes(current))}
           invalid={Boolean(error)}
+          placeholder={param.example}
           onCustomChange={(custom) => {
             setCustomModels((previous) => ({ ...previous, [key]: custom }))
             if (!custom && current && !modelOptions.includes(current)) writeField(record, param, '')
@@ -236,7 +238,7 @@ export function RunnerStructuredInput({
         type={param.type === 'integer' || param.type === 'number' ? 'number' : 'text'}
         step={param.type === 'integer' ? 1 : param.type === 'number' ? 'any' : undefined}
         value={current}
-        placeholder={param.type === 'array' ? '["…"]' : param.type === 'object' ? '{"…"}' : param.default == null ? '' : `缺省 ${formatDefault(param.default)}`}
+        placeholder={param.type === 'array' ? (param.example ?? '["…"]') : param.type === 'object' ? (param.example ?? '{"…"}') : paramPlaceholder(param)}
         className={param.type === 'object' || param.type === 'array' ? 'font-mono text-xs' : undefined}
         onChange={(event) => writeField(record, param, event.target.value)}
       />
@@ -292,7 +294,6 @@ export function RunnerStructuredInput({
   )
 
   return (
-    <TooltipProvider delayDuration={150}>
     <div
       className={cn('overflow-hidden rounded-lg border border-line bg-surface', layout === 'table' && 'flex min-h-0 flex-1 flex-col')}
       data-testid={testId}
@@ -387,6 +388,7 @@ export function RunnerStructuredInput({
                 options={modelOptions}
                 custom={customModels[key] ?? (current !== '' && !modelOptions.includes(current))}
                 invalid={Boolean(error)}
+                placeholder={param.example}
                 onCustomChange={(custom) => {
                   setCustomModels((previous) => ({ ...previous, [key]: custom }))
                   if (!custom && current && !modelOptions.includes(current)) writeField(selected, param, '')
@@ -418,7 +420,7 @@ export function RunnerStructuredInput({
                 value={current}
                 rows={2}
                 className="min-h-14 resize-y font-mono text-xs leading-[20px]"
-                placeholder={param.type === 'array' ? '["value"]' : '{"key":"value"}'}
+                placeholder={param.type === 'array' ? (param.example ?? '["value"]') : (param.example ?? '{"key":"value"}')}
                 onChange={(event) => writeField(selected, param, event.target.value)}
                 spellCheck={false}
               />
@@ -431,7 +433,7 @@ export function RunnerStructuredInput({
                 type={param.type === 'integer' || param.type === 'number' ? 'number' : 'text'}
                 step={param.type === 'integer' ? 1 : param.type === 'number' ? 'any' : undefined}
                 value={current}
-                placeholder={param.default == null ? '' : `缺省 ${formatDefault(param.default)}`}
+                placeholder={paramPlaceholder(param)}
                 onChange={(event) => writeField(selected, param, event.target.value)}
               />
             )
@@ -488,30 +490,42 @@ export function RunnerStructuredInput({
       </div>
       )}
     </div>
-    </TooltipProvider>
   )
 }
 
 function ParamHelp({ name, text }: { name: string; text: string }) {
+  // 说明是整段 markdown，塞进反色单行 tooltip（黑底）既难看又截行——用浅色 Popover
+  // 面板（点击开合，读长文稳定），与下拉浮层同一套 surface 视觉。
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          aria-label={`查看参数 ${name} 说明`}
-          className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-fg-3 outline-none transition-colors hover:bg-line-soft hover:text-fg focus-visible:ring-2 focus-visible:ring-ring/50"
+    <PopoverPrimitive.Root>
+      <PopoverPrimitive.Trigger
+        type="button"
+        aria-label={`查看参数 ${name} 说明`}
+        className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-fg-3 outline-none transition-colors hover:bg-line-soft hover:text-fg focus-visible:ring-2 focus-visible:ring-ring/50"
+      >
+        <CircleHelp className="size-3.5" aria-hidden />
+      </PopoverPrimitive.Trigger>
+      <PopoverPrimitive.Portal>
+        <PopoverPrimitive.Content
+          side="top"
+          align="start"
+          sideOffset={6}
+          data-testid="param-help-popover"
+          className="z-50 w-96 max-w-[calc(100vw-2rem)] animate-fade-in rounded-md border border-line bg-surface p-3 shadow-md"
         >
-          <CircleHelp className="size-3.5" aria-hidden />
-        </button>
-      </TooltipTrigger>
-      <TooltipContent side="top" align="start" sideOffset={6} className="max-w-sm whitespace-pre-wrap leading-[18px]">
-        {text || 'Runner 未提供参数说明'}
-      </TooltipContent>
-    </Tooltip>
+          <div className="mb-1.5 font-mono text-2xs text-fg-3">{name}</div>
+          {text ? (
+            <MarkdownView compact source={text} />
+          ) : (
+            <p className="text-xs leading-[18px] text-fg-3">Runner 未提供参数说明</p>
+          )}
+        </PopoverPrimitive.Content>
+      </PopoverPrimitive.Portal>
+    </PopoverPrimitive.Root>
   )
 }
 
-/** 参数名与控件同行；说明通过问号 Tooltip 展示，错误才占额外一行。 */
+/** 参数名与控件同行；说明通过问号 Popover 展示，错误才占额外一行。 */
 function CompactParamField({
   id,
   name,
@@ -571,6 +585,7 @@ function ModelValueInput({
   options,
   custom,
   invalid,
+  placeholder,
   onCustomChange,
   onChange,
 }: {
@@ -581,6 +596,7 @@ function ModelValueInput({
   options: string[]
   custom: boolean
   invalid: boolean
+  placeholder?: string
   onCustomChange: (custom: boolean) => void
   onChange: (value: string) => void
 }) {
@@ -618,6 +634,7 @@ function ModelValueInput({
           aria-label={label ?? name}
           aria-invalid={invalid || undefined}
           value={value}
+          placeholder={placeholder}
           onChange={(event) => onChange(event.target.value)}
         />
       ) : null}
@@ -654,9 +671,20 @@ function validateFieldDraft(param: RunnerParameter, raw: string): string | undef
 }
 
 function parameterHint(param: RunnerParameter): string {
-  const description = (param.description?.split(/[；。]/)[0] ?? '').trim()
-  const fallback = param.default == null ? '' : `缺省 ${formatDefault(param.default)}，不填写则不提交此字段`
-  return [description, fallback].filter(Boolean).join(' · ')
+  // 完整 description（issue #233：「支持 90% 或 0.9」这类填写格式写在句子里，
+  // 截成第一句就没人看得见了）。markdown 由 ParamHelp 里的 MarkdownView 渲染。
+  const description = (param.description ?? '').trim()
+  const parts: string[] = []
+  if (description) parts.push(description)
+  if (param.example != null && param.example !== '') parts.push(`例 ${param.example}`)
+  if (param.default != null) parts.push(`缺省 ${formatDefault(param.default)}，不填写则不提交此字段`)
+  return parts.join('\n\n')
+}
+
+/** placeholder 优先用 runner.yaml 的 example（`90%` / `[8,16,32]`），没有再回退「缺省 x」。 */
+function paramPlaceholder(param: RunnerParameter): string {
+  if (param.example != null && param.example !== '') return param.example
+  return param.default == null ? '' : `缺省 ${formatDefault(param.default)}`
 }
 
 function formatDefault(value: unknown): string {

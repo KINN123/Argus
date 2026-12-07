@@ -30,6 +30,14 @@ const (
 	gcOrphanGrace = time.Minute
 	// gcBatchLimit 是单轮 GC 处理的 Job 上限。
 	gcBatchLimit = 500
+	// labelComponent / probeComponent 是模型探针（modelprobe）的组件标签。
+	// 探针 Job/Pod **不带** argus.io/managed（modelprobe/probe.go：防平台 GC 把运行中
+	// 的探针当孤儿抢删），自清靠 ttlSecondsAfterFinished + 读完日志删 Job；TTL/级联
+	// 偶发失灵时会留下 Completed Pod（Job 已消失、Pod ownerRefs 为空，用户可观测到
+	// model-probe 堆积）。这里按组件标签补最后一道网——只删「终态且超过 GCTerminalAge」
+	// 的 Job 与「所属 Job 已消失」的非 Running Pod；运行中的探针绝不动（可能正在被读日志）。
+	labelComponent = "argus.io/component"
+	probeComponent = "model-probe"
 )
 
 // Delete 删除 Job（Pod 由 Job controller 级联删除）。404 视为成功（幂等）。
@@ -148,7 +156,9 @@ type GCOptions struct {
 //  2. `managed=true` 但库里无对应执行记录（超过 1 分钟容忍期）→ 立即删（孤儿）；
 //  3. Job 已终态 + 创建超过 1h + 执行记录已终态 → 删（正常路径没删干净的）；
 //  4. 运行中 + 创建超过 25h → 修状态为 FAILED(RUNNER_TIMEOUT) 后删；
-//  5. 裸 Pod（所属 Job 已不存在）→ 删。
+//  5. 裸 Pod（所属 Job 已不存在）→ 删；
+//  6. 探针遗留（component=model-probe，不带 managed）：终态超过 1h 的 Job、
+//     所属 Job 已消失的非 Running Pod → 删（TTL 失灵的兜底网，见 labelComponent 注释）。
 //
 // 只删本 namespace、带平台 label 的对象；`argus-` 前缀但 label 不符的一律不动
 // （可能是人工调试）。GC 不可能级联删除 Genet 管理的资源：deploy/clean 对 Genet
@@ -263,6 +273,51 @@ func (e *Executor) CollectGarbage(ctx context.Context, opts GCOptions) (GCReport
 		}
 		if err := e.client.CoreV1().Pods(ns).Delete(ctx, pod.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 			report.Errors = append(report.Errors, fmt.Sprintf("pod %s: %v", pod.Name, err))
+			continue
+		}
+		report.DeletedPods++
+	}
+
+	// 探针遗留清扫（modelprobe 不带 managed label，上面的列表看不见它）：
+	// 终态满 GCTerminalAge 的探针 Job 只能是 TTL 失灵的遗留（一次探测 ≤45s）；
+	// Completed 探针 Pod 只在所属 Job 已消失时删（Job 还在就交给它的 TTL/GC 链）。
+	probeSelector := labelComponent + "=" + probeComponent
+	probeJobs, err := e.client.BatchV1().Jobs(ns).List(ctx, metav1.ListOptions{LabelSelector: probeSelector})
+	if err != nil {
+		return report, fmt.Errorf("executor: gc list probe jobs: %w", err)
+	}
+	for i := range probeJobs.Items {
+		job := &probeJobs.Items[i]
+		terminal, _ := jobTerminalState(job)
+		if !terminal || now().Sub(job.CreationTimestamp.Time) < GCTerminalAge {
+			continue
+		}
+		if err := e.Delete(ctx, ports.JobHandle{Namespace: ns, JobName: job.Name}, ports.DeleteBackground); err != nil {
+			report.Errors = append(report.Errors, err.Error())
+			continue
+		}
+		report.DeletedJobs++
+	}
+	probePods, err := e.client.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: probeSelector})
+	if err != nil {
+		return report, fmt.Errorf("executor: gc list probe pods: %w", err)
+	}
+	for _, pod := range probePods.Items {
+		if pod.Status.Phase == corev1.PodRunning {
+			continue
+		}
+		jobName := podJobName(pod)
+		if jobName == "" {
+			continue
+		}
+		if _, err := e.client.BatchV1().Jobs(ns).Get(ctx, jobName, metav1.GetOptions{}); err == nil {
+			continue
+		} else if !apierrors.IsNotFound(err) {
+			report.Errors = append(report.Errors, fmt.Sprintf("probe pod %s: probe job %s: %v", pod.Name, jobName, err))
+			continue
+		}
+		if err := e.client.CoreV1().Pods(ns).Delete(ctx, pod.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			report.Errors = append(report.Errors, fmt.Sprintf("probe pod %s: %v", pod.Name, err))
 			continue
 		}
 		report.DeletedPods++

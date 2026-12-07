@@ -1,10 +1,17 @@
 name: aisbench-prefix
-version: 0.2.6
+version: 0.2.7
 display_name: AISBench 前缀缓存性能测量
 description: |
   用 AISBench（ais_bench）压被测推理服务，量**前缀缓存场景**下的延迟与吞吐，并按目标服务
   /metrics 的 vllm:prefix_cache_* 计数器差分给出命中率。封装外部仓库
   aisbench_auto_tools_prefix（vendored 在 tool/，来源 commit 与逐条本地改动见 tool/VENDORED.md）。
+
+  0.2.7 修 `repeat_rate` 的口径与坏参数的报错方式（issue #233）：裸百分数 `90` 现在合法
+  （= `90%`——比率 >1 没有别的含义，此前会在**每个并发点**各炸一次裸 traceback、全部跑完
+  才下结论）；`concurrency` 缺失/空数组与 `repeat_rate` 超界的校验**前置到解析期**（带行号、
+  exit 2 + VALIDATION_ERROR，不用再白等 3 分钟可达性预检）；`input_len/output_len/data_num/
+  prefix_num/dp` 等声明「正整数」的字段真正拒绝 0（`prefix_num=0` 此前会在工具里除零）。
+  工具侧同步：参数错误按退出码 2（EXIT_USAGE）给一句话报错，不再裸 ValueError。
 
   0.2.6 收紧负载口径 + 修 work_path 默认值（用户反馈）：`input_len/output_len/data_num/
   request_rate/repeat_rate/prefix_num/prefix_test` 改为**每行必填、不再有默认值**——默认值会把
@@ -90,7 +97,7 @@ input_format: jsonl
 # 直接 FROM 它过不了 release.yml 的双架构清单校验，所以这里按上游 docker/ubuntu/Dockerfile 的思路
 # 自己打：python:3.10-slim（多架构）+ `pip install ais-bench-benchmark==3.1.20260630`。
 # 本 Runner 只用 ais_bench 的 API 压测路径（HTTP 打被测服务），不需要镜像里的 NPU/CANN 栈。
-image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.6
+image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.7
 
 resources:
   cpu: "2"
@@ -132,38 +139,36 @@ parameters:
     type: array
     required: true
     description: |
-      目标并发（写进 ais_bench 模型配置的 batch_size）。**每组必填**，JSONL 里给整数数组
-      （推荐，Runner 在同一 Job 内按顺序逐点压）；单个点也写成数组，如 `[8]`。
-      多值是阶梯：`[8,16,32]` 会跑三个点，共用同一份数据集生成逻辑但默认每点换 seed。
-      **每行（实验组）各自给自己的阶梯**：跨组重复的并发值是合法的（不同组 = 不同实验），
-      结果靠 labels.group + labels.point 区分；组内重复值会被去重（同组共用点目录会串台）。
+      要压的并发阶梯：数组里每个值各测一轮，`[8,16,32]` = 依次压并发 8、16、32。
+      只压一个点也写数组，如 `[8]`。
+      每行（实验组）各自给自己的阶梯；组内重复值会被去重，跨组重复合法（不同组 = 不同实验）。
+      想压出真实并发上限，配合 `request_rate: 0`（不限速）与 `data_num >= 4 × 最大并发`。
       想让每个并发点是**独立执行行**（各自的日志/状态），就只写一个点、在 manifest 里
       排多个 runner 条目——但那样每点都要重新部署/重新预热，命中率不可比。
-      要压出真实并发上限，配合 `request_rate: 0`（不限速）与 `data_num >= 4 × 最大并发`。
     example: [8, 16, 32]
 
   - name: input_len
     type: integer
     required: true
-    description: "输入 token 长度（生成数据集的目标长度）。**必填**（0.2.6 起无默认值）；变长场景用它当基准值，实际长度由 length_* 决定。现成数据集（dataset）也要求给——它只进口径记录与产物命名，不影响请求。"
+    description: "每条请求的输入长度（token 数）：生成数据集时按它截断/补齐。**必填**（无默认值）；变长场景用它当基准值，实际长度由 length_* 决定。现成数据集（dataset）也要求给——只进口径记录与产物命名，不影响请求。"
     example: 2048
 
   - name: output_len
     type: integer
     required: true
-    description: "输出 token 长度（ais_bench max_out_len）。**必填**（0.2.6 起无默认值）；纯 prefill 场景常取 1（此时 TPOT 没有意义）。"
+    description: "每条请求让模型生成多少 token。**必填**（无默认值）；纯 prefill 测吞吐常取 1（此时 TPOT 没有意义）。"
     example: 512
 
   - name: data_num
     type: integer
     required: true
-    description: "数据集条数 = 每点发送的请求数。**必填**（0.2.6 起无默认值）；测并发上限时建议 `>= 4 × 最大并发`，否则在飞请求数压不满目标并发，`measured_concurrency` 会明显低于 concurrency。上限受 GSM8K 题库容量约束（约 1300 行，重复行会被工具复用）。"
+    description: "一共发多少条请求（= 生成的数据集条数）。**必填**（无默认值）；测并发上限建议 `>= 4 × 最大并发`，否则在飞请求数压不满目标并发，`measured_concurrency` 会明显低于 concurrency。上限受 GSM8K 题库容量约束（约 1300 行，重复行会被工具复用）。"
     example: 128
 
   - name: request_rate
     type: number
     required: true
-    description: "请求发送频率（RPS，写进 ais_bench 的 request_rate）。**必填**（0.2.6 起无默认值）。0 = 不限速；要测吞吐/并发上限就必须 0——非 0 时「在飞请求数」被 频率×时延 卡住，测到的并发不是目标并发。"
+    description: "每秒发多少条请求（RPS）。**必填**（无默认值）。0 = 不限速，直接顶满目标并发——测吞吐/并发上限必须 0；非 0 时在飞请求数被「频率×时延」卡住，测到的并发不是目标并发。"
     example: 0
 
   - name: dataset_type
@@ -176,26 +181,31 @@ parameters:
   - name: repeat_rate
     type: string
     required: true
-    description: "前缀重复率：每条请求前多少比例的 token 能落在 KV cache 里。支持 `90%` 或 `0.9`。**必填**（0.2.6 起无默认值）。"
+    description: |
+      每条请求开头多大比例的 token 想直接复用缓存里现成的计算（前缀缓存命中）——
+      本 Runner 最核心的旋钮。**填 `90`、`90%` 或 `0.9` 都表示 90%**，只认这三种写法；
+      超界/写错在开跑前就拒绝（带行号）。
+      压前缀缓存命中一般给 90；给 0 = 每条请求都现算（拿「无命中」的对照基线）。
+      **必填**（无默认值）。
     example: "90%"
 
   - name: prefix_num
     type: integer
     required: true
-    description: "前缀**种类**数（1 = 所有请求共用一条前缀；3 = 三种前缀轮着分）。**必填**（0.2.6 起无默认值）。注意它受 GSM8K 题库容量限制：挑不出 prefix_num 条不重复的行时本 Runner 报「数据集生成失败」并失败退出。"
+    description: "要几种不同的前缀：1 = 所有请求共用一条前缀（命中率最高）；3 = 三种前缀轮着分。**必填**（无默认值）。受 GSM8K 题库容量限制：挑不出 prefix_num 条不重复的行时本 Runner 报「数据集生成失败」并失败退出。"
     example: 1
 
   - name: dp
     type: integer
     required: false
     default: 1
-    description: "dp 域数量。前缀预热阶段并发取 dp（dp=1 时取 prefix_num），保证每个 dp 域都吃到预热；前缀数据集会写 dp×prefix_num 行。PD 分离/数据并行服务按实际 P 节点数填。"
+    description: "数据并行域（DP/P 节点）数量。前缀预热阶段并发取 dp（dp=1 时取 prefix_num），保证每个 dp 域都吃到预热；前缀数据集会写 dp×prefix_num 行。单实例服务不用填（默认 1）；PD 分离按实际 P 节点数填。"
     example: 1
 
   - name: prefix_test
     type: boolean
     required: true
-    description: "全量数据集之前先跑一遍前缀预热。**必填**（0.2.6 起无默认值）。**关掉就没有命中率**：上游只在开启时抓 /metrics 快照，关闭时 result.json 不含 hit_rate（其它指标照常）。"
+    description: "正式压测前要不要先跑一遍前缀预热（把前缀灌进 KV cache 再开始测量）。**必填**（无默认值）。**填 false 就没有命中率**：上游只在预热开启时抓 /metrics 快照，关闭时 result.json 不含 hit_rate（其它指标照常）。"
     example: true
 
   - name: seed

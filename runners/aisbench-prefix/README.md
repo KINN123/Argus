@@ -76,9 +76,9 @@ aisbench-prefix/
 │   ├── prefix_env.py      #   **新增**：env 桥接 / 寻址归一化 / sidecar / 退出码
 │   ├── default_api.py     #   ais_bench 模型配置模板（改了 api_key 不落盘）
 │   ├── GSM8K.jsonl        #   题库（约 1300 行）
-│   └── VENDORED.md        #   来源 commit、blob 校验表、12 条本地改动
+│   └── VENDORED.md        #   来源 commit、blob 校验表、14 条本地改动
 ├── tests/
-│   ├── smoke.sh           # 离线冒烟（**唯一入口**，11 组断言 64 项，含多组输入用例）
+│   ├── smoke.sh           # 离线冒烟（**唯一入口**，14 组断言 90 项，含多组输入用例）
 │   ├── Dockerfile.stub    # 冒烟镜像（不进发布矩阵）
 │   ├── stub_aisbench.py   # 假 ais_bench（读模型配置、打印可解析的汇总表、推流量）
 │   ├── mock_endpoint.py   # 假服务端（/v1/models、/metrics 累计计数器、/__sim__/traffic）
@@ -187,6 +187,18 @@ seed = 0         ⇒  不播种，保留「每次都要新数据」的语义（�
    失败（「work_path 不可用：（不存在且建不出来）」，报错里路径位置是空的），
    而显式给 `/tmp/prefix-ws` 又能跑。0.2.6 修复：不填即 `/tmp/prefix-ws`。
 
+### 6）「repeat_rate 写 90 就报错」——0.2.7 接受裸百分数，坏参数在开跑前拒绝（issue #233）
+
+1. **裸百分数合法**：`repeat_rate: "90"` 现在 = `90%`（不带 `%` 的数 >1 只可能是百分数，
+   比率 >1 没有合法含义）。此前每个并发点各炸一次裸 `ValueError` traceback、
+   全部跑完才以「全部失败」收场。
+2. **校验前置到解析期**：`concurrency` 缺失/空数组、`repeat_rate` 超界/写错，现在在
+   拆组解析时就拒绝（**带行号**、exit 2 + VALIDATION_ERROR）——不用再白等最长 3 分钟的
+   可达性预检，也修掉了「concurrency 由输入校验先行把关」说了但没做的旧账。
+3. **正整数真正拒绝 0**：`input_len / output_len / data_num / prefix_num / dp / repeat /
+   npu_num / concurrency` 每项现在必须 ≥1（报错文案本来就写着「正整数」）；
+   `prefix_num=0` 此前会在数据集生成里除零。`seed` 仍允许 0（=纯随机）。
+
 ## 参数映射：输入文件 / 公共参数 → 工具
 
 业务参数只走输入文件（JSONL，§5.3）；`url` / `model_name` / `model_path` 是公共参数，
@@ -198,7 +210,7 @@ seed = 0         ⇒  不播种，保留「每次都要新数据」的语义（�
 | `input_len` / `output_len` / `data_num` | `--input_len` / `--output_len` / `--data_num` | 负载形态，**必填**（0.2.6 起无默认值） |
 | `request_rate` | `--request_rate` | **必填**。0 = 不限速（测并发上限必须 0） |
 | `dataset_type` / `dp` | 同名 `--…` | 有默认（prefix_cache / 1） |
-| `prefix_num` / `repeat_rate` | 同名 `--…` | **必填**；`repeat_rate` 支持 `90%` 或 `0.9` |
+| `prefix_num` / `repeat_rate` | 同名 `--…` | **必填**；`repeat_rate` 支持 `90%`、`90`（裸百分数）或 `0.9`，超界在开跑前拒绝（带行号，issue #233） |
 | `prefix_test` | `--prefix_test` | **必填**。关掉就**没有命中率**（上游只在开启时抓 `/metrics` 快照） |
 | `seed` / `seed_per_point` | `--seed`（seed>0 时第 i 点用 `seed+i`） | seed 默认 0=纯随机；见上面「可复现」 |
 | `dataset` | `--dataset` | 现成 gsm8k 数据集；给了就跳过生成（`seed_per_point` 自动视为 false） |
@@ -439,6 +451,7 @@ docker run --rm --add-host=host.docker.internal:host-gateway \
 ```bash
 # 1) 纯 python 单测（本机就能跑，不需要 docker）
 py -3.11 runners/aisbench-prefix/tests/test_prefix_env.py
+py -3.11 runners/aisbench-prefix/tests/test_repeat_rate.py       # repeat_rate 三种写法与超界（issue #233）
 py -3.11 runners/aisbench-prefix/tests/test_dataset_determinism.py
 py -3.11 runners/aisbench-prefix/tests/test_summarize.py
 py -3.11 runners/aisbench-prefix/tests/test_metrics_endpoint.py   # metrics_info 端点归一化 + 按 URL 采集
@@ -459,7 +472,7 @@ docker run --rm -e SMOKE_WORK=/tmp/prefix-smoke --entrypoint bash \
 | C picked_ids | 把挑题记录填满（≈1300 行全标） | 默认清理 → 仍成功；`keep_pick_state:true` → exit **1**（不是上游的 0）+ 日志写明「生成数据集失败」+ `RUNNER_NONZERO_EXIT` |
 | D 失败不被吞 | `STUB_FAIL_AT` 让假 ais_bench 非零退出 | 全点失败 → exit 1；c=2 成功 c=4 失败 → exit 0 且 `notes` 记下落单点（证明 `bash -o pipefail` 生效） |
 | E 单点超时 | `STUB_SLEEP` + `run_timeout:1` | exit 1、`error.code=RUNNER_TIMEOUT` |
-| F 参数错误 | 缺 `concurrency` / 未声明字段 / `seed:-1` | 全部 exit 2、`VALIDATION_ERROR` |
+| F 参数错误 | 缺/空 `concurrency`、未声明字段、`seed:-1`、`repeat_rate` 超界（`900%`）/写错（`abc`）、`prefix_num:0`；对照：`repeat_rate:"90"`（裸百分数）照常出数、数据集文件名记 `repeatRate0.9`（issue #233） | 坏参数全部**开跑前** exit 2、`VALIDATION_ERROR`、报错带行号点名字段 |
 | G 凭据零泄漏 | 全程 `ENDPOINT_API_KEY=sk-test-SECRET123…` | 产物目录 `grep` **0 命中**；`temp_api.py` 里是 `api_key=_API_KEY`；argv 里没有明文 key |
 | H 契约 | `validate_result_schema.py` | 6 份 result.json 全过 openapi `Result`（含 `ErrorCode` enum） |
 
@@ -496,8 +509,9 @@ docker run --rm -e SMOKE_WORK=/tmp/prefix-smoke --entrypoint bash \
 ```bash
 # 1) runner.yaml 能被注册表解析 + placeholder 逐行合法（临时测试文件，不入库）
 cd server && go test ./internal/registry -run TestScanRepoRunnersTemp -v
-# 2) 三个离线单测（本机 py -3.11 就够，不需要 docker）
+# 2) 四个离线单测（本机 py -3.11 就够，不需要 docker）
 py -3.11 runners/aisbench-prefix/tests/test_prefix_env.py
+py -3.11 runners/aisbench-prefix/tests/test_repeat_rate.py
 py -3.11 runners/aisbench-prefix/tests/test_dataset_determinism.py
 py -3.11 runners/aisbench-prefix/tests/test_summarize.py
 # 3) 全链路冒烟（stub 镜像，或任意有 pandas/requests 的 Linux）

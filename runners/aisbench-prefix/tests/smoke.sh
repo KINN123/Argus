@@ -16,7 +16,8 @@
 #   C picked_ids：记录被标满时——默认（清理）照样成功；keep_pick_state=true 则失败且非零
 #   D 单点失败：ais_bench 崩 → 不再被 tee 吞掉（pipefail）；其余点仍算数
 #   E 超时：run_timeout 触发 → RUNNER_TIMEOUT
-#   F 参数错误：缺 concurrency / 未声明字段 → exit 2 + VALIDATION_ERROR
+#   F 参数错误：缺/空 concurrency、未声明字段、repeat_rate 超界 → exit 2 + VALIDATION_ERROR；
+#     repeat_rate 裸百分数 "90"（issue #233）照常出数
 #   G 凭据零泄漏：产物目录与 work_path 里 grep 不到明文 key
 #   H result.json 结构合法（装了 pyyaml+jsonschema 时按 openapi Result 校验）
 # =============================================================================
@@ -434,7 +435,7 @@ if [ "${CASE_RC}" -eq 1 ]; then ok "超时 → exit 1"; else bad "exit ${CASE_RC
 echo
 echo "== F 参数错误 =="
 run_prefix "bad-params" '{"input_len":128}'
-[ "${CASE_RC}" -eq 2 ] && ok "缺 concurrency → exit 2" || bad "exit ${CASE_RC}（期望 2）"
+[ "${CASE_RC}" -eq 2 ] && ok "缺全部必填（含 concurrency）→ exit 2" || bad "exit ${CASE_RC}（期望 2）"
 [ "$(jqa "${CASE_OUT}/result.json" error.code)" = "VALIDATION_ERROR" ] && ok "error.code=VALIDATION_ERROR" || bad "error.code=$(jqa "${CASE_OUT}/result.json" error.code 2>/dev/null)"
 run_prefix "unknown-field" '{"concurrency":[2],"nope":1}'
 [ "${CASE_RC}" -eq 2 ] && ok "未声明字段 → exit 2" || bad "exit ${CASE_RC}（期望 2）"
@@ -444,6 +445,28 @@ run_prefix "missing-required" '{"concurrency":[2],"input_len":128}'
 grep -q '缺少必填参数' "${CASE_OUT}/stdout.log" && ok "报错列出缺的必填项" || bad "报错没写明缺哪些必填项"
 run_prefix "bad-seed" '{"concurrency":[2],"seed":-1}'
 [ "${CASE_RC}" -eq 2 ] && ok "seed 非法 → exit 2" || bad "exit ${CASE_RC}（期望 2）"
+# issue #233：concurrency 缺失（其余必填都给全）此前没有任何一层拦截——静默跑 0 个点、
+# 等 3 分钟预检后才报难懂的全失败。现在解析期拒绝。
+run_prefix "no-concurrency" '{"input_len":128,"output_len":4,"data_num":8,"request_rate":0,"repeat_rate":"90%","prefix_num":1,"prefix_test":true}'
+[ "${CASE_RC}" -eq 2 ] && ok "缺 concurrency（其余口径给全）→ exit 2" || bad "exit ${CASE_RC}（期望 2）"
+grep -q '缺少必填参数：concurrency' "${CASE_OUT}/stdout.log" && ok "报错点名 concurrency" || bad "报错没点名 concurrency"
+run_prefix "empty-concurrency" '{"concurrency":[],"input_len":128,"output_len":4,"data_num":8,"request_rate":0,"repeat_rate":"90%","prefix_num":1,"prefix_test":true}'
+[ "${CASE_RC}" -eq 2 ] && ok "concurrency 空数组 → exit 2" || bad "exit ${CASE_RC}（期望 2）"
+# issue #233：repeat_rate 超界/写错在解析期拒绝（带行号），不再等预检后每点各炸一次
+run_prefix "bad-repeat" '{"concurrency":[2],"input_len":128,"output_len":4,"data_num":8,"request_rate":0,"repeat_rate":"900%","prefix_num":1,"prefix_test":true}'
+[ "${CASE_RC}" -eq 2 ] && ok "repeat_rate 超界（900%）→ 开跑前 exit 2" || bad "exit ${CASE_RC}（期望 2）"
+grep -q 'repeat_rate 超出' "${CASE_OUT}/stdout.log" && ok "报错写明超出范围" || bad "报错没写明超出范围"
+run_prefix "garbage-repeat" '{"concurrency":[2],"input_len":128,"output_len":4,"data_num":8,"request_rate":0,"repeat_rate":"abc","prefix_num":1,"prefix_test":true}'
+[ "${CASE_RC}" -eq 2 ] && ok "repeat_rate 写错（abc）→ exit 2" || bad "exit ${CASE_RC}（期望 2）"
+# issue #233：正整数口径真正拒绝 0（prefix_num=0 此前会在工具里除零）
+run_prefix "zero-prefix-num" '{"concurrency":[2],"input_len":128,"output_len":4,"data_num":8,"request_rate":0,"repeat_rate":"90%","prefix_num":0,"prefix_test":true}'
+[ "${CASE_RC}" -eq 2 ] && ok "prefix_num=0 → exit 2（正整数）" || bad "exit ${CASE_RC}（期望 2）"
+# issue #233 的原始现场：裸百分数要能**跑通**——"90" = 90%，数据集文件名应记 RepeatRate0.9
+# （重复键时 json.loads 取后值，用 extra 覆盖 base_params 里的 "75%"）
+run_prefix "repeat-bare" "$(base_params 1 ',"repeat_rate":"90"')"
+if [ "${CASE_RC}" -eq 0 ]; then ok "repeat_rate=\"90\"（裸百分数）→ exit 0"; else bad "exit ${CASE_RC}（期望 0）"; tail -20 "${CASE_OUT}/stdout.log"; fi
+find "${CASE_OUT}/prefix_out/datasets" -iname '*repeatrate0.9*' | grep -q . \
+    && ok "数据集文件名记 RepeatRate0.9（90 → 0.9 归一）" || bad "数据集文件名没体现 0.9 归一"
 # 公共参数缺失也要**提前**报，而不是让 ais_bench 跑完压测才在汇总阶段炸（kind 实测）
 run_prefix "no-model-path" "$(base_params 1)" AG_MODEL_PATH= AGP_MODEL_PATH=
 [ "${CASE_RC}" -eq 2 ] && ok "缺 AG_MODEL_PATH → exit 2（提前拦，不烧压测时间）" || bad "exit ${CASE_RC}（期望 2）"

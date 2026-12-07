@@ -15,16 +15,32 @@ import { cn } from '@/lib/utils'
 export function MarkdownView({
   source,
   className,
+  compact = false,
   'data-testid': testId,
 }: {
   source: string
   className?: string
+  /** 紧凑排版（tooltip / 抽屉参数说明）：text-xs、段列表零外边距——文档页的 doc 排版在小浮层里全是空洞。 */
+  compact?: boolean
   'data-testid'?: string
 }) {
-  return (
-    <div
-      data-testid={testId}
-      className={cn(
+  const prose = compact
+    ? [
+        'text-xs leading-[18px] text-fg-2',
+        '[&_p]:my-1 [&_p]:text-fg-2',
+        '[&_ul]:my-1 [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:my-1 [&_ol]:list-decimal [&_ol]:pl-4',
+        '[&_li]:my-0.5',
+        '[&_a]:text-primary-text [&_a]:underline [&_a]:underline-offset-2',
+        '[&_code]:rounded-sm [&_code]:bg-surface-3 [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-2xs',
+        '[&_pre]:my-1 [&_pre]:overflow-auto [&_pre]:rounded-md [&_pre]:border [&_pre]:border-line [&_pre]:bg-surface-2 [&_pre]:p-2 [&_pre]:font-mono [&_pre]:text-2xs',
+        '[&_pre_code]:bg-transparent [&_pre_code]:p-0',
+        '[&_table]:my-1 [&_table]:w-full [&_table]:border-collapse [&_table]:text-2xs',
+        '[&_th]:border-b [&_th]:border-line [&_th]:px-1.5 [&_th]:py-1 [&_th]:text-left [&_th]:font-medium [&_th]:text-fg',
+        '[&_td]:border-b [&_td]:border-line-soft [&_td]:px-1.5 [&_td]:py-1',
+        '[&_blockquote]:my-1 [&_blockquote]:border-l-2 [&_blockquote]:border-line [&_blockquote]:pl-2 [&_blockquote]:text-fg-3',
+        '[&_hr]:my-2 [&_hr]:border-line',
+      ]
+    : [
         'max-h-[32rem] overflow-auto text-sm leading-[16px] text-fg-2',
         '[&_h1]:mb-2 [&_h1]:mt-4 [&_h1]:text-lg [&_h1]:font-semibold [&_h1]:tracking-tight [&_h1]:text-fg',
         '[&_h2]:mb-2 [&_h2]:mt-4 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:tracking-tight [&_h2]:text-fg',
@@ -41,8 +57,11 @@ export function MarkdownView({
         '[&_td]:border-b [&_td]:border-line-soft [&_td]:px-2 [&_td]:py-1.5',
         '[&_blockquote]:my-2 [&_blockquote]:border-l-2 [&_blockquote]:border-line [&_blockquote]:pl-3 [&_blockquote]:text-fg-3',
         '[&_hr]:my-4 [&_hr]:border-line',
-        className,
-      )}
+      ]
+  return (
+    <div
+      data-testid={testId}
+      className={cn(...prose, className)}
     >
       <ReactMarkdown remarkPlugins={[remarkGfm]}>{source}</ReactMarkdown>
     </div>

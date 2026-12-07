@@ -316,8 +316,10 @@ type Param struct {
 	Type     string `json:"type" yaml:"type"`
 	Required bool   `json:"required,omitempty" yaml:"required"`
 	Default  string `json:"default,omitempty" yaml:"default"`
-	// EnumSource 是 UI 控件的数据源提示（D-81）：目前只有 model_catalog
-	//（下拉数据来自 GET /models）。它**只影响控件**，不改变校验与输入原文。
+	// Example 是文档语义的示例值（runner.yaml parameters[].example）：平台不校验、不注入，
+	// 原样带给前端做输入框 placeholder。标量直取文本；数组/对象转紧凑 JSON 文本
+	//（registry.formatExample）。
+	Example     string `json:"example,omitempty" yaml:"example"`
 	EnumSource  string `json:"enum_source,omitempty" yaml:"enum_source"`
 	Description string `json:"description,omitempty" yaml:"description"`
 }

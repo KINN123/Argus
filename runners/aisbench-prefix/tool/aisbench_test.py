@@ -483,7 +483,14 @@ if __name__ == '__main__':
     test_accuracy = args.test_accuracy
     npu_num = args.npu_num
     prefix_num = args.prefix_num
-    repeat_rate = parse_prefix_ratio(args.repeat_rate)
+    # 【本地改动（issue #233）】参数错误要按「参数错误」收场：一句话报错 + EXIT_USAGE(2)，
+    # 让 Runner 立即终止并标 VALIDATION_ERROR；裸 traceback 的退出码是 1，会被当成
+    # 业务失败在每个并发点上重复一遍、全部跑完才下结论。
+    try:
+        repeat_rate = parse_prefix_ratio(args.repeat_rate)
+    except ValueError as exc:
+        print(f"参数错误：--repeat_rate {args.repeat_rate!r}：{exc}", file=sys.stderr)
+        sys.exit(prefix_env.EXIT_USAGE)
     prefix_test = args.prefix_test
     dataset_type = args.dataset_type
     seed = args.seed
@@ -506,19 +513,28 @@ if __name__ == '__main__':
     logging.info("aisbench.log has been cleared for this run.")
     logging.info("aisbench_all.log separator added for this run.")
 
-    # 变长参数校验
-    if (length_mean is None) ^ (length_std is None):
-        raise ValueError("length_mean 和 length_std 必须同时提供或同时不提供")
-    if (length_min is None) ^ (length_max is None):
-        raise ValueError("length_min 和 length_max 必须同时提供或同时不提供")
-    if length_mean is not None and length_mean < 1:
-        raise ValueError("length_mean 必须 >= 1")
-    if length_std is not None and length_std < 0:
-        raise ValueError("length_std 必须 >= 0")
-    if length_min is not None and length_min < 1:
-        raise ValueError("length_min 必须 >= 1")
-    if length_max is not None and length_max < 1:
-        raise ValueError("length_max 必须 >= 1")
+    # 变长参数校验（【本地改动（issue #233）】坏参数按 EXIT_USAGE 收场，不再裸 ValueError；
+    # 顺带把会直接崩掉的口径挡在入口：prefix_num=0 会在数据集生成里除零）
+    try:
+        if (length_mean is None) ^ (length_std is None):
+            raise ValueError("length_mean 和 length_std 必须同时提供或同时不提供")
+        if (length_min is None) ^ (length_max is None):
+            raise ValueError("length_min 和 length_max 必须同时提供或同时不提供")
+        if length_mean is not None and length_mean < 1:
+            raise ValueError("length_mean 必须 >= 1")
+        if length_std is not None and length_std < 0:
+            raise ValueError("length_std 必须 >= 0")
+        if length_min is not None and length_min < 1:
+            raise ValueError("length_min 必须 >= 1")
+        if length_max is not None and length_max < 1:
+            raise ValueError("length_max 必须 >= 1")
+        if prefix_num < 1:
+            raise ValueError("prefix_num 必须 >= 1（0 会在数据集生成时除零）")
+        if dp < 1:
+            raise ValueError("dp 必须 >= 1")
+    except ValueError as exc:
+        logging.error("参数错误：%s", exc)
+        sys.exit(prefix_env.EXIT_USAGE)
 
     # 【本地改动】picked_ids.txt 的清理与 RNG 播种都在数据集生成入口做
     # （见 generate_dataset.create_multi_prefix_dataset），这里不再重复；

@@ -1,11 +1,14 @@
 name: aisbench-sla
-version: 0.8.0
+version: 0.8.1
 display_name: AISBench 前缀缓存 SLA 搜索
 description: |
   用前缀缓存 SLA 搜索找出「满足延迟约束的最大并发」与「最高输出吞吐」。
   预检（并发=1）→ 指数阶梯（×2）→ 二分收敛，每条 SLA 约束是「指标.统计量:阈值」，多条 AND 生效；
   逐点写 ais_bench 配置并调用 ais_bench 压测，命中率按目标服务 /metrics 快照差分给出（只作证据，不参与判定）。
   只回答「这套服务在给定负载形态下能扛到几并发、吞吐多少」；是否达标由下游消费指标判断。
+
+  0.8.1 参数说明重写为白话（repeat_rate 三种写法列全、work_path/tolerance/max_bisect 去行话，
+  issue #233 跟进），行为与镜像内容不变。
 
   0.8.0 新增 `metrics_info`（metrics 端点列表，完整 URL）：PD 分离时各 P 节点的 metrics
   常在不同端口/路径，默认只抓被测服务 host:port 往往一个也拿不到。给了就按这些端点做
@@ -47,7 +50,7 @@ input_format: jsonl
 # 只有一种发布镜像：build/Dockerfile（FROM 官方 ais_bench 基础镜像，自带 ais_bench 3.1.20260330）。
 # stub 只用于离线冒烟（tests/Dockerfile.stub，不进发布矩阵），构建上下文都是 **Runner 目录**。
 # 0.4.0：密钥只走 env、sla_max_concurrency 需实测并发达标、指标名不再编码统计量/单位。
-image: ghcr.io/ucm-system/argus-runner-aisbench-sla:0.8.0
+image: ghcr.io/ucm-system/argus-runner-aisbench-sla:0.8.1
 
 resources:
   cpu: "2"
@@ -101,11 +104,9 @@ parameters:
     type: string
     required: true
     description: |
-      ais_bench 的「工作根」（run.sh 会往它下面写
-      ais_bench/benchmark/configs/models/vllm_api/vllm_api_chat_temp.py 与数据集目录），必须可写。
-      平台上它**必填、且没有可用的默认值**：平台不会注入它，镜像里也没有可写的固定目录
-      （根文件系统只读，只有 /workspace/output 与 /tmp 可写），所以别指望省略它。
-      推荐值 `/tmp/aisbench-ws`（目录不存在时 run.sh 会 mkdir -p）。
+      给 ais_bench 写配置和数据集的**可写目录**（必填，平台没有默认值——容器根文件系统只读，
+      只有 /workspace/output 与 /tmp 可写，所以别指望省略它）。推荐 `/tmp/aisbench-ws`
+      （目录不存在时 run.sh 会 mkdir -p）。
       目录不可创建/不可写时本 Runner 直接 `failed` + `error.code=RUNNER_NONZERO_EXIT`，
       message 里写明「容器内请用 /tmp 下的路径」——不会再打一行 log 硬着头皮跑。
       **不要写 /benchmark**：官方镜像里它是 ais_bench 源码根、属 root 0755，平台 Job 又是
@@ -155,13 +156,13 @@ parameters:
     type: integer
     required: false
     default: 1
-    description: "二分收敛容差（并发数）。默认 1；区间宽度 <= max(tolerance, lo//8) 时停止二分。"
+    description: "搜索收尾的粗细：两个相邻可行并发之间差多少以内就停止收敛（不再继续二分定位）。默认 1（并发精度到 1）；想跑得更快可以放宽到 4~8。"
 
   - name: max_bisect
     type: integer
     required: false
     default: 5
-    description: "二分最大迭代次数。默认 5；0 表示只做阶梯不二分。"
+    description: "阶梯探测之后最多再做几轮二分。默认 5；0 = 只跑倍增阶梯、不二分（更快，但并发上限定位更粗）。"
 
   - name: request_rate
     type: number
@@ -190,7 +191,7 @@ parameters:
     type: string
     required: false
     default: "90%"
-    description: "前缀重复率，支持 90% 或 0.9。默认 90%；决定每条请求有多少比例的 token 可以命中 KV cache。"
+    description: "每条请求开头多大比例的 token 想直接复用缓存里现成的计算。填 90、90% 或 0.9 都表示 90%；决定每条请求有多少比例的 token 可以命中 KV cache。默认 90%。"
 
   - name: seed
     type: integer

@@ -4,6 +4,7 @@ import { api } from '@/api'
 import type { RunnerParameter } from '@/api/types'
 import { Badge, Tag } from '@/components/ui/badge'
 import { Drawer } from '@/components/ui/drawer'
+import { MarkdownView } from '@/components/ui/markdown-view'
 import { Table, TBody, TD, TH, THead, TR, TableWrap } from '@/components/ui/table'
 import { LoadingBlock, ErrorState } from '@/components/ui/states'
 import { useAsync } from '@/hooks/useAsync'
@@ -58,7 +59,8 @@ export function RunnerParamTable({
                   <span className="font-mono text-2xs text-fg-2">{param.type}</span>
                 </TD>
                 <TD className="align-top text-2xs leading-[16px] text-fg-3 whitespace-normal">
-                  {param.description ?? '—'}
+                  {/* description 是 markdown（**强调**、`代码`、列表）：紧凑渲染而不是裸文本 */}
+                  {param.description ? <MarkdownView compact source={param.description} /> : '—'}
                   {param.required ? <Badge tone="warn" className="ml-1.5">必填</Badge> : null}
                 </TD>
                 {onCopy ? (
@@ -158,7 +160,9 @@ export function RunnerDrawer({
           {detail.data.description ? (
             <details className="rounded-md border border-line-soft bg-surface-2 px-3 py-2">
               <summary className="cursor-pointer text-xs text-fg-2">说明</summary>
-              <p className="mt-2 whitespace-pre-wrap text-2xs leading-[16px] text-fg-2">{detail.data.description}</p>
+              <div className="mt-2">
+                <MarkdownView compact source={detail.data.description} />
+              </div>
             </details>
           ) : null}
 

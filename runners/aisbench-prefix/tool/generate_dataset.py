@@ -432,12 +432,16 @@ def _create_prefix_dataset_variable(tokenizer_path, input_len, number, save_path
 def parse_prefix_ratio(r: str) -> float:
     """
     "50%" -> 0.5, "0.5" -> 0.5, "0.500" -> 0.5
+    【本地改动（issue #233）】裸数 >1 视为百分数："90" -> 0.9——比率 >1 没有别的
+    合法含义，用户写 90 就是指 90%（此前每个并发点各炸一次裸 traceback）。
     """
     r = str(r).strip()
     if r.endswith("%"):
         v = float(r[:-1]) / 100.0
     else:
         v = float(r)
+        if v > 1.0:
+            v = v / 100.0
     if not (0.0 <= v <= 1.0):
-        raise ValueError("prefix-ratio 必须在 [0,1] 区间或百分数 [0%,100%]")
+        raise ValueError("prefix-ratio 必须在 [0,1] 区间、[1,100] 裸百分数或 [0%,100%]")
     return v

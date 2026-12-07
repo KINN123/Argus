@@ -3,9 +3,11 @@ package modelprobe
 // 探针 Job manifest 的单元测试（不需要真 K8s）。
 //
 // 关键不变量：
-//   - **不带** `argus.io/managed` label —— GC 只回收 managed 对象，探针靠
-//     ttlSecondsAfterFinished 自清（gc.go 规则 2 会把"managed 且库里无执行记录"的
-//     Job 当孤儿删掉，探针绝不能被它误伤）；
+//   - **不带** `argus.io/managed` label —— GC 只把 managed 对象当 runner 孤儿回收
+//     （gc.go 规则 2 会把"managed 且库里无执行记录"的 Job 删掉，探针绝不能被它误伤；
+//     自清靠 ttlSecondsAfterFinished + 读完日志删 Job，终态遗留由 executor.CollectGarbage
+//     按 `argus.io/component=model-probe` 兜底清扫）；
+//   - 带 `argus.io/component=model-probe`（GC 兜底网的筛选标签，Pod 模板同样带）；
 //   - 安全上下文 restricted（非 root、drop ALL、seccomp）；
 //   - 同 (namespace, claim) 派生同名 Job（幂等），不同 key 不撞名。
 

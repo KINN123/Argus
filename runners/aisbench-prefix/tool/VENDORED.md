@@ -34,8 +34,8 @@ git hash-object data_picker.py cal_prefix_hit_rate.py save_file.py GSM8K.jsonl L
 | `LICENSE` | `d06b6f9d506ce0a1732a0dc3d52a5fc343cd2585` | 未改动（MIT） |
 | `README.md` | `e174afb040095e4d1c914502d0ff508e4d1ab77b` | 未改动（上游用法文档） |
 | `tests/test_save_file.py` | `c17c4119004e5452ab4b77c9670a4a159f6d7f7c` | 未改动（上游自带测试，留档） |
-| `aisbench_test.py` | 原始 `4f6d56f6b3d7c07f0de2349a74c463f8c3f75a13` | **已改**（下表第 8–12 条） |
-| `generate_dataset.py` | 原始 `fa07e5a43feac460fca1b17e5f48902b46af153c` | **已改**（第 3–6 条） |
+| `aisbench_test.py` | 原始 `4f6d56f6b3d7c07f0de2349a74c463f8c3f75a13` | **已改**（下表第 8–12、14 条） |
+| `generate_dataset.py` | 原始 `fa07e5a43feac460fca1b17e5f48902b46af153c` | **已改**（第 3–6、13 条） |
 | `config.py` | 原始 `4d61a21c19318dd5eab702bab2915e5d13f0eeb7` | **改写**（第 2 条） |
 | `default_api.py` | 原始 `22e70b9ae8e7089fe49fc203c815d6085ac57b67` | **已改**（第 7 条） |
 | `prefix_env.py` | — | **新增**（第 1 条） |
@@ -80,6 +80,7 @@ diff -u /tmp/up_aisbench_test.py runners/aisbench-prefix/tool/aisbench_test.py
 | 11 | `aisbench_test.py` | `save_result(..., phase=)`、`cal_prefix_hit_info(..., phase=)` 各发一条 sidecar 事件（`AGP_EVENTS`）；`pod_info` 默认值改用真实 `host:port` | ① Runner 的 result.json 不该正则解析打屏表格（`0.00%` 字符串、对齐宽度都是给人看的）；② 上游默认 `HOST_IP+":"+HOST_PORT` 抓 `/metrics`，而 `HOST_IP` 在「用 url 字段寻址」时被刻意写成 `localhost`（规避 ais_bench 的 IP 校验）→ 永远抓不到指标；③ `--dataset` 不存在的退出码从 1 改 2（参数错误与业务失败要分开，§5.8） |
 | 12 | `aisbench_test.py` | 日志与配置快照事件（`kind=config`）写出**归一化后**的口径 | 排查时要看「实际跑了什么」，不是原始输入 |
 | 13 | `cal_prefix_hit_rate.py` / `aisbench_test.py` / `config.py` | **metrics_info（2026-12）**：端点支持完整 URL；`AGP_METRICS_INFO`（JSON 数组，优先）与旧的 `AGP_POD_INFO`（host:port）都走 `normalize_metrics_endpoint()`；`cal_prefix_hit_info()` 额外发 `level=pod` 的**端点汇总行**（scope=host:port），engine/all 行带 `level` 标记 | PD 分离时各 P 节点的 metrics 常在不同端口/路径（`http://10.3.4.1:8090/metrics`），上游 `POD_INFO=["ip:port"]` + 固定拼 `/metrics` 表达不了，默认抓被测服务 host:port 往往一个也拿不到。逐端点 + 合计都要能展示，所以端点汇总行必须进 sidecar |
+| 14 | `generate_dataset.py` / `aisbench_test.py` | **参数口径与报错方式（2026-12，issue #233）**：`parse_prefix_ratio()` 接受裸百分数（`"90"` → 0.9，仅对不带 `%` 的裸数做 >1 → /100 归一，`"900%"` 仍然拒绝）；`aisbench_test.py` 里 `--repeat_rate` 解析失败与变长参数校验失败改为**一句话报错 + `EXIT_USAGE(2)`**（含 `prefix_num`/`dp` ≥1 入口检查），不再裸 `ValueError` traceback | 用户给 `repeat_rate:"90"` 时每个并发点各炸一次裸 traceback、全部跑完才下结论（退出码 1 会被 Runner 当业务失败）；比率 >1 不可能是别的含义，裸百分数没有歧义。参数错误与业务失败必须分开（§5.8，与第 11 条同一原则） |
 
 **语义保持不变**的部分：数据集结构（前缀 + 3 个随机 token + 后缀）、`ais_bench` 命令的
 模型/数据集/汇总器选择、CSV 列与 `DEFAULT_METRICS` 口径、命中率差分算法（逐 engine 增量、

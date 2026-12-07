@@ -505,6 +505,8 @@ export interface RunnerParameter {
   required?: boolean
   /** 文档语义默认值（平台不校验） */
   default?: unknown
+  /** 文档语义示例值（API 文本形态：标量原样，数组/对象是紧凑 JSON）；输入框 placeholder 优先用它 */
+  example?: string
   /** 文档语义（范围归 Runner） */
   minimum?: unknown
   /**

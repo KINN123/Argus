@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -667,12 +668,34 @@ type mountYAML struct {
 }
 
 type paramYAML struct {
-	Name        string `yaml:"name"`
-	Type        string `yaml:"type"`
-	Required    bool   `yaml:"required"`
-	Default     string `yaml:"default"`
+	Name     string `yaml:"name"`
+	Type     string `yaml:"type"`
+	Required bool   `yaml:"required"`
+	Default  string `yaml:"default"`
+	// Example 用 any 接：runner.yaml 里的示例值有标量也有数组（concurrency: [8,16,32]），
+	// 直接声明 string 会让数组形态的 runner.yaml 解析报错；归一见 formatExample。
+	Example     any    `yaml:"example"`
 	EnumSource  string `yaml:"enum_source"`
 	Description string `yaml:"description"`
+}
+
+// formatExample 把 runner.yaml 的 example 归一成给前端的展示文本（API 里仍是 string）：
+// 标量直取文本（`90%`、`128`），数组/对象转紧凑 JSON（`[8,16,32]`，输入框 placeholder 直接可用）。
+func formatExample(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return strings.TrimSpace(x)
+	case []any, map[string]any, map[any]any:
+		b, err := json.Marshal(x)
+		if err != nil {
+			return fmt.Sprint(x)
+		}
+		return string(b)
+	default:
+		return fmt.Sprint(x)
+	}
 }
 
 type envYAML struct {
@@ -747,6 +770,7 @@ func parseWithBuiltin(raw []byte, builtin bool) (domain.RunnerSpec, error) {
 		spec.Parameters = append(spec.Parameters, domain.Param{
 			Name: strings.TrimSpace(p.Name), Type: strings.TrimSpace(p.Type),
 			Required: p.Required, Default: p.Default,
+			Example:    formatExample(p.Example),
 			EnumSource: strings.TrimSpace(p.EnumSource), Description: p.Description,
 		})
 	}

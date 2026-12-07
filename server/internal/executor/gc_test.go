@@ -368,3 +368,73 @@ func TestListManagedJobs(t *testing.T) {
 		t.Errorf("succeeded flag wrong: %+v", jobs[1])
 	}
 }
+
+// 探针遗留兜底（modelprobe 不带 managed label，TTL 失灵时由 GC 按组件标签补删）：
+// 终态满 GCTerminalAge 的探针 Job 删；年轻的、运行中的一律不动。
+func TestCollectGarbageSweepsStaleProbeJobs(t *testing.T) {
+	probeJob := func(name string, succeeded bool, age time.Duration) *batchv1.Job {
+		job := finishedJobAt(name, succeeded, age)
+		job.Labels = map[string]string{labelComponent: probeComponent, "app.kubernetes.io/name": "argus-model-probe"}
+		return job
+	}
+	old := probeJob("argus-model-probe-old", true, 2*time.Hour)
+	young := probeJob("argus-model-probe-young", true, time.Minute)
+	running := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "argus-model-probe-live", Namespace: "argus",
+			Labels:            map[string]string{labelComponent: probeComponent},
+			CreationTimestamp: metav1.NewTime(time.Now().Add(-2 * time.Hour)),
+		},
+	}
+	ex, cs := gcExecutor(t, old, young, running)
+	report, err := ex.CollectGarbage(context.Background(), GCOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.DeletedJobs != 1 {
+		t.Fatalf("deleted jobs = %d, want 1", report.DeletedJobs)
+	}
+	if _, err := cs.BatchV1().Jobs("argus").Get(context.Background(), old.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("stale probe job should be gone: %v", err)
+	}
+	for _, kept := range []string{young.Name, running.Name} {
+		if _, err := cs.BatchV1().Jobs("argus").Get(context.Background(), kept, metav1.GetOptions{}); err != nil {
+			t.Fatalf("probe job %s should be kept: %v", kept, err)
+		}
+	}
+}
+
+// Completed 探针 Pod 只在所属 Job 已消失时删；Job 还在（TTL 链未断）或还在运行的不动。
+func TestCollectGarbageSweepsOrphanProbePods(t *testing.T) {
+	probePod := func(name, jobName string, phase corev1.PodPhase) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name, Namespace: "argus",
+				Labels: map[string]string{labelComponent: probeComponent, labelJobNameV2: jobName},
+			},
+			Status: corev1.PodStatus{Phase: phase},
+		}
+	}
+	orphan := probePod("argus-model-probe-old-pod", "argus-model-probe-gone", corev1.PodSucceeded)
+	owned := probePod("argus-model-probe-owned-pod", "argus-model-probe-alive", corev1.PodSucceeded)
+	liveJob := finishedJobAt("argus-model-probe-alive", true, time.Minute)
+	liveJob.Labels = map[string]string{labelComponent: probeComponent}
+	runningPod := probePod("argus-model-probe-running-pod", "argus-model-probe-gone-2", corev1.PodRunning)
+
+	ex, cs := gcExecutor(t, liveJob, owned, orphan, runningPod)
+	report, err := ex.CollectGarbage(context.Background(), GCOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.DeletedPods != 1 {
+		t.Fatalf("deleted pods = %d, want 1", report.DeletedPods)
+	}
+	if _, err := cs.CoreV1().Pods("argus").Get(context.Background(), orphan.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("orphan probe pod should be gone: %v", err)
+	}
+	for _, kept := range []string{owned.Name, runningPod.Name} {
+		if _, err := cs.CoreV1().Pods("argus").Get(context.Background(), kept, metav1.GetOptions{}); err != nil {
+			t.Fatalf("probe pod %s should be kept: %v", kept, err)
+		}
+	}
+}
