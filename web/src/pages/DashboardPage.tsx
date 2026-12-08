@@ -91,14 +91,16 @@ export function DashboardPage() {
           </>
         ) : (
           <>
+            {/* 没有数据时显示「—」而不是 0：首次加载失败时上面已经有错误条，
+                再摆四个 0 会让人以为「真的一个 Task 都没有」（刷新失败会保留旧数据，走不到这里） */}
             <KpiLink
               label="进行中 Task"
-              value={formatNumber(stats?.active_tasks ?? 0)}
+              value={stats ? formatNumber(stats.active_tasks) : '—'}
               to="/?status=running,queued,submitted,cancelling"
             />
             <KpiLink
               label="排队中的 Runner"
-              value={formatNumber(stats?.queued_runners ?? 0)}
+              value={stats ? formatNumber(stats.queued_runners) : '—'}
               to="/clusters"
               dataTestId="queue-summary"
               hint={firstWaiting ? `${firstWaiting.name}${waitingRunners.length > 1 ? ` 等 ${waitingRunners.length} 个` : ''}` : undefined}
@@ -111,7 +113,7 @@ export function DashboardPage() {
               to="/?status=failed,service_unavailable"
               hint="成功 / 已结束 Task"
             />
-            <KpiLink label="已注册 Runner" value={formatNumber(stats?.runner_count ?? 0)} to="/runners" dataTestId="go-runners" />
+            <KpiLink label="已注册 Runner" value={stats ? formatNumber(stats.runner_count) : '—'} to="/runners" dataTestId="go-runners" />
           </>
         )}
       </section>

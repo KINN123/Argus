@@ -137,13 +137,18 @@ export function RunnersPage() {
             </div>
           }
         />
+        {/* 刷新失败：保留已有列表，只加一条错误条（`useAsync` 出错不再清空 data） */}
         {runners.error ? (
           <div className="p-4">
             <ErrorState error={runners.error} onRetry={runners.reload} />
           </div>
-        ) : runners.loading && list.length === 0 ? (
+        ) : null}
+        {runners.loading && list.length === 0 ? (
           <TableSkeleton rows={4} cols={8} />
         ) : groups.length === 0 ? (
+          /* 首次加载失败（完全没有数据）时上面已经有错误条，别再谎报「目录里还没有 Runner」；
+             已有数据时刷新失败仍显示空态 */
+          runners.error && !runners.data ? null : (
           <EmptyState
             title={query ? `没有匹配「${query}」的 Runner` : roleFilter === 'all' ? '目录里还没有 Runner' : `没有${ROLE_LABEL[roleFilter]}角色的 Runner`}
             description={
@@ -152,6 +157,7 @@ export function RunnersPage() {
                 : '换一个角色筛选项看看；deploy / clean 角色只随平台内置。'
             }
           />
+          )
         ) : (
           <TableWrap>
             <Table>

@@ -4,6 +4,7 @@ import { AppSidebar } from '@/components/app/AppSidebar'
 import { CommandMenuProvider } from '@/components/app/CommandMenu'
 import { SiteHeader } from '@/components/app/SiteHeader'
 import { SidebarInset, SidebarProvider } from '@/components/ui/shadcn/sidebar'
+import { ErrorBoundary } from '@/components/ui/error-boundary'
 
 /**
  * 控制台外壳（shadcn `dashboard-01` 骨架）：
@@ -70,7 +71,10 @@ export function AppShell() {
                   </div>
                 }
               >
-                <Outlet />
+                {/* 单页渲染抛错 / lazy chunk 加载失败：只换掉这一块，外壳与侧栏不连坐（否则整页白屏） */}
+                <ErrorBoundary resetKeys={[pathname]}>
+                  <Outlet />
+                </ErrorBoundary>
               </Suspense>
 
               {/* ≤1024px 时右栏被收成两列：页面把右栏内容 portal 到这里（主内容底部的可展开区块），

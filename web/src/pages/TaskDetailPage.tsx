@@ -139,9 +139,22 @@ export function TaskDetailPage() {
     }
   }
 
-  if (task.error) {
+  /* 首次加载失败（没有任何数据可显示）才整块换成错误卡；刷新失败时保留页面，只加一条错误条 */
+  if (task.error && !detail) {
     if (task.error.code === 'NOT_FOUND') return <NotFoundPage title="Task 不存在或已被清理" description="Task 可能已过保留期被清理，或 ID 不存在。" />
     return <Card><CardHeader title="加载 Task 失败" /><CardBody><ErrorState error={task.error} onRetry={task.reload} /><Link to="/"><Button icon={<ArrowLeft className="size-3.5" aria-hidden />}>返回概览</Button></Link></CardBody></Card>
+  }
+  /* 200 但响应体为空（`request<T>` 对空体返回 undefined）：以前这里只剩一个页头，没有错误也没有重试 */
+  if (!detail && !task.loading) {
+    return (
+      <Card>
+        <CardHeader title="没有取到 Task 内容" />
+        <CardBody>
+          <ErrorState error={{ code: 'RESULT_INVALID', message: '接口没有返回 Task 内容（响应体为空）', retryable: true }} onRetry={task.reload} />
+          <Link to="/"><Button icon={<ArrowLeft className="size-3.5" aria-hidden />}>返回概览</Button></Link>
+        </CardBody>
+      </Card>
+    )
   }
 
   const displayName = detail?.name?.trim() || taskId
@@ -162,6 +175,8 @@ export function TaskDetailPage() {
       {detail ? <p className="-mt-3 text-xs text-fg-3">{detail.submitted_by} 提交于 {formatDateTime(detail.submitted_at)} · {terminal ? '耗时' : '已运行'} {formatDuration(runDuration(detail))}</p> : null}
       {!terminal && connection === 'reconnecting' ? <Banner tone="warn" title="连接断开，正在重连…" actions={<Button size="sm" variant="secondary" data-testid="reconnect-events" onClick={reconnect}>立即重试</Button>}>恢复后这条提示会自动消失。</Banner> : null}
       {actionError ? <ErrorState error={actionError} compact /> : null}
+      {/* 刷新失败：页面与事件流继续可用，只提示这次没拉到最新（`useAsync` 出错保留旧数据） */}
+      {task.error && detail ? <ErrorState error={task.error} onRetry={task.reload} compact /> : null}
       {task.loading && !detail ? <Card><CardBody className="flex flex-col gap-3"><Skeleton className="h-3 w-1/3" /><Skeleton className="h-3 w-2/3" /><Skeleton className="h-3 w-1/2" /></CardBody></Card> : null}
       {detail ? (
         <TaskWorkspace
