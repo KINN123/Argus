@@ -54,11 +54,10 @@ const DISPLAY_MIN = 30
 /** 业务代码里禁止出现的颜色字面量（语义 token 之外的一切）。
  *  hex 前置断言排除"纯数字"命中：`#116` / `#111` 是 issue 号不是色值（真色值几乎必含 a-f）。 */
 const COLOR_LITERAL = /(#(?![0-9]+\b)[0-9a-fA-F]{3,8}\b|\brgba?\(|\boklch\()/
-/** 允许例外：品牌 SVG 插画需要真实颜色；CodeMirror 主题在 JS 里必须给字面色。 */
+/** 允许例外：品牌 SVG 插画需要真实颜色。（CodeMirror 主题已经全部走 token，不再需要豁免。） */
 const COLOR_ALLOW_FILES = new Set([
   'src/components/app/Wordmark.tsx',
   'src/components/app/GrotBotAvatar.tsx',
-  'src/components/ui/yaml-editor.tsx',
 ])
 
 const VIEWPORTS = [

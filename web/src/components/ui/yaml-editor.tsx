@@ -1,19 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import CodeMirror, {
-  Decoration,
-  EditorView,
-  GutterMarker,
-  RangeSet,
-  RangeSetBuilder,
-  StateEffect,
-  StateField,
-  gutter,
-  keymap,
-} from '@uiw/react-codemirror'
+import CodeMirror, { EditorView } from '@uiw/react-codemirror'
 import { yaml } from '@codemirror/lang-yaml'
 import { Check, Copy, FileCode, Maximize2 } from 'lucide-react'
 import { cn, copyText } from '@/lib/utils'
-import { editorAutoHeight, editorContentLines, useEditorAutoGrow } from '@/lib/editor-autogrow'
+import { editorAutoHeight, editorAutoHeightFromContent, editorContentLines, useEditorAutoGrow } from '@/lib/editor-autogrow'
+import { createEditorTheme, createErrorMarkers, tabKeymap } from '@/components/ui/codemirror-shared'
 
 /**
  * YAML 编辑器 —— **CodeMirror 6**（`@uiw/react-codemirror` + `@codemirror/lang-yaml`）。
@@ -58,135 +49,16 @@ export interface YamlEditorProps {
   error?: YamlEditorError | null
   /** 可选展开动作；由调用方决定弹窗内容，避免编辑器内部复制状态。 */
   onExpand?: () => void
+  /** 根节点 data-testid（同页多个编辑器时定位用） */
+  testId?: string
 }
 
-/* ================================================================ 错误标注（lint 呈现） */
+/* ================================================================ 错误标注 / 编辑手感 / 外观（与 jsonl-editor 共用） */
 
-interface YamlDiag {
-  /** 出错行的行首（gutter 圆点 + 整行底色挂在这里） */
-  lineFrom: number
-  /** 出错位置起止（列级波浪线） */
-  from: number
-  to: number
-}
-
-/** 唯一的写入通道：`null` = 清掉标注 */
-const setYamlDiag = StateEffect.define<YamlDiag | null>()
-
-const yamlDiagField = StateField.define<YamlDiag | null>({
-  create: () => null,
-  update(value, tr) {
-    for (const effect of tr.effects) if (effect.is(setYamlDiag)) return effect.value
-    // 文档一改，旧坐标就作废：先清掉，等页面重新解析后再标（避免标到错行）
-    return tr.docChanged ? null : value
-  },
-})
-
-class ErrorDot extends GutterMarker {
-  override toDOM(): Node {
-    const dot = document.createElement('span')
-    dot.className = 'cm-yaml-error-dot'
-    dot.textContent = '●'
-    dot.setAttribute('aria-hidden', 'true')
-    return dot
-  }
-}
-
-/** 占位圆点：只用来撑出 gutter 宽度，本身是隐藏的（别让它被当成「有错误」） */
-class SpacerDot extends GutterMarker {
-  override toDOM(): Node {
-    const dot = document.createElement('span')
-    dot.className = 'cm-yaml-error-spacer'
-    dot.textContent = '●'
-    dot.setAttribute('aria-hidden', 'true')
-    return dot
-  }
-}
-
-const errorDot = new ErrorDot()
-
-const errorLineDeco = Decoration.line({ class: 'cm-yaml-error-line' })
-const errorMarkDeco = Decoration.mark({ class: 'cm-yaml-error-mark' })
-
-/** 行底 + 列级波浪线（两者都必须按 from 升序塞进 RangeSetBuilder） */
-const yamlErrorDecorations = EditorView.decorations.from(yamlDiagField, (diag) => {
-  if (!diag) return Decoration.none
-  const builder = new RangeSetBuilder<Decoration>()
-  builder.add(diag.lineFrom, diag.lineFrom, errorLineDeco)
-  if (diag.to > diag.from) builder.add(diag.from, diag.to, errorMarkDeco)
-  return builder.finish()
-})
-
-const yamlErrorGutter = gutter({
-  class: 'cm-yaml-error-gutter',
-  markers: (view) => {
-    const diag = view.state.field(yamlDiagField, false)
-    return diag ? RangeSet.of([errorDot.range(diag.lineFrom)]) : RangeSet.empty
-  },
-  // 标注由 StateField 驱动：只有它变了才需要重画 gutter（否则每次输入都重排）
-  lineMarkerChange: (update) => update.transactions.some((tr) => tr.effects.some((e) => e.is(setYamlDiag))),
-  initialSpacer: () => new SpacerDot(),
-})
-
-/* ================================================================ 编辑手感 */
-
-const INDENT = '  '
-
-/**
- * Tab 一律插 **2 个空格**（YAML 的缩进不允许 Tab）；
- * 有选区时整段右移，和上一版手搓编辑器的行为一致。
- */
-function insertIndent(view: EditorView): boolean {
-  const { state } = view
-  const changes: Array<{ from: number; to: number; insert: string }> = []
-  for (const range of state.selection.ranges) {
-    if (range.empty) {
-      changes.push({ from: range.from, to: range.from, insert: INDENT })
-      continue
-    }
-    for (let n = state.doc.lineAt(range.from).number; n <= state.doc.lineAt(range.to).number; n += 1) {
-      const line = state.doc.line(n)
-      changes.push({ from: line.from, to: line.from, insert: INDENT })
-    }
-  }
-  if (changes.length === 0) return false
-  view.dispatch({ changes, userEvent: 'input', scrollIntoView: true })
-  return true
-}
-
-const YAML_KEYMAP = keymap.of([{ key: 'Tab', run: insertIndent }])
-
-/* ================================================================ 外观 */
-
-const YAML_THEME = EditorView.theme({
-  '&': {
-    height: '100%',
-    fontSize: '12px',
-    lineHeight: '1.7',
-    backgroundColor: 'transparent',
-    color: 'var(--color-fg)',
-  },
-  '&.cm-focused': { outline: 'none' },
-  '.cm-scroller': { fontFamily: 'var(--font-mono)', overflow: 'auto' },
-  '.cm-content': { padding: '8px 0', caretColor: 'var(--color-fg)' },
-  '.cm-line': { padding: '0 10px' },
-  '.cm-gutters': {
-    backgroundColor: 'var(--color-surface-3)',
-    color: 'var(--color-fg-3)',
-    border: 'none',
-    borderRight: '1px solid var(--color-line-soft)',
-  },
-  '.cm-lineNumbers .cm-gutterElement': { padding: '0 6px 0 8px', minWidth: '24px', fontSize: '12px' },
-  '.cm-yaml-error-gutter': { width: '14px' },
-  '.cm-yaml-error-gutter .cm-gutterElement': { display: 'grid', placeItems: 'center', padding: 0 },
-  '.cm-yaml-error-dot': { color: 'var(--color-danger)', fontSize: '9px', lineHeight: '1.7' },
-  '.cm-yaml-error-line': { backgroundColor: 'rgba(239, 68, 68, 0.08)' },
-  '.cm-yaml-error-mark': {
-    textDecoration: 'underline wavy var(--color-danger)',
-    textUnderlineOffset: '2px',
-  },
-  '.cm-placeholder': { color: 'var(--color-fg-3)' },
-})
+const { setDiag: setYamlDiag, diagField: yamlDiagField, errorDecorations: yamlErrorDecorations, errorGutter: yamlErrorGutter } =
+  createErrorMarkers('yaml')
+const YAML_KEYMAP = tabKeymap
+const YAML_THEME = createEditorTheme('yaml')
 
 /* ================================================================ 组件 */
 
@@ -202,14 +74,30 @@ export function YamlEditor({
   hint,
   error = null,
   onExpand,
+  testId,
 }: YamlEditorProps) {
   const viewRef = useRef<EditorView | null>(null)
   const [mounted, setMounted] = useState(false)
   const boxRef = useRef<HTMLDivElement | null>(null)
   // 高度随内容自动长（封顶半屏），用户拖过就以用户为准 —— 机制见 lib/editor-autogrow
   // （原实现只在挂载时设一次基准高度；用户 2026-11-13：默认框太低，希望随内容长高）
-  const autoHeight = useMemo(() => editorAutoHeight(rows, editorContentLines(value, rows)), [rows, value])
+  // 与 jsonl-editor 同一套：优先用 CodeMirror 实测的内容高度，没测到再按逻辑行估算
+  // （以前这里只估算，两边对不齐）。
+  const [measured, setMeasured] = useState<{ content: number; chrome: number } | null>(null)
+  const autoHeight = useMemo(() => {
+    if (measured) return editorAutoHeightFromContent(rows, measured.content, measured.chrome)
+    return editorAutoHeight(rows, editorContentLines(value, rows))
+  }, [measured, rows, value])
   useEditorAutoGrow(boxRef, autoHeight)
+
+  const syncMeasuredHeight = (view: EditorView) => {
+    const box = boxRef.current
+    const content = Math.ceil(view.contentHeight)
+    const chrome = box ? Math.max(0, Math.ceil(box.offsetHeight - view.dom.offsetHeight)) : 0
+    setMeasured((previous) =>
+      previous?.content === content && previous.chrome === chrome ? previous : { content, chrome },
+    )
+  }
   // 底部提示条要显示的光标位置（1-based），与 CodeMirror 的 selection 同步
   const [cursor, setCursor] = useState({ line: 1, col: 1 })
   // 复制按钮的「已复制」反馈
@@ -225,6 +113,7 @@ export function YamlEditor({
       YAML_THEME,
       // 光标位置 → 底部提示条（只在这个编辑器里用，不影响别处的 CM 实例）
       EditorView.updateListener.of((update) => {
+        if (update.docChanged || update.geometryChanged) syncMeasuredHeight(update.view)
         if (!update.selectionSet && !update.docChanged) return
         const head = update.state.selection.main.head
         const line = update.state.doc.lineAt(head)
@@ -282,7 +171,7 @@ export function YamlEditor({
         className,
       )}
       ref={boxRef}
-      data-testid="yaml-editor"
+      data-testid={testId ?? 'yaml-editor'}
       data-yaml-error={error ? `${error.line}:${error.col}` : undefined}
     >
       {/* block-start 工具条（对齐 shadcn InputGroup block-start）：文件名 + 光标位置 + 复制 */}
@@ -340,6 +229,7 @@ export function YamlEditor({
           onCreateEditor={(view) => {
             viewRef.current = view
             setMounted(true)
+            window.requestAnimationFrame(() => syncMeasuredHeight(view))
           }}
         />
       </div>

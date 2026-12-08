@@ -1,18 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import CodeMirror, {
-  Decoration,
-  EditorView,
-  GutterMarker,
-  RangeSet,
-  RangeSetBuilder,
-  StateEffect,
-  StateField,
-  gutter,
-  keymap,
-} from '@uiw/react-codemirror'
+import CodeMirror, { EditorView } from '@uiw/react-codemirror'
 import { json } from '@codemirror/lang-json'
 import { Check, Copy, FileJson } from 'lucide-react'
 import { cn, copyText } from '@/lib/utils'
+import { createEditorTheme, createErrorMarkers, tabKeymap } from '@/components/ui/codemirror-shared'
 import { editorAutoHeight, editorAutoHeightFromContent, editorContentLines, useEditorAutoGrow } from '@/lib/editor-autogrow'
 
 /**
@@ -58,121 +49,12 @@ export interface JsonlEditorProps {
   testId?: string
 }
 
-/* ================================================================ 错误标注（与 yaml-editor 同构） */
+/* ================================================================ 错误标注 / 编辑手感 / 外观（与 yaml-editor 共用） */
 
-interface JsonlDiag {
-  lineFrom: number
-  from: number
-  to: number
-}
-
-const setJsonlDiag = StateEffect.define<JsonlDiag | null>()
-
-const jsonlDiagField = StateField.define<JsonlDiag | null>({
-  create: () => null,
-  update(value, tr) {
-    for (const effect of tr.effects) if (effect.is(setJsonlDiag)) return effect.value
-    return tr.docChanged ? null : value
-  },
-})
-
-class ErrorDot extends GutterMarker {
-  override toDOM(): Node {
-    const dot = document.createElement('span')
-    dot.className = 'cm-jsonl-error-dot'
-    dot.textContent = '●'
-    dot.setAttribute('aria-hidden', 'true')
-    return dot
-  }
-}
-
-class SpacerDot extends GutterMarker {
-  override toDOM(): Node {
-    const dot = document.createElement('span')
-    dot.className = 'cm-jsonl-error-spacer'
-    dot.textContent = '●'
-    dot.setAttribute('aria-hidden', 'true')
-    return dot
-  }
-}
-
-const errorDot = new ErrorDot()
-
-const errorLineDeco = Decoration.line({ class: 'cm-jsonl-error-line' })
-const errorMarkDeco = Decoration.mark({ class: 'cm-jsonl-error-mark' })
-
-const jsonlErrorDecorations = EditorView.decorations.from(jsonlDiagField, (diag) => {
-  if (!diag) return Decoration.none
-  const builder = new RangeSetBuilder<Decoration>()
-  builder.add(diag.lineFrom, diag.lineFrom, errorLineDeco)
-  if (diag.to > diag.from) builder.add(diag.from, diag.to, errorMarkDeco)
-  return builder.finish()
-})
-
-const jsonlErrorGutter = gutter({
-  class: 'cm-jsonl-error-gutter',
-  markers: (view) => {
-    const diag = view.state.field(jsonlDiagField, false)
-    return diag ? RangeSet.of([errorDot.range(diag.lineFrom)]) : RangeSet.empty
-  },
-  lineMarkerChange: (update) => update.transactions.some((tr) => tr.effects.some((e) => e.is(setJsonlDiag))),
-  initialSpacer: () => new SpacerDot(),
-})
-
-/* ================================================================ 编辑手感 */
-
-const INDENT = '  '
-
-/** Tab 插 2 个空格（与 YAML 编辑器一致；JSONL 里 Tab 同样不该出现在记录内）。 */
-function insertIndent(view: EditorView): boolean {
-  const { state } = view
-  const changes: Array<{ from: number; to: number; insert: string }> = []
-  for (const range of state.selection.ranges) {
-    if (range.empty) {
-      changes.push({ from: range.from, to: range.from, insert: INDENT })
-      continue
-    }
-    for (let n = state.doc.lineAt(range.from).number; n <= state.doc.lineAt(range.to).number; n += 1) {
-      const line = state.doc.line(n)
-      changes.push({ from: line.from, to: line.from, insert: INDENT })
-    }
-  }
-  if (changes.length === 0) return false
-  view.dispatch({ changes, userEvent: 'input', scrollIntoView: true })
-  return true
-}
-
-const JSONL_KEYMAP = keymap.of([{ key: 'Tab', run: insertIndent }])
-
-const JSONL_THEME = EditorView.theme({
-  '&': {
-    height: '100%',
-    fontSize: '12px',
-    lineHeight: '1.7',
-    backgroundColor: 'transparent',
-    color: 'var(--color-fg)',
-  },
-  '&.cm-focused': { outline: 'none' },
-  '.cm-scroller': { fontFamily: 'var(--font-mono)', overflow: 'auto' },
-  '.cm-content': { padding: '8px 0', caretColor: 'var(--color-fg)' },
-  '.cm-line': { padding: '0 10px' },
-  '.cm-gutters': {
-    backgroundColor: 'var(--color-surface-3)',
-    color: 'var(--color-fg-3)',
-    border: 'none',
-    borderRight: '1px solid var(--color-line-soft)',
-  },
-  '.cm-lineNumbers .cm-gutterElement': { padding: '0 6px 0 8px', minWidth: '24px', fontSize: '12px' },
-  '.cm-jsonl-error-gutter': { width: '14px' },
-  '.cm-jsonl-error-gutter .cm-gutterElement': { display: 'grid', placeItems: 'center', padding: 0 },
-  '.cm-jsonl-error-dot': { color: 'var(--color-danger)', fontSize: '9px', lineHeight: '1.7' },
-  '.cm-jsonl-error-line': { backgroundColor: 'var(--color-danger-weak)' },
-  '.cm-jsonl-error-mark': {
-    textDecoration: 'underline wavy var(--color-danger)',
-    textUnderlineOffset: '2px',
-  },
-  '.cm-placeholder': { color: 'var(--color-fg-3)' },
-})
+const { setDiag: setJsonlDiag, diagField: jsonlDiagField, errorDecorations: jsonlErrorDecorations, errorGutter: jsonlErrorGutter } =
+  createErrorMarkers('jsonl')
+const JSONL_KEYMAP = tabKeymap
+const JSONL_THEME = createEditorTheme('jsonl')
 
 /* ================================================================ 组件 */
 
@@ -228,6 +110,10 @@ export function JsonlEditor({
         const line = update.state.doc.lineAt(head)
         setCursor({ line: line.number, col: head - line.from + 1 })
       }),
+      // 刻意**不**给 CodeMirror 内容加 aria-label：可访问名由下面那个 sr-only 镜像 textarea 承担
+      // （表单序列化与用例的 toHaveValue/fill 都读它）。两个都叫「runner 1 输入」会让
+      // getByLabel 命中两个元素，也会给读屏用户两个同名控件——要改得连镜像一起 aria-hidden，
+      // 那是独立的一件事（会牵动一批用例的定位方式）。
       EditorView.contentAttributes.of({
         ...(error ? { 'aria-invalid': 'true' } : {}),
       }),
