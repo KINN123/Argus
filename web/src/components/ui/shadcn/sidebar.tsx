@@ -38,6 +38,11 @@ import { cn } from '@/lib/utils'
  *  4. 折叠宽度：inset 变体下 `3rem + 1rem`（容器 64 → 内层刚好 48 的 icon rail），
  *     过渡沿用 registry 的 `transition-[left,right,width] duration-200 ease-linear`，没有自写时长；
  *  5. cookie 状态**会读回来**作为初始值（registry 只写不读），刷新后折叠状态不丢。
+ *  6. 外壳两层容器（`sidebar-wrapper` / `sidebar-inset`）用 `overflow-clip` 而不是 registry 的
+ *     `overflow-hidden`（#261）：`hidden` 只挡**用户**滚动，它仍是滚动容器，页面里任何
+ *     `scrollIntoView()`（加 Runner、跳字段、错误摘要）都会把它一起滚走——整个外壳被顶上去、
+ *     `main` 跑到负坐标、底部露出空白、sticky 的提交区被裁到视口外。`clip` 不创建滚动容器，
+ *     裁剪行为不变但**滚不动**，`main` 因此是全页唯一的滚动容器。
  */
 
 const SIDEBAR_COOKIE_NAME = 'sidebar_state'
@@ -138,7 +143,7 @@ export function SidebarProvider({
             } as React.CSSProperties
           }
           className={cn(
-            'group/sidebar-wrapper flex h-svh w-full overflow-hidden has-data-[variant=inset]:bg-surface-2',
+            'group/sidebar-wrapper flex h-svh w-full overflow-clip has-data-[variant=inset]:bg-surface-2',
             className,
           )}
           {...props}
@@ -299,7 +304,7 @@ export function SidebarInset({ className, ...props }: React.ComponentProps<'div'
     <div
       data-slot="sidebar-inset"
       className={cn(
-        'relative flex h-svh w-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background',
+        'relative flex h-svh w-full min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-background',
         'md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ml-0 md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow-xs md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ml-2',
         className,
       )}

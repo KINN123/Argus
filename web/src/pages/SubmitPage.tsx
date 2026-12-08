@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { CheckCircle2, Circle, Link2, Play, Plus, Server, Trash2, Wand2 } from 'lucide-react'
+import { CheckCircle2, ChevronDown, Circle, Link2, Play, Plus, Server, Trash2, Wand2 } from 'lucide-react'
 import { parse as parseYaml } from 'yaml'
 import { api, writeBlockedReason } from '@/api'
 import { toApiError } from '@/api/client'
@@ -25,6 +25,7 @@ import { copyText } from '@/lib/utils'
 import { useAsync } from '@/hooks/useAsync'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { useIdentity } from '@/hooks/useIdentity'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import {
   ensureJsonlRecord,
   jsonlRecords,
@@ -33,6 +34,7 @@ import {
   updateJsonlRecord,
 } from '@/lib/jsonl-records'
 import { validateJsonlInput, validateYamlInput, formatJsonl, type InputIssue } from '@/lib/input-validate'
+import { scrollWithinMain } from '@/lib/scroll'
 import { humanSeconds } from '@/lib/error-copy'
 import { cn } from '@/lib/utils'
 
@@ -577,6 +579,39 @@ export function SubmitPage() {
       : undefined
 
   /**
+   * 窄屏（<xl，与 `xl:grid-cols-[minmax(0,1fr)_310px]` 同一条断点）提交区收成**底部动作条**：
+   * 单列时整张「提交检查」卡贴底常驻，330px 会盖掉 ~37% 视口（手机上把 Runner 输入框整个遮住），
+   * 所以窄屏只留「一行进度 + 两个按钮」，三项检查明细折进 `<details>`——折叠 ≠ 隐藏，仍可达。
+   * 宽屏两列时它是右侧常驻栏，明细常开。
+   */
+  const narrowRail = useMediaQuery('(max-width: 1279.98px)')
+
+  /** 提交检查的三项（宽屏常开；窄屏在 `<details>` 里） */
+  const checkItems = [
+    {
+      id: 'service', done: serviceReady, title: '服务配置',
+      detail: serviceViaRunner
+        ? (serviceReady ? '已有服务 · 接入参数已填' : '已有服务 · url 未填写')
+        : deployRunnerName === ''
+          ? (serviceUrl.trim() ? '已有服务 · URL 已填写' : '已有服务 · URL 未填写')
+          : (serviceReady ? `平台部署 ${deployRunnerObj?.name ?? ''}` : '部署描述尚未填写'),
+    },
+    {
+      id: 'runners', done: runnerReady, title: '测试输入',
+      detail: runnerDrafts.length === 0 ? '未添加（只验证服务）' : !runnerReady && runnerIssueCount === 0 ? 'Runner 输入尚未填写' : `${runnerDrafts.length} 行${runnerIssueCount > 0 ? ` · ${runnerIssueCount} 条问题` : ' · 已填写'}`,
+    },
+    {
+      id: 'validate', done: validateState === 'ok', title: '提交校验',
+      detail: validateState === 'ok' ? '校验通过' : validateState === 'bad' ? `${issues.length} 条问题待处理` : '尚未校验',
+    },
+  ].map((item) => (
+    <div key={item.id} data-testid={`submit-check-${item.id}`} className="flex items-start gap-2.5">
+      {item.done ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success-text" aria-hidden /> : <Circle className="mt-0.5 size-4 shrink-0 text-fg-3" aria-hidden />}
+      <div><p className="text-xs font-medium text-fg">{item.title}</p><p className="mt-0.5 text-2xs text-fg-3">{item.detail}</p></div>
+    </div>
+  ))
+
+  /**
    * 字段级错误：把 `task.name` / `task.runners[0].execution.profile` 这类 path 映射到真实输入框，
    * 用于「摘要里点定位 → 滚过去并聚焦」。
    */
@@ -590,7 +625,7 @@ export function SubmitPage() {
       // 退一步：按前缀找（例如 `task.runners[0].runner` 找不到就落回该 runner 那块）
       Object.entries(fieldRefs.current).find(([key]) => key.startsWith(path.split('.').slice(0, 2).join('.')))?.[1]
     if (!el) return
-    el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    scrollWithinMain(el, { block: 'center', behavior: 'smooth' })
     window.setTimeout(() => el.focus({ preventScroll: true }), 150)
   }
 
@@ -650,7 +685,7 @@ export function SubmitPage() {
     setActiveKey(key)
     window.requestAnimationFrame(() => {
       const row = document.querySelector<HTMLElement>(`[data-testid="runner-row-${nextIndex}"]`)
-      row?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      scrollWithinMain(row, { block: 'center', behavior: 'smooth' })
       row?.querySelector<HTMLElement>('select')?.focus({ preventScroll: true })
     })
   }
@@ -957,7 +992,8 @@ export function SubmitPage() {
           title="01 · 选择服务来源"
         />
         <CardBody className="flex flex-col gap-3">
-          <div className="grid grid-cols-2 gap-3" data-testid="source-mode" role="group" aria-label="服务来源形态">
+          {/* 窄屏单列：两枚卡片各 ~150px 时标题与说明会折成 4 行，390px 下改成上下排 */}
+          <div className="grid gap-3 sm:grid-cols-2" data-testid="source-mode" role="group" aria-label="服务来源形态">
             {([
               { mode: 'deploy' as const, title: '平台部署', description: '部署并管理服务生命周期', icon: Server },
               { mode: 'service' as const, title: '已有服务', description: '接入一个已运行的服务', icon: Link2 },
@@ -1416,12 +1452,12 @@ export function SubmitPage() {
                   （管理台 → 凭据引用），提交时由平台自动绑定，这里可以不填；显式填写始终优先。
                 </p>
                 {envRows.map((row, index) => (
-                  <div key={`env-${index}`} className="flex items-center gap-2">
+                  // 窄屏三行（键 / 值 / 删除），宽屏一行：固定 192px 的键列在 390px 下会把值输入框挤到 ~54px
+                  <div key={`env-${index}`} className="grid gap-2 sm:grid-cols-[12rem_minmax(0,1fr)_auto] sm:items-center">
                     <Input
                       value={row.key}
                       aria-label={`env 键 ${index + 1}`}
                       placeholder="LOG_LEVEL"
-                      className="w-48"
                       onChange={(e) =>
                         setEnvRows((prev) => prev.map((item, i) => (i === index ? { ...item, key: e.target.value } : item)))
                       }
@@ -1434,18 +1470,17 @@ export function SubmitPage() {
                         setEnvRows((prev) => prev.map((item, i) => (i === index ? { ...item, value: e.target.value } : item)))
                       }
                     />
-                    <Button size="sm" variant="ghost" aria-label="删除该环境变量" onClick={() => removeKeyValueRow('env', index)}>
+                    <Button size="sm" variant="ghost" className="justify-self-start" aria-label="删除该环境变量" onClick={() => removeKeyValueRow('env', index)}>
                       <Trash2 className="size-3.5" aria-hidden />
                     </Button>
                   </div>
                 ))}
                 {secretRows.map((row, index) => (
-                  <div key={`secret-${index}`} className="flex items-center gap-2">
+                  <div key={`secret-${index}`} className="grid gap-2 sm:grid-cols-[12rem_minmax(0,1fr)_auto] sm:items-center">
                     <Input
                       value={row.key}
                       aria-label={`secret 键 ${index + 1}`}
                       placeholder="ENDPOINT_API_KEY"
-                      className="w-48"
                       onChange={(e) =>
                         setSecretRows((prev) => prev.map((item, i) => (i === index ? { ...item, key: e.target.value } : item)))
                       }
@@ -1458,7 +1493,7 @@ export function SubmitPage() {
                         setSecretRows((prev) => prev.map((item, i) => (i === index ? { ...item, value: e.target.value } : item)))
                       }
                     />
-                    <Button size="sm" variant="ghost" aria-label="删除该凭据引用" onClick={() => removeKeyValueRow('secret', index)}>
+                    <Button size="sm" variant="ghost" className="justify-self-start" aria-label="删除该凭据引用" onClick={() => removeKeyValueRow('secret', index)}>
                       <Trash2 className="size-3.5" aria-hidden />
                     </Button>
                   </div>
@@ -1539,38 +1574,31 @@ export function SubmitPage() {
 
         </div>
 
-        <Card data-testid="submit-footer" className="max-xl:sticky max-xl:bottom-0 max-xl:z-10 xl:sticky xl:top-4">
-          <CardHeader title="03 · 提交检查" sub={`已完成 ${readyCount}/3 项`} />
-          <CardBody className="flex flex-col gap-4">
-            {[
-              {
-                id: 'service', done: serviceReady, title: '服务配置',
-                detail: serviceViaRunner
-                  ? (serviceReady ? '已有服务 · 接入参数已填' : '已有服务 · url 未填写')
-                  : deployRunnerName === ''
-                    ? (serviceUrl.trim() ? '已有服务 · URL 已填写' : '已有服务 · URL 未填写')
-                    : (serviceReady ? `平台部署 ${deployRunnerObj?.name ?? ''}` : '部署描述尚未填写'),
-              },
-              {
-                id: 'runners', done: runnerReady, title: '测试输入',
-                detail: runnerDrafts.length === 0 ? '未添加（只验证服务）' : !runnerReady && runnerIssueCount === 0 ? 'Runner 输入尚未填写' : `${runnerDrafts.length} 行${runnerIssueCount > 0 ? ` · ${runnerIssueCount} 条问题` : ' · 已填写'}`,
-              },
-              {
-                id: 'validate', done: validateState === 'ok', title: '提交校验',
-                detail: validateState === 'ok' ? '校验通过' : validateState === 'bad' ? `${issues.length} 条问题待处理` : '尚未校验',
-              },
-            ].map((item) => (
-              <div key={item.id} data-testid={`submit-check-${item.id}`} className="flex items-start gap-2.5">
-                {item.done ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success-text" aria-hidden /> : <Circle className="mt-0.5 size-4 shrink-0 text-fg-3" aria-hidden />}
-                <div><p className="text-xs font-medium text-fg">{item.title}</p><p className="mt-0.5 text-2xs text-fg-3">{item.detail}</p></div>
-              </div>
-            ))}
+        <Card
+          data-testid="submit-footer"
+          className="max-xl:sticky max-xl:bottom-0 max-xl:z-10 max-xl:shadow-overlay xl:sticky xl:top-4"
+        >
+          {/* 窄屏由下面的 <summary> 承担标题行，卡头收起（省 ~50px 贴底高度） */}
+          <CardHeader className="max-xl:hidden" title="03 · 提交检查" sub={`已完成 ${readyCount}/3 项`} />
+          <CardBody className="flex flex-col gap-4 max-xl:gap-3 max-xl:px-4 max-xl:py-3">
+            {narrowRail ? (
+              <details className="group rounded-lg border border-line-soft px-3 py-2">
+                <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-medium text-fg [&::-webkit-details-marker]:hidden">
+                  <ChevronDown className="size-4 shrink-0 text-fg-3 transition-transform group-open:rotate-180" aria-hidden />
+                  03 · 提交检查
+                  <span className="ml-auto text-2xs font-normal text-fg-3">已完成 {readyCount}/3 项</span>
+                </summary>
+                <div className="mt-3 flex flex-col gap-4">{checkItems}</div>
+              </details>
+            ) : (
+              checkItems
+            )}
             {blocked || submitBlockers.length > 0 ? (
               <p className="text-2xs text-danger-text">{blocked ?? submitBlockers.join('；')}</p>
             ) : catalogLoading ? (
               <p className="text-2xs text-fg-3">Runner 目录加载中…</p>
             ) : null}
-            <div className="grid grid-cols-[1fr_1.35fr] gap-2 border-t border-line-soft pt-4">
+            <div className="grid grid-cols-[1fr_1.35fr] gap-2 border-t border-line-soft pt-4 max-xl:pt-3">
               <Button data-testid="validate-task" variant="secondary" loading={dryRunning} disabled={submitDisabled} aria-disabled={submitDisabled} title={submitTitle} onClick={() => void onDryRun()}>校验全部配置</Button>
               <Button variant={submitDisabled ? 'secondary' : 'primary'} data-testid="submit-task" loading={submitting} disabled={submitDisabled} aria-disabled={submitDisabled} title={submitTitle} icon={<Play className="size-3.5" aria-hidden />} onClick={() => void onSubmit()}>提交 Task</Button>
             </div>

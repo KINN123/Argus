@@ -3,6 +3,7 @@ import { Check, Copy, Crosshair } from 'lucide-react'
 import type { ApiErrorBody, ValidationIssue } from '@/api/types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { scrollWithinMain } from '@/lib/scroll'
 import { cn, copyText } from '@/lib/utils'
 
 /**
@@ -10,8 +11,9 @@ import { cn, copyText } from '@/lib/utils'
  *
  * 三条硬约束：
  *  1. **不自动消失**：它是页面里的一个块，不是 toast；
- *  2. **自己滚进视口并拿焦点**：`scrollIntoView({block:'center'})` + 焦点移到摘要，
- *     否则用户停在底部「提交」按钮处，错误渲染在文档顶部 279px 之外（实测过）；
+ *  2. **自己滚进视口并拿焦点**：`scrollWithinMain(node, {block:'center'})` + 焦点移到摘要，
+ *     否则用户停在底部「提交」按钮处，错误渲染在文档顶部 279px 之外（实测过）。
+ *     只滚 `#main`（#261 / #263）——裸 `scrollIntoView` 会把 `overflow:hidden` 的外壳一起滚走。
  *  3. 语义完整：`role="alert"` + `aria-live="assertive"`，读屏也会播报。
  *
  * 内容：`code` + `message` + `retryable`；`detail.issues[]` 逐条列 `path → message`（可点跳字段）；
@@ -42,7 +44,7 @@ export function FormErrorSummary({ error, issues = [], onJumpTo, className }: Fo
     if (!error && issues.length === 0) return
     const node = ref.current
     if (!node) return
-    node.scrollIntoView({ block: 'center', behavior: 'auto' })
+    scrollWithinMain(node, { block: 'center', behavior: 'auto' })
     // 等滚动开始后再聚焦，避免焦点把滚动打断
     const timer = window.setTimeout(() => node.focus({ preventScroll: true }), 120)
     return () => window.clearTimeout(timer)

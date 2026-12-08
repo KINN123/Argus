@@ -34,7 +34,12 @@ function titleFor(pathname: string): { title: string; sub: string } {
 }
 
 /**
- * 站点页头（shadcn `dashboard-01` 的 SiteHeader）：sticky、h-14、`border-b border-border/60`。
+ * 站点页头（shadcn `dashboard-01` 的 SiteHeader）：`sticky top-0`、h-14、`border-b border-border/60`。
+ *
+ * 它是 `main`（全页唯一的滚动容器）的**兄弟节点**，页头在滚动容器之外，本来就常驻——`sticky top-0 z-20`
+ * 是**兜底**（#263 B）：万一将来又有哪个子孙把祖先滚起来（外壳现在是 `overflow-clip`，滚不动），
+ * 页头仍然钉在最近滚动视口的顶部，不会像 v0.11.4 那样永久消失、只能刷新。
+ * 今天它是惰性的（没有可滚祖先），不影响任何布局。
  *
  * 左起：侧栏折叠按钮（移动端就是汉堡，点开 sheet）→ 面包屑（当前页名）；**不显示页面副标题**（用户 2026-11-09：
  * "集群忙不忙、谁在排队……"这类副标题是自说自话，删掉；面包屑本身就够说明在哪一页）；
@@ -47,7 +52,7 @@ export function SiteHeader() {
   const { title } = titleFor(pathname)
   const commandMenu = useCommandMenu()
   return (
-    <header className="flex h-14 shrink-0 items-center gap-2.5 border-b border-border/60 bg-background px-4">
+    <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-2.5 border-b border-border/60 bg-background px-4">
       <SidebarTrigger />
       {/* 移动端侧栏在 sheet 里，页头留一个品牌入口（≥md 时品牌在侧栏顶部，这里隐藏） */}
       <Link to="/" aria-label="Argus 首页" className="flex shrink-0 items-center md:hidden">
