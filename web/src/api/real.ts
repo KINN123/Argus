@@ -3,7 +3,7 @@
  * 基址由 api/client.ts 的 `API_BASE` 拼接（默认 `/api/v1`），这里只写资源路径。
  */
 import type { Api, LogOptions } from './contract'
-import { API_BASE, ApiClientError, authHeaders, normalizeErrorBody, qs, request, requestText } from './client'
+import { API_BASE, ApiClientError, authHeaders, normalizeErrorBody, qs, request, requestText, requestVoid } from './client'
 import { asArray, asPage, normalizeRunner } from './normalize'
 import { applyIdentity } from './auth'
 import type {
@@ -358,7 +358,8 @@ export const realApi: Api = {
   },
 
   async deleteAdminSharedMount(name: string): Promise<void> {
-    await request<void>(`/admin/shared-mounts/${encodeURIComponent(name)}`, { method: 'DELETE' })
+    // 契约里唯一合法的空体端点（204）：走 requestVoid；其余端点的空体现在会抛 RESULT_INVALID
+    await requestVoid(`/admin/shared-mounts/${encodeURIComponent(name)}`, { method: 'DELETE' })
   },
 
   /**

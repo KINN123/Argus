@@ -227,12 +227,26 @@ export async function http(path: string, init: RequestInit = {}): Promise<Respon
   return res
 }
 
-/** JSON 响应；204 / 空体返回 undefined。 */
+/**
+ * JSON 响应。**空体是异常**（204 或空文本都抛 `RESULT_INVALID`）。
+ *
+ * 以前这里对空体返回 `undefined as T`：调用方按 `Promise<X>` 写、拿到的却是 undefined，
+ * 页面要么渲染成没有错误也没有重试的空白（Task 详情遇到 200 空体时），要么在
+ * `created.token` 这类地方直接崩在渲染期。
+ *
+ * 契约里需要返回对象的端点都声明了响应体（连 DELETE 也是 200 + schema），唯一合法的空体是
+ * `DELETE /admin/shared-mounts/{name}` → 204，它走 `requestVoid`。
+ */
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await http(path, init)
-  if (res.status === 204) return undefined as T
-  const text = await res.text()
-  if (!text) return undefined as T
+  const text = res.status === 204 ? '' : await res.text()
+  if (!text) {
+    throw new ApiClientError(res.status, {
+      code: 'RESULT_INVALID',
+      message: '接口返回了空响应体',
+      retryable: true,
+    })
+  }
   try {
     return JSON.parse(text) as T
   } catch {
@@ -243,6 +257,12 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
       retryable: false,
     })
   }
+}
+
+/** 不需要响应体的请求（204 / 空体合法）：把 body 消费掉，避免连接挂起。 */
+export async function requestVoid(path: string, init: RequestInit = {}): Promise<void> {
+  const res = await http(path, init)
+  await res.text().catch(() => '')
 }
 
 /** 文本响应（日志 `text/plain`）。 */
