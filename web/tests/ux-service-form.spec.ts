@@ -27,9 +27,13 @@ test('① 已有服务 = exist-deploy 参数表单：url 必填 + 模型路径�
   // 联想输入框：聚焦即列出 /models 的候选（mock 给了 3 个模型）
   const path = page.getByTestId('deploy-input-model_path')
   await expect(path).toBeVisible()
-  await path.click()
   const listbox = page.getByTestId('deploy-input-model_path-listbox')
-  await expect(listbox).toBeVisible()
+  // 模型目录是**防抖 400ms + 接口延迟**后才到的：点早了候选还没到，浮层不会开。
+  // 这条用例在 main 上就是时序 flaky（实测 3 次里失败 1 次），所以整段重试而不是只点一次。
+  await expect(async () => {
+    await path.click()
+    await expect(listbox).toBeVisible({ timeout: 1_000 })
+  }).toPass({ timeout: 15_000, intervals: [300] })
   await expect(listbox.getByRole('option')).toHaveCount(3)
 
   // 候选浮层挂在输入框下方：输入框始终可见，不被弹层遮住（这次的回归点）
