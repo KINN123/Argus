@@ -626,7 +626,7 @@ func (s *Scheduler) JobFinished(ctx context.Context, o ports.JobOutcome) error {
 		// 否则照旧 failureFromOutcome——timeout / Pod 错误等相位归因不被产物内容覆盖。
 		if o.Phase == "failed" && s.validator != nil && s.cfg.StorageRoot != "" {
 			dir := s.runnerDir(k.TaskID, k.AttemptNo, k.Seq, artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name))
-			if f := s.validator.ClassifyRunnerFailure(ctx, k, dir, o.ExitCode); f != nil {
+			if f := s.validator.ClassifyRunnerFailure(ctx, k, rr.Role, dir, o.ExitCode); f != nil {
 				return s.finishFailed(ctx, k, *f, exitCode)
 			}
 		}

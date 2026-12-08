@@ -234,7 +234,7 @@ func TestClassifyRunnerFailure(t *testing.T) {
 
 	// 自报附录 D 码 → 采纳（retryable 用 runner 实例值）。
 	writeOut(t, dir, "result.json", failedWithCode())
-	f := v.ClassifyRunnerFailure(context.Background(), key(), dir, &one)
+	f := v.ClassifyRunnerFailure(context.Background(), key(), domain.RoleTest, dir, &one)
 	if f == nil || f.Code != domain.CodeValidationError || f.Retryable {
 		t.Fatalf("应采纳自报 VALIDATION_ERROR，得到 %+v", f)
 	}
@@ -247,37 +247,97 @@ func TestClassifyRunnerFailure(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "result.json")); err != nil {
 		t.Fatal(err)
 	}
-	if f := v.ClassifyRunnerFailure(context.Background(), key(), dir, &one); f != nil {
+	if f := v.ClassifyRunnerFailure(context.Background(), key(), domain.RoleTest, dir, &one); f != nil {
 		t.Fatalf("缺失 result.json 应返回 nil，得到 %+v", f)
 	}
 
 	// 码不在附录 D（如中文 note）→ nil。
 	writeOut(t, dir, "result.json", strings.Replace(failedWithCode(),
 		`"code": "VALIDATION_ERROR"`, `"code": "未执行任何压测"`, 1))
-	if f := v.ClassifyRunnerFailure(context.Background(), key(), dir, &one); f != nil {
+	if f := v.ClassifyRunnerFailure(context.Background(), key(), domain.RoleTest, dir, &one); f != nil {
 		t.Fatalf("非枚举码应返回 nil，得到 %+v", f)
 	}
 
 	// 标识不一致（残留产物）→ nil。
 	writeOut(t, dir, "result.json", failedWithCode())
 	writeOut(t, dir, "result.json", strings.Replace(failedWithCode(), `"runner_seq": 3`, `"runner_seq": 9`, 1))
-	if f := v.ClassifyRunnerFailure(context.Background(), key(), dir, &one); f != nil {
+	if f := v.ClassifyRunnerFailure(context.Background(), key(), domain.RoleTest, dir, &one); f != nil {
 		t.Fatalf("标识不一致应返回 nil，得到 %+v", f)
 	}
 
 	// 自报 succeeded 但退出非零（契约矛盾）→ nil，保守回退。
 	writeOut(t, dir, "result.json", validResult2)
-	if f := v.ClassifyRunnerFailure(context.Background(), key(), dir, &one); f != nil {
+	if f := v.ClassifyRunnerFailure(context.Background(), key(), domain.RoleTest, dir, &one); f != nil {
 		t.Fatalf("status=succeeded 应返回 nil，得到 %+v", f)
 	}
 
 	// exit 0 / 无退出码 → nil。
 	writeOut(t, dir, "result.json", failedWithCode())
 	zero := int32(0)
-	if f := v.ClassifyRunnerFailure(context.Background(), key(), dir, &zero); f != nil {
+	if f := v.ClassifyRunnerFailure(context.Background(), key(), domain.RoleTest, dir, &zero); f != nil {
 		t.Fatalf("exit 0 应返回 nil，得到 %+v", f)
 	}
-	if f := v.ClassifyRunnerFailure(context.Background(), key(), dir, nil); f != nil {
+	if f := v.ClassifyRunnerFailure(context.Background(), key(), domain.RoleTest, dir, nil); f != nil {
 		t.Fatalf("无退出码应返回 nil，得到 %+v", f)
+	}
+}
+
+// issue #253：deploy/clean 的失败归类读 deploy-state.json（产物契约 §9.2），
+// 不再只认 result.json。DEPLOY_BLOCKED 携 retryable=true（outcome.go 据此映射
+// service_unavailable，可重试）。
+func TestClassifyRunnerFailureDeployState(t *testing.T) {
+	v := &Validator{MaxBytes: 1 << 20}
+	dir := t.TempDir()
+	two := int32(2)
+
+	deployState := func(code string) string {
+		return `{"release_name":"arg-x","namespace":"argus","genet_status":"deployed",` +
+			`"phase":"blocked","reason":"values 未声明 service.role",` +
+			`"failure":{"code":"` + code + `","reason":"invalid_values",` +
+			`"message":"stack values missing service.role (issue #244)"}}`
+	}
+
+	// DEPLOY_FAILED → 采纳，retryable=false。
+	writeOut(t, dir, "deploy-state.json", deployState("DEPLOY_FAILED"))
+	f := v.ClassifyRunnerFailure(context.Background(), key(), domain.RoleDeploy, dir, &two)
+	if f == nil || f.Code != domain.CodeDeployFailed || f.Retryable {
+		t.Fatalf("DEPLOY_FAILED 应被采纳（retryable=false），得到 %+v", f)
+	}
+	if f.Detail["exit_code"] != int32(2) || f.Detail["deploy_phase"] != "blocked" {
+		t.Fatalf("detail 应合并 exit_code/deploy_phase，得到 %+v", f.Detail)
+	}
+
+	// DEPLOY_BLOCKED → 采纳，retryable=true（outcome 映射 service_unavailable 可重试）。
+	writeOut(t, dir, "deploy-state.json", deployState("DEPLOY_BLOCKED"))
+	f = v.ClassifyRunnerFailure(context.Background(), key(), domain.RoleDeploy, dir, &two)
+	if f == nil || f.Code != domain.CodeDeployBlocked || !f.Retryable {
+		t.Fatalf("DEPLOY_BLOCKED 应被采纳（retryable=true），得到 %+v", f)
+	}
+
+	// 文件缺失 → nil（回退 outcome 相位归因，如 Pod 错误/超窗）。
+	if err := os.Remove(filepath.Join(dir, "deploy-state.json")); err != nil {
+		t.Fatal(err)
+	}
+	if f := v.ClassifyRunnerFailure(context.Background(), key(), domain.RoleDeploy, dir, &two); f != nil {
+		t.Fatalf("deploy-state.json 缺失应返回 nil，得到 %+v", f)
+	}
+
+	// 坏 JSON → nil。
+	writeOut(t, dir, "deploy-state.json", "{broken")
+	if f := v.ClassifyRunnerFailure(context.Background(), key(), domain.RoleDeploy, dir, &two); f != nil {
+		t.Fatalf("坏 JSON 应返回 nil，得到 %+v", f)
+	}
+
+	// 码不在附录 D → nil。
+	writeOut(t, dir, "deploy-state.json",
+		`{"phase":"blocked","failure":{"code":"MY_OWN_CODE","reason":"x"}}`)
+	if f := v.ClassifyRunnerFailure(context.Background(), key(), domain.RoleDeploy, dir, &two); f != nil {
+		t.Fatalf("非枚举码应返回 nil，得到 %+v", f)
+	}
+
+	// 无 failure（如 ready 相位残留）→ nil。
+	writeOut(t, dir, "deploy-state.json", `{"phase":"ready"}`)
+	if f := v.ClassifyRunnerFailure(context.Background(), key(), domain.RoleDeploy, dir, &two); f != nil {
+		t.Fatalf("无 failure 应返回 nil，得到 %+v", f)
 	}
 }

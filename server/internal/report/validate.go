@@ -21,6 +21,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/ucm-system/testplane/server/internal/deploystate"
 	"github.com/ucm-system/testplane/server/internal/domain"
 )
 
@@ -158,10 +159,17 @@ func (v *Validator) ValidateRunnerOutput(ctx context.Context, k domain.RunnerKey
 // 存在性与 schema 校验（那是 ValidateRunnerOutput 的事）：「跑挂了、压根没写产物」
 // 的 RESULT_MISSING / RESULT_INVALID 语义与超时 / 容器错误的相位归因不能互相覆盖。
 func (v *Validator) ClassifyRunnerFailure(ctx context.Context, k domain.RunnerKey,
-	outputDir string, exitCode *int32) *domain.Failure {
+	role, outputDir string, exitCode *int32) *domain.Failure {
 
 	if exitCode == nil || *exitCode == 0 {
 		return nil
+	}
+	// 按 role 分派产物契约（issue #253）：deploy/clean 的产物是 deploy-state.json
+	//（execution §9.2，无 result.json 契约），失败归类读它；test/pre_check 走
+	// result.json（#236 原路径）。
+	switch role {
+	case domain.RoleDeploy, domain.RoleClean:
+		return v.classifyDeployStateFailure(k, outputDir, exitCode)
 	}
 	var size int64
 	if !isNotDir(outputDir) {
@@ -199,6 +207,46 @@ func (v *Validator) ClassifyRunnerFailure(ctx context.Context, k domain.RunnerKe
 		"exit_code": *exitCode, "task_id": k.TaskID, "attempt_no": k.AttemptNo, "seq": k.Seq,
 	})
 	return &f
+}
+
+// classifyDeployStateFailure 是 deploy/clean 失败路径的归类（issue #253）：读
+// deploy-state.json（§9.2 唯一状态出口）的 failure{code,reason,message}，复用
+// server 侧 deploystate.Parse（含五值 phase 枚举与字段校验）。同样只做轻量归类：
+// 文件缺失 / 解析不过 / 无 failure / 码不在附录 D → nil，回退 outcome 相位归因。
+// 文件落在该执行记录自己的产物目录里（dir 已按 task/attempt/seq 定界），无需
+// 内容级标识校验。
+func (v *Validator) classifyDeployStateFailure(k domain.RunnerKey,
+	outputDir string, exitCode *int32) *domain.Failure {
+
+	data, err := os.ReadFile(filepath.Join(outputDir, "deploy-state.json"))
+	if err != nil {
+		return nil
+	}
+	ds, perr := deploystate.Parse(data)
+	if perr != nil {
+		return nil
+	}
+	if ds.Failure == nil || ds.Failure.Code == "" || !domain.KnownCode(ds.Failure.Code) {
+		return nil
+	}
+	code := ds.Failure.Code
+	msg := ds.Failure.Message
+	if msg == "" {
+		msg = ds.Failure.Reason
+	}
+	if msg == "" {
+		msg = "deploy failed: " + ds.Phase
+	}
+	return &domain.Failure{
+		Code:    code,
+		Message: msg,
+		Detail: map[string]any{
+			"exit_code": *exitCode, "deploy_phase": ds.Phase,
+			"deploy_reason": ds.Failure.Reason,
+			"task_id":       k.TaskID, "attempt_no": k.AttemptNo, "seq": k.Seq,
+		},
+		Retryable: domain.Retryable(code),
+	}
 }
 
 // classifyNonzero 非零退出的失败归类（C-7.1 第 6 条）：result.json 的 error.code 属
