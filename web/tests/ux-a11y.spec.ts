@@ -101,6 +101,43 @@ test('⑦ /testers?open= 直接打开抽屉，关闭后 URL 去掉该参数', as
   await expect(page).not.toHaveURL(/open=/)
 })
 
+test('⑨ 抽屉焦点陷阱：Tab 不进背景，Esc 关闭后焦点回到触发按钮', async ({ page }) => {
+  // 抽屉以前是手写 portal：只有 role=dialog + document 级 Esc，没有陷阱 / 初始焦点 / 焦点恢复，
+  // 背景也没设 inert——键盘用户 Tab 会走完整张背景页，关闭后焦点掉回 <body>。现在底层是 Radix Dialog。
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  await page.goto('/runners')
+
+  const trigger = page.getByRole('button', { name: /查看 .* 详情/ }).first()
+  await expect(trigger).toBeVisible({ timeout: 20_000 })
+  // 打开后背景会被 aria-hidden，getByRole 就再也解析不到它了——先拿句柄
+  const triggerHandle = await trigger.elementHandle()
+  await trigger.click()
+
+  const drawer = page.getByRole('dialog')
+  await expect(drawer).toBeVisible()
+  // Radix 不设 aria-modal，而是把对话框之外的元素整体 aria-hidden（hideOthers，标在顶层元素上）——
+  // 背景对读屏不可达，比声明式 aria-modal 更可靠
+  expect(
+    await triggerHandle!.evaluate((el) => Boolean(el.closest('[aria-hidden="true"]'))),
+    '抽屉打开时背景（含触发按钮）应被 aria-hidden',
+  ).toBe(true)
+
+  expect(
+    await page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]'))),
+    '打开抽屉后焦点应在抽屉内',
+  ).toBe(true)
+
+  for (let step = 1; step <= 8; step += 1) {
+    await page.keyboard.press('Tab')
+    const inside = await page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]')))
+    expect(inside, `第 ${step} 次 Tab 后焦点仍应在抽屉内`).toBe(true)
+  }
+
+  await page.keyboard.press('Escape')
+  await expect(drawer).toBeHidden()
+  await expect(trigger).toBeFocused()
+})
+
 test('⑧ 900px 宽：没有右栏了，事件流在「执行细节」页签里照样可达', async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 900 })
   await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
@@ -125,4 +162,23 @@ test('C3 runner 时间线节点可聚焦并用键盘打开 runner 日志面板',
   await expect(node).toHaveAttribute('aria-current', 'true')
   await page.getByRole('tab', { name: '日志', exact: true }).click()
   await expect(page.getByRole('log').first()).toBeVisible()
+})
+
+test('⑬ 抽屉开着时 Ctrl/⌘+K 不叠一层（CommandMenu 的模态守卫）', async ({ page }) => {
+  // CommandMenu 用 `[role="dialog"][aria-modal="true"]` 判断"已有别的模态开着"；
+  // Radix 1.3.1 自己不设 aria-modal，抽屉必须显式写上，否则 Ctrl+K 会叠在抽屉上再开一层。
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  await page.goto('/runners')
+
+  const trigger = page.getByRole('button', { name: /查看 .* 详情/ }).first()
+  await expect(trigger).toBeVisible({ timeout: 20_000 })
+  await trigger.click()
+
+  const drawer = page.getByRole('dialog')
+  await expect(drawer).toBeVisible()
+  await expect(drawer).toHaveAttribute('aria-modal', 'true')
+
+  await page.keyboard.press('ControlOrMeta+k')
+  await page.waitForTimeout(400)
+  await expect(page.getByRole('dialog')).toHaveCount(1)
 })
