@@ -1,7 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronRight, RefreshCw } from 'lucide-react'
-import CodeMirror, { EditorView } from '@uiw/react-codemirror'
-import { json } from '@codemirror/lang-json'
 import { api } from '@/api'
 import type {
   ApiErrorBody,
@@ -25,6 +23,12 @@ import { Banner, LoadingBlock } from '@/components/ui/states'
 import { Table, TableEmpty, TableWrap, TBody, TD, TH, THead, TR } from '@/components/ui/table'
 import { useInterval } from '@/hooks/useInterval'
 import { cn, formatClock, truncate } from '@/lib/utils'
+
+/**
+ * CodeMirror（约 424KB）只在这个抽屉的「Genet 原始 JSON」里用到，lazy 拆出去——
+ * 静态 import 会把它拖进概览页的关键路径（首页每次加载都多背 138KB gz）。
+ */
+const RawJsonViewer = lazy(() => import('@/components/app/RawJsonViewer'))
 
 /**
  * 资源池面板（观测层前端，概览页「全部 Task」之上的区块）。
@@ -766,6 +770,8 @@ function ServiceDrawer({ name, onClose }: { name: string; onClose: () => void })
   const [detail, setDetail] = useState<ServiceDetail | null>(null)
   const [error, setError] = useState<ApiErrorBody | null>(null)
   const [loading, setLoading] = useState(true)
+  /** 「Genet 原始 JSON」是否展开：展开才挂 lazy 的 CodeMirror */
+  const [rawOpen, setRawOpen] = useState(false)
 
   useEffect(() => {
     let alive = true
@@ -904,22 +910,25 @@ function ServiceDrawer({ name, onClose }: { name: string; onClose: () => void })
           ) : null}
 
           {detail.raw != null ? (
-            <details>
+            /* 展开时才挂 CodeMirror（lazy chunk）：抽屉打开本身不该触发 424KB 的下载 */
+            <details onToggle={(event) => setRawOpen(event.currentTarget.open)}>
               <summary className="inline-flex h-8 cursor-pointer list-none items-center gap-1 text-xs text-fg-3 hover:text-fg-2 [&::-webkit-details-marker]:hidden">
                 <ChevronRight className="size-3.5 transition-transform group-open:rotate-90" aria-hidden />
                 Genet 原始 JSON
               </summary>
-              <div className="mt-2 overflow-hidden rounded-md" data-testid="pool-drawer-raw">
-                <CodeMirror
-                  value={JSON.stringify(detail.raw, null, 2)}
-                  readOnly
-                  editable={false}
-                  extensions={[json(), EditorView.lineWrapping]}
-                  theme="light"
-                  basicSetup={{ lineNumbers: true, foldGutter: true, highlightActiveLine: false }}
-                  height="280px"
-                />
-              </div>
+              {rawOpen ? (
+                <div className="mt-2 overflow-hidden rounded-md" data-testid="pool-drawer-raw">
+                  <Suspense
+                    fallback={
+                      <pre className="max-h-48 overflow-auto rounded-md bg-surface-2 px-3 py-2 font-mono text-xs leading-5 text-fg-2">
+                        {JSON.stringify(detail.raw, null, 2)}
+                      </pre>
+                    }
+                  >
+                    <RawJsonViewer value={JSON.stringify(detail.raw, null, 2)} />
+                  </Suspense>
+                </div>
+              ) : null}
             </details>
           ) : null}
         </div>

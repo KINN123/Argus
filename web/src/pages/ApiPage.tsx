@@ -1,7 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ChevronDown, Download, Search } from 'lucide-react'
 import { parse as parseYaml } from 'yaml'
-import specSource from '@/generated/openapi.yaml?raw'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
@@ -13,8 +12,11 @@ import { saveBlob } from '@/lib/download'
  * API 页（`/api`）。
  *
  * 数据**只来自** `server/api/openapi.yaml`：构建前由 `scripts/sync-spec.mjs` 单向投影到
- * `src/generated/openapi.yaml`，这里 `?raw` 读进来用 `yaml` 解析 —— 页面里没有任何手抄的端点表，
+ * `src/generated/openapi.yaml`，这里读进来用 `yaml` 解析 —— 页面里没有任何手抄的端点表，
  * 「下载 openapi.yaml」下发的也是同一份字节，所以展示与契约不会漂移。
+ *
+ * 契约文本用**动态 import** 按需加载：静态 `?raw` import 会把 298KB 的 spec 整份塞进本页的 JS chunk
+ * （实测 chunk 304KB，其中 ~290KB 是 spec 文本），而页面自身只有 ~10KB。
  *
  * 展示粒度按用户要求：**按 tag 分组**列 `METHOD path — summary`，点行展开 parameters / responses 摘要
  * （不做完整 schema 树；要看全的下源文件）。
@@ -101,13 +103,34 @@ function buildOperations(spec: Record<string, unknown>): Operation[] {
 }
 
 export function ApiPage() {
+  /** 契约文本（按需加载的独立 chunk）；null = 还没到 */
+  const [specSource, setSpecSource] = useState<string | null>(null)
+  const [specError, setSpecError] = useState<string | null>(null)
+  const [reloadToken, setReloadToken] = useState(0)
+
+  useEffect(() => {
+    let alive = true
+    setSpecError(null)
+    import('@/generated/openapi.yaml?raw')
+      .then((mod) => {
+        if (alive) setSpecSource(mod.default)
+      })
+      .catch((error: unknown) => {
+        if (alive) setSpecError(error instanceof Error ? error.message : String(error))
+      })
+    return () => {
+      alive = false
+    }
+  }, [reloadToken])
+
   const { operations, info } = useMemo(() => {
+    if (specSource == null) return { operations: [] as Operation[], info: {} as { title?: string; version?: string } }
     const spec = parseYaml(specSource) as Record<string, unknown>
     return {
       operations: buildOperations(spec),
       info: (spec.info ?? {}) as { title?: string; version?: string },
     }
-  }, [])
+  }, [specSource])
 
   const [keyword, setKeyword] = useState('')
   const [expanded, setExpanded] = useState<string | null>(null)
@@ -134,6 +157,7 @@ export function ApiPage() {
   const shown = groups.reduce((sum, [, items]) => sum + items.length, 0)
 
   const download = () => {
+    if (specSource == null) return
     saveBlob(new Blob([specSource], { type: 'application/yaml' }), 'openapi.yaml')
   }
 
@@ -143,7 +167,11 @@ export function ApiPage() {
         <CardHeader
           tone="primary"
           title="API 参考"
-          sub={`${info.title ?? 'openapi.yaml'}${info.version ? ` · v${info.version}` : ''}`}
+          sub={
+            specSource == null && !specError
+              ? '正在加载契约…'
+              : `${info.title ?? 'openapi.yaml'}${info.version ? ` · v${info.version}` : ''}`
+          }
           actions={
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative">
@@ -164,6 +192,7 @@ export function ApiPage() {
                 variant="primary"
                 data-testid="download-openapi"
                 icon={<Download className="size-3" aria-hidden />}
+                disabled={specSource == null}
                 onClick={download}
               >
                 下载 openapi.yaml
@@ -172,7 +201,10 @@ export function ApiPage() {
           }
         />
         <CardBody className="flex flex-wrap items-center gap-3 text-xs text-fg-3">
-          <span data-testid="api-endpoint-count">共 {operations.length} 个端点</span>
+          {/* 契约还没到时不能显示「共 0 个端点」——那是把加载态说成空结果 */}
+          <span data-testid="api-endpoint-count">
+            {specSource == null && !specError ? '正在加载 openapi.yaml…' : `共 ${operations.length} 个端点`}
+          </span>
           <span aria-hidden>·</span>
           <span>
             {groups.length} 个分组
@@ -186,9 +218,25 @@ export function ApiPage() {
       {groups.length === 0 ? (
         <Card>
           <CardBody>
-            <p className="py-8 text-center text-sm text-fg-3" data-testid="api-empty">
-              没有匹配「{keyword}」的端点
-            </p>
+            {/* 契约还没到 / 加载失败时别闪「没有匹配的端点」——那会把加载态说成空结果 */}
+            {specError ? (
+              <div className="flex flex-col items-center gap-3 py-8">
+                <p className="text-center text-sm text-danger-text" data-testid="api-spec-error">
+                  契约加载失败：{specError}
+                </p>
+                <Button size="sm" variant="secondary" onClick={() => setReloadToken((token) => token + 1)}>
+                  重试
+                </Button>
+              </div>
+            ) : specSource == null ? (
+              <p className="py-8 text-center text-sm text-fg-3" data-testid="api-spec-loading">
+                正在加载 openapi.yaml…
+              </p>
+            ) : (
+              <p className="py-8 text-center text-sm text-fg-3" data-testid="api-empty">
+                没有匹配「{keyword}」的端点
+              </p>
+            )}
           </CardBody>
         </Card>
       ) : (
