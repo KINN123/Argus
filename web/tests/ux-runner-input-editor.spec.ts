@@ -68,9 +68,9 @@ test('默认原始 JSONL；切到结构化后只展开必填，可选参数、�
   const datasetLabel = form.locator('label[for="runner-structured-input-1-dataset"]')
   await expect(form.getByText('数据集在容器内的绝对路径')).toHaveCount(0)
   const datasetHelp = form.getByRole('button', { name: '查看参数 dataset 说明' })
-  // ? 帮助是点击开合的浅色 Popover 面板（issue #233：说明含整段 markdown，反色单行
-  // tooltip 装不下）——面板内容按 MarkdownView 渲染，toContainText 仍按纯文本匹配。
-  await datasetHelp.click()
+  // ? 帮助是**悬停 / 聚焦即开**的浅色面板（2026-12-08 从点击开合改过来；issue #233：说明含整段
+  // markdown，反色单行 tooltip 装不下）——面板内容按 MarkdownView 渲染，toContainText 仍按纯文本匹配。
+  await datasetHelp.hover()
   await expect(page.getByTestId('param-help-popover')).toContainText('数据集在容器内的绝对路径')
   await dataset.click()
   const labelBox = await datasetLabel.boundingBox()
