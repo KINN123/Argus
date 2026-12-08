@@ -345,6 +345,36 @@ check_eq "S12: 未发任何请求（POST 之前拦截）" "0" "$(counter post_in
 assert_state "${CASE}" "blocked" "DEPLOY_FAILED"
 stop_stub
 
+# ============== S13 values-check 精确解析：嵌套 annotations.role 不是 service.role（issue #244）==============
+# 行级启发式会把 service 块里嵌套的 annotations.role 误当已声明（放行 → 空转）；
+# 镜像里的 values-check（Go YAML 子集解析器）必须拦下它。native 模式没有二进制，
+# 走启发式回退（此时用例预期退化为 exit 0），故仅 docker 模式断言。
+echo "-- S13 嵌套 annotations.role 诱饵 → values-check 精确拦截（exit 2）"
+DECOY_PARAMS="${WORK}/params-decoy.yaml"
+cat > "${DECOY_PARAMS}" <<'EOF'
+package_type: stack
+service:
+  type: ClusterIP
+  annotations:
+    role: my-annotation
+roles:
+  - name: engine
+    http:
+      ports:
+        - port: 80
+EOF
+CASE="s13"; start_stub "${CASE}"
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${DECOY_PARAMS}" "t-s13" "AG_DEPLOY_TIMEOUT=10"; RC=$?
+if [ "${MODE}" = "docker" ]; then
+  check_eq "S13(docker): exit=2" "2" "${RC}"
+  check_eq "S13(docker): 未发任何请求" "0" "$(counter post_install)"
+  assert_state "${CASE}" "blocked" "DEPLOY_FAILED"
+else
+  check_eq "S13(native): 启发式回退放行 → exit 0（记录在案，不视为缺陷）" "0" "${RC}"
+fi
+stop_stub
+
 # ============== S9 roles 模板启发式：脚本体里的模型路径与服务名 ==============
 echo "-- S9 roles 模板：MODEL_PATH= 赋值 + --served-model-name（启发式导出）"
 ROLES_PARAMS="${WORK}/params-roles.yaml"

@@ -202,6 +202,38 @@ esac
 values_precheck() {
   local f="$1" ptype="$2"
 
+  # 精确路径：镜像里编译了 values-check（Go YAML 子集解析器，多阶段构建注入）。
+  # 行级启发式有确定性的误放行路径——service 块里嵌套的 annotations.role、脚本体
+  # （块标量）里的 role: 字样都会被误当「已声明 service.role」。解析不了的结构
+  # （ok=false）回退下方启发式，不会误杀。
+  local vc_bin
+  vc_bin="$(command -v values-check 2>/dev/null || true)"
+  if [ -z "${vc_bin}" ] && [ -x "/runner/values-check" ]; then
+    vc_bin="/runner/values-check"   # PATH 兜底：/runner 不在默认 PATH 里
+  fi
+  if [ -n "${vc_bin}" ]; then
+    local vc
+    vc="$("${vc_bin}" "${f}" 2>/dev/null || true)"
+    if [ -n "${vc}" ] && printf '%s' "${vc}" | jq -e '(.ok == true)' >/dev/null 2>&1; then
+      if [ "${ptype}" = "stack" ]; then
+        if [ "$(jq -r '.service_present' <<<"${vc}")" != "true" ] || [ -z "$(jq -r '.service_role' <<<"${vc}")" ]; then
+          finish 2 blocked "values 未声明 service.role：Genet 不会生成 <release>-api Service，callInfo.endpoint 永远不会 ready（D-45），部署只会空转到超窗。请补 service: {role: <角色名>, type: ClusterIP, port: <端口>}（现场：官方 uc-stack a2-1e2.yaml 缺这 3 行，补后 20 分钟部署成功）"             DEPLOY_FAILED invalid_values "stack values missing service.role (Genet will never expose an endpoint; issue #244)"
+        fi
+      fi
+      if [ "$(jq -r '.roles_present' <<<"${vc}")" = "true" ] && [ "$(jq -r '.any_role_ports' <<<"${vc}")" != "true" ]; then
+        finish 2 blocked "values 的 roles 未声明任何 ports/http.ports：Genet 没有可暴露的 HTTP Service，endpoint 永远不会 ready（issue #244）。请给角色补 http.ports，并确认 service.role 指向暴露该端口的角色"           DEPLOY_FAILED invalid_values "roles declare no ports (Genet will never expose an endpoint; issue #244)"
+      fi
+      if [ "$(jq -r '.max_pods_per_instance' <<<"${vc}")" -gt 1 ]; then
+        log "WARN: podsPerInstance > 1 时多个实例共用同一 http.ports；Genet mutating webhook 会强制 hostNetwork=true，同节点同端口会调度失败（issue #244）"
+      fi
+      if [ "$(jq -r '.has_engine_like_role' <<<"${vc}")" = "true" ] && [ "$(jq -r '.pod_defaults_accelerator_declared' <<<"${vc}")" != "true" ]; then
+        log "WARN: values 未声明 huawei.com/Ascend910：engine/prefill/decode 角色默认按 8 卡继承（podDefaults.resources），确认这是想要的口径（issue #244）"
+      fi
+      return 0
+    fi
+    log "WARN: values-check 未能解析该 values（$(jq -r '.reason // "unknown"' <<<"${vc}" 2>/dev/null)）→ 回退行级启发式（issue #244）"
+  fi
+
   if [ "${ptype}" = "stack" ]; then
     declared="$(awk '
       /^[[:space:]]*#/ { next }

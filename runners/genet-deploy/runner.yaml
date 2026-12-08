@@ -10,7 +10,7 @@ description: |
   失败在 deploy-state.json 写明归类（DEPLOY_BLOCKED / DEPLOY_FAILED）后按退出码表达（§9.3）。
   平台只读 deploy-state.json 与 exports，不直连 Genet（D-70）。
 
-  1.0.6 values 预检（issue #244）：stack 缺 service.role、roles 无任何 ports 在 POST 前直接拒绝（此前表现为「Pod 全 Ready、release deployed、endpoint 永远 pending」空转到 72h 超窗）；轮询期 deployed 但 endpoint 持续 pending 超 10 分钟开始节流告警；podsPerInstance>1 共端口与 engine/prefill/decode 未声明 Ascend910 打 WARN。
+  1.0.6 values 预检（issue #244）：stack 缺 service.role、roles 无任何 ports 在 POST 前直接拒绝（此前表现为「Pod 全 Ready、release deployed、endpoint 永远 pending」空转到 72h 超窗）。预检由内置 `values-check`（Go YAML 子集解析器，多阶段构建编译进镜像，纯标准库零第三方依赖；构建期跑 --self-test 自检）做精确解析，解析不了的形态回退行级启发式；轮询期 deployed 但 endpoint 持续 pending 超 10 分钟开始节流告警；podsPerInstance>1 共端口与 engine/prefill/decode 未声明 Ascend910 打 WARN。
 
 role: deploy                    # 仅内置：用户目录声明 role: deploy 一律拒绝注册（§5.1）
 clean_runner: genet-clean       # clean 配对由本 Runner 自己声明（deploy/clean 解耦）：平台按它注入 clean 行
