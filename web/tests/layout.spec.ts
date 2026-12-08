@@ -110,7 +110,6 @@ test('Deploy 日志面板：Pod 分页签 + gap 显式标记', async ({ page }) 
   await page.getByTestId('deploy-log-source').getByRole('button', { name: '服务 Pod 日志' }).click()
   await expect(page.getByTestId('deploy-log-scroller')).toBeVisible({ timeout: 20_000 })
 
-  const panel = page.locator('section', { hasText: 'Deploy 日志' }).first()
   // 契约收窄后没有「全部 Pod」页签：`?pod=` 必选，页签就是具体 Pod 名
   await expect(page.locator('[data-testid="deploy-log-pod-tab"]').first()).toBeVisible()
   // 终端正文：等宽 + 有时间戳（注意别选到上面的 manifest YAML pre）

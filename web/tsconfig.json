@@ -10,6 +10,9 @@
   "files": [],
   "references": [
     { "path": "./tsconfig.app.json" },
-    { "path": "./tsconfig.node.json" }
+    { "path": "./tsconfig.node.json" },
+    /* 用例以前完全没被类型检查（tsconfig.app 只 include src）：`!` 断言、解构顺序这类问题
+       要到跑起来才炸成 TypeError。`tsc -b`（pnpm typecheck / build）现在会一并检查它们。 */
+    { "path": "./tsconfig.tests.json" }
   ]
 }

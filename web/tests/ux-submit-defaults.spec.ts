@@ -305,7 +305,7 @@ test('⑦ 404 主视觉是图片（webp，装饰性 alt 为空）；没有残留
   // 图片解码是异步的：轮询到 naturalWidth>0 再断言，别和浏览器解码时序赛跑
   await expect
     .poll(
-      () => art.evaluate((el) => (el.complete ? el.naturalWidth : 0)),
+      () => art.evaluate((el) => ((el as HTMLImageElement).complete ? (el as HTMLImageElement).naturalWidth : 0)),
       { timeout: 10_000, intervals: [200] },
     )
     .toBeGreaterThan(0)

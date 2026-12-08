@@ -45,7 +45,6 @@ test('② #177 已成功的 runner 没有「跳过」', async ({ page }) => {
 test('③ #177 viewer：按钮置灰并说明原因', async ({ page }) => {
   await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'viewer'))
   await page.goto(`/tasks/${RUNNING}?tab=detail&node=runner%3A3`)
-  const detail = page.getByTestId('runner-workspace-panel')
   const skipBtn = page.getByTestId('skip-runner')
   await expect(skipBtn).toBeVisible({ timeout: 20_000 })
   await expect(skipBtn).toBeDisabled()

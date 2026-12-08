@@ -1,0 +1,34 @@
+{
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.tests.tsbuildinfo",
+    "target": "ES2022",
+    "useDefineForClassFields": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "moduleDetection": "force",
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+    /* Playwright 的类型 + Node（`node:fs` / `node:path`）+ vite/client（`?raw` 这类资源声明） */
+    "types": ["node", "vite/client"],
+
+    /* 与 src 同一套严格度：tests 里的 `!` 断言、解构顺序、模块命名空间可写性以前都没人管 */
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUncheckedSideEffectImports": true,
+
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+  },
+  /* 只 include 用例本身：被 import 的 `../src/...`（如 jsonl-records.spec.ts）仍会被检查，
+     但不再把整个 src 当成"带 Node 全局的第二个程序"再编一遍（那会让 src 里合法的
+     `const t: number = setTimeout(...)` 在 tests 项目里失败）。 */
+  "include": ["tests", "playwright.config.ts"]
+}

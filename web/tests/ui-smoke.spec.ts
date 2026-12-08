@@ -153,12 +153,6 @@ function contrastRatio(rgb1: [number, number, number], rgb2: [number, number, nu
   return (light + 0.05) / (dark + 0.05)
 }
 
-function parseRgb(value: string): [number, number, number] {
-  const match = /rgba?\(([^)]+)\)/.exec(value)
-  const parts = (match?.[1] ?? '0,0,0').split(',').map((part) => Number(part.trim()))
-  return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0]
-}
-
 /**
  * 评审 #13：弱化文字色必须过 AA（4.5:1）。
  *
@@ -179,6 +173,7 @@ test('对比度：--color-fg-3 在白底上 ≥ 4.5:1（AA）', async ({ page })
     canvas.width = 1
     canvas.height = 1
     const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('拿不到 2d 上下文')
     ctx.fillStyle = resolved
     ctx.fillRect(0, 0, 1, 1)
     const [r, g, b] = Array.from(ctx.getImageData(0, 0, 1, 1).data)
