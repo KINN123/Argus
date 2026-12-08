@@ -205,6 +205,19 @@ export function DeployLogsPanel({
   }, [pods, pod, podProp])
 
   /**
+   * 当前流键的**最新值镜像**。异步回调里读不到重渲染后的值，「加载更多」要靠它判断
+   * "我这次请求回来时，用户是不是已经切走了"。
+   *
+   * 键必须覆盖首屏 effect 的**全部** deps（task/attempt/pod/container/tailLatest）：它们任一变化都会
+   * 把 `cursorRef` 重置为 0。只带 task/attempt/pod 的话——在容器 A 点「加载更多」、切到容器 B、
+   * A 的响应才回来——守卫会放行，于是把 B 的游标推到没拉过的行后面（永久丢行），还会把 A 的
+   * entry 追加进 B 的流（`appendEntries` 只按 pod:offset 去重，分不出来）。
+   */
+  const streamKeyRef = useRef<string | null>(null)
+  streamKeyRef.current =
+    selectedPod == null ? null : `${taskId}/${attempt ?? 1}/${selectedPod}/${container ?? ''}/${tailLatest ? 'tail' : 'full'}`
+
+  /**
    * 当前 Pod 的容器日志流。权威来源是 `/deploy/logs` 的 `pods[].containers`（服务端按落盘文件与
    * 采集器快照给出，默认容器 `name: ''` 排第一；日志尚未落盘的容器也在内）。
    * 响应还没到或服务端没给时，退回已返回 entry 的 container；都没有就按默认容器（`<pod>.log`）
@@ -418,14 +431,21 @@ export function DeployLogsPanel({
 
   const loadMore = async () => {
     if (!selectedPod) return
+    const pod = selectedPod
+    const streamAtStart = `${taskId}/${attempt ?? 1}/${pod}/${container ?? ''}/${tailLatest ? 'tail' : 'full'}`
     setLoadingMore(true)
     setMoreError(null)
     try {
       const next = await api.getTaskDeployLogs(taskId, {
-        attempt, pod: selectedPod, ...containerParam(container), offset: cursorRef.current,
+        attempt, pod, ...containerParam(container), offset: cursorRef.current,
       })
+      // 期间切了 Pod / Task：这次「加载更多」属于旧流，丢弃——否则会把旧 Pod 的内容写回新流
+      if (streamKeyRef.current !== streamAtStart) return
       cursorRef.current = Math.max(cursorRef.current, cursorOf(next.entries))
-      setData((previous) =>
+      // 与轮询**同一条提交路径**（putData）：只 setData 不更新 dataRef 的话，下一拍轮询会用
+      // 旧快照重建 data，刚加载的行被冲掉——而 cursor 已经前进，不会再拉回来（丢日志）。
+      const previous = dataRef.current
+      putData(
         previous
           ? {
               ...previous,
@@ -435,9 +455,13 @@ export function DeployLogsPanel({
               next_offset: next.next_offset,
             }
           : toView(next),
+        pod,
       )
     } catch (e) {
-      setMoreError(e instanceof Error ? e.message : String(e))
+      // 成功路径有流键守卫，失败路径同样要有：否则旧流的错误会写到新流的「加载更多」那一行
+      if (streamKeyRef.current !== streamAtStart) return
+      const err = toApiError(e)
+      setMoreError(`${err.code}：${err.message}`)
     } finally {
       setLoadingMore(false)
     }
