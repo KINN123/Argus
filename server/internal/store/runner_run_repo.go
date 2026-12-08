@@ -17,6 +17,7 @@ type RunnerRunRepo struct{ s *Store }
 
 const runnerRunCols = `task_id, attempt_no, seq, name, runner_name, runner_version, role,
 	image_ref, image_digest, profile, input_ref, on_failure, timeout_seconds,
+	env,
 	status, status_reason, waiting_reason, endpoint_key, endpoint_exclusive,
 	exit_code, error_code, error, exports_ref, result_ref, log_ref,
 	job_id, job_namespace, phase, executor_ref, cancel_requested,
@@ -26,7 +27,7 @@ func scanRunnerRun(row pgx.Row) (*RunnerRun, error) {
 	var r RunnerRun
 	err := row.Scan(&r.TaskID, &r.AttemptNo, &r.Seq, &r.Name, &r.RunnerName, &r.RunnerVersion,
 		&r.Role, &r.ImageRef, &r.ImageDigest, &r.Profile, &r.InputRef, &r.OnFailure,
-		&r.TimeoutSeconds, &r.Status, &r.StatusReason, &r.WaitingReason, &r.EndpointKey,
+		&r.TimeoutSeconds, &r.Env, &r.Status, &r.StatusReason, &r.WaitingReason, &r.EndpointKey,
 		&r.EndpointExclusive, &r.ExitCode, &r.ErrorCode, &r.Error, &r.ExportsRef,
 		&r.ResultRef, &r.LogRef, &r.JobID, &r.JobNamespace, &r.Phase, &r.ExecutorRef,
 		&r.CancelRequested, &r.StartedAt, &r.FinishedAt, &r.CreatedAt, &r.UpdatedAt)
@@ -69,13 +70,13 @@ func (r *RunnerRunRepo) GetByJobID(ctx context.Context, tx pgx.Tx, jobID string)
 func (r *RunnerRunRepo) Insert(ctx context.Context, tx pgx.Tx, rr *RunnerRun) error {
 	_, err := r.s.db(tx).Exec(ctx, `
 		INSERT INTO task_runners (task_id, attempt_no, seq, name, runner_name, runner_version, role,
-		                          image_ref, profile, input_ref, on_failure, timeout_seconds,
+		                          image_ref, profile, input_ref, on_failure, timeout_seconds, env,
 		                          status, waiting_reason, endpoint_key, endpoint_exclusive,
 		                          job_id, job_namespace, executor_ref, exit_code, error_code, error,
 		                          exports_ref, result_ref, log_ref, phase, image_digest)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)`,
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)`,
 		rr.TaskID, rr.AttemptNo, rr.Seq, rr.Name, rr.RunnerName, rr.RunnerVersion, rr.Role,
-		rr.ImageRef, rr.Profile, rr.InputRef, rr.OnFailure, rr.TimeoutSeconds,
+		rr.ImageRef, rr.Profile, rr.InputRef, rr.OnFailure, rr.TimeoutSeconds, jsonOrEmptyObject(rr.Env),
 		rr.Status, rr.WaitingReason, rr.EndpointKey, rr.EndpointExclusive,
 		rr.JobID, rr.JobNamespace, nullableBytes(rr.ExecutorRef),
 		intPtrToAny(rr.ExitCode), textPtrToAny(rr.ErrorCode), nullableBytes(rr.Error),

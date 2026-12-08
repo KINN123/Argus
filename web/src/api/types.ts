@@ -858,7 +858,7 @@ export interface ExecutionSpec {
 }
 
 /**
- * `RunnerSpec` schema：`runners[]` 一项。字段只有 name/runner/version/execution/input/on_failure/timeout_seconds；
+ * `RunnerSpec` schema：`runners[]` 一项。字段有 name/runner/version/execution/input/on_failure/timeout_seconds/env；
  * **没有 args（argv 恒空，D-66）、没有 retry（D-69）、没有 cleanup.policy（D-70）**。
  */
 export interface RunnerSpec {
@@ -871,6 +871,8 @@ export interface RunnerSpec {
   input?: string
   on_failure?: OnFailure
   timeout_seconds?: number
+  /** runner 级环境变量（issue #246，可选）：只对本行生效，优先于 task.env、低于平台 AG_*；键不得以 AG_ 开头 */
+  env?: Record<string, string>
 }
 
 /** `PrecheckSpec` schema：显式指定 pre_check Runner 的形态（C-5.2）。 */

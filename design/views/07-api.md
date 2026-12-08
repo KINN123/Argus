@@ -264,7 +264,7 @@ task:
   **可以不填**：Runner 声明的必填 secret 变量在平台登记了同名凭据引用（且位于 Runner 命名空间）时自动绑定
   ——平台默认绑定，`default_secrets`（202 / dry-run 应答）列出被绑定的变量名，Task 详情的 `secret_env`
   以 `source: "platform"` 标记且只回显引用名；显式填写始终优先。
-- `runners[]`：**可为 0、至多 200 条**（D-77、§12.7）；严格串行执行。字段只有 `name`（可选，Task 内唯一）、`runner` + `version`（必填，必须命中已注册白名单；`role: deploy/clean` 不可引用——它们由平台自动配对注入）、`execution.profile`、`input`（输入原文，格式按该 Runner 的 `input_format`）、`on_failure`（`continue|abort_task`，不能弱化 Runner 声明）、`timeout_seconds`。**没有** `args`、**没有** `retry`、**没有** `cleanup.policy`（D-66/D-69/D-70）。`name` 缺省（D-78）由平台按解析出的注册表 Runner 名派生执行行名（重名追加 `-2`、`-3`…序号，避开用户显式名与 `precheck` 等注入行保留名）；显式给名时的唯一性 / 保留名约束不变。
+- `runners[]`：**可为 0、至多 200 条**（D-77、§12.7）；严格串行执行。字段有 `name`（可选，Task 内唯一）、`runner` + `version`（必填，必须命中已注册白名单；`role: deploy/clean` 不可引用——它们由平台自动配对注入）、`execution.profile`、`input`（输入原文，格式按该 Runner 的 `input_format`）、`on_failure`（`continue|abort_task`，不能弱化 Runner 声明）、`timeout_seconds`、`env`（runner 级环境变量，issue #246：只对本行生效，优先于 task `env`、低于平台 `AG_*` 强制注入；键不得用 `AG_` 前缀，提交期校验）。**没有** `args`、**没有** `retry`、**没有** `cleanup.policy`（D-66/D-69/D-70）。`name` 缺省（D-78）由平台按解析出的注册表 Runner 名派生执行行名（重名追加 `-2`、`-3`…序号，避开用户显式名与 `precheck` 等注入行保留名）；显式给名时的唯一性 / 保留名约束不变。
 
 **平台校验**（全部 400 `VALIDATION_ERROR`，错误带行号 + 字段名）：
 

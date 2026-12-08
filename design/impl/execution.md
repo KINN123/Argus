@@ -59,7 +59,7 @@ type RunnerRunKey struct{ TaskID string; AttemptNo, Seq int } // 执行记录定
 | `image` | `containers[0].image` | 原样透传，不解析 tag/digest（§5.6） |
 | `command` | `containers[0].command` | **= `runner.yaml.entry`（exec form 数组）**，逐元素透传；显式写，不依赖镜像 ENTRYPOINT；平台**不追加任何动态 argv**（§5.2） |
 | `args` | 不渲染 | **恒为空数组（v2）**：业务输入走输入文件 + `AG_PARAMS_FILE`（D-66）；字段保留以维持结构稳定（附录 B） |
-| `env` | `containers[0].env` | 按 key 字典序；`AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` / `AG_PARAMS_FILE` / `AG_OUTPUT_DIR` + 公共参数 `AG_SERVED_*`（来源见 C-8.5）+ `TZ`、`HOME=/tmp` 由执行层强制注入/覆写 |
+| `env` | `containers[0].env` | 按 key 字典序合成（先到者胜）：`runners[].env`（runner 级，issue #246，优先于 task env）→ task `env` → 公共参数 `AG_SERVED_*`（C-8.5）→ 上游 exports → `AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` / `AG_PARAMS_FILE` / `AG_OUTPUT_DIR` + `TZ`、`HOME=/tmp`、CWD=`/tmp`（issue #245）由执行层强制注入/覆写 |
 | `secret_env[]` | `valueFrom.secretKeyRef` | 按 control-plane 的 `secret_refs` 记录（C-2.3）映射到目标 namespace 的 Secret 名与 key；引用名不参与推导，未知引用在提交期就被拒绝。**Genet Open API Key 也走本通道**（注入 deploy/clean runner，D-72） |
 | `resources.cpu/memory/gpu` | `requests` + `limits` | cpu/memory 两者相等（Guaranteed QoS，`limits_scale` 默认 1.0）；`gpu.count: 0` 不渲染，扩展资源必须 requests==limits |
 | `resources.shm` | `emptyDir{medium: Memory, sizeLimit}` 挂 `/dev/shm` | **卷不是算力**：不进 requests/limits（docker `--shm-size` 语义，附录 C）。缺省不渲染（K8s 默认 64Mi）；quantity 非法 → 渲染期 `ErrSpecInvalid`（与 cpu/memory 同策略）。`/dev/shm` 属平台保留挂载点（D-63 ⑤ 同规则） |

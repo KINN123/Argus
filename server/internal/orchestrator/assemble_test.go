@@ -712,3 +712,68 @@ func TestAssembleRequiredSecretOfInjectedRows(t *testing.T) {
 		t.Fatalf("用户 runner 的必填凭据也应默认绑定：%v", err)
 	}
 }
+
+// issue #246：runner 级 env 的校验与冻结。合法键落 runner_runs.env；
+// AG_ 前缀（平台保留）与非法键名在提交期拒绝。
+func TestAssembleRunnerEnv(t *testing.T) {
+	m := baseManifest()
+	m.Task.Runners[0].Env = map[string]string{
+		"CUSTOM_MODEL_PATH": "/models/DeepSeek-R1",
+		"EMPTY_OK":          "",
+	}
+	a := testAssembler(catalogWithBuiltin())
+	p, err := a.Assemble(context.Background(), m, "t-env", "tester", nil)
+	if err != nil {
+		t.Fatalf("合法 runner env 不应被拒: %v", err)
+	}
+	var user *store.RunnerRun
+	for _, r := range p.Runners {
+		if r.Name == "acc" {
+			user = r
+		}
+	}
+	if user == nil || len(user.Env) == 0 {
+		t.Fatalf("runner env 未冻结进执行记录行: %+v", user)
+	}
+	var got map[string]string
+	if err := json.Unmarshal(user.Env, &got); err != nil {
+		t.Fatalf("env 不是合法 JSON: %v", err)
+	}
+	if got["CUSTOM_MODEL_PATH"] != "/models/DeepSeek-R1" || got["EMPTY_OK"] != "" {
+		t.Fatalf("env 内容不符: %v", got)
+	}
+
+	// AG_ 前缀（平台保留）→ RESERVED_ENV_PREFIX
+	m.Task.Runners[0].Env = map[string]string{"AG_MODEL_PATH": "/hijack"}
+	_, err = a.Assemble(context.Background(), m, "t-env2", "tester", nil)
+	ve, ok := err.(*domain.ValidationError)
+	if !ok {
+		t.Fatalf("AG_ 前缀应 VALIDATION_ERROR: %v", err)
+	}
+	found := false
+	for _, is := range ve.Issues {
+		if is.Code == domain.IssueCodeReservedEnvPrefix {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("应报 RESERVED_ENV_PREFIX: %+v", ve.Issues)
+	}
+
+	// 非法键名 → INVALID_ENV_NAME
+	m.Task.Runners[0].Env = map[string]string{"bad-name": "x"}
+	_, err = a.Assemble(context.Background(), m, "t-env3", "tester", nil)
+	ve, ok = err.(*domain.ValidationError)
+	if !ok {
+		t.Fatalf("非法键名应 VALIDATION_ERROR: %v", err)
+	}
+	found = false
+	for _, is := range ve.Issues {
+		if is.Code == domain.IssueCodeInvalidEnvName {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("应报 INVALID_ENV_NAME: %+v", ve.Issues)
+	}
+}

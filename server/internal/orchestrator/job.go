@@ -211,6 +211,18 @@ func (s *Scheduler) renderRunnerEnv(ctx context.Context, t *store.Task, rr *stor
 		}
 	}
 
+	// 0. runner 级 env（issue #246）：只对本行生效，提交时冻结在 runner_runs.env。
+	//    优先级高于 task.env（本行意图更具体）、低于平台强制注入的 AG_*（buildEnv 最后覆写）。
+	var runnerEnv map[string]string
+	if len(rr.Env) > 0 {
+		if err := json.Unmarshal(rr.Env, &runnerEnv); err != nil {
+			return nil, nil, fmt.Errorf("orchestrator: parse runner env %s/%d/%d: %w", k.TaskID, k.AttemptNo, k.Seq, err)
+		}
+	}
+	for key, val := range runnerEnv {
+		put(key, val)
+	}
+
 	// 1. Task 级 env（明文；提交时冻结在 tasks.env）。
 	var taskEnv map[string]string
 	if len(t.Env) > 0 {

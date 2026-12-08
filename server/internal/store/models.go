@@ -65,6 +65,7 @@ type RunnerRun struct {
 	InputRef          string     `json:"input_ref"`
 	OnFailure         string     `json:"on_failure"`
 	TimeoutSeconds    int        `json:"timeout_seconds"`
+	Env               []byte     `json:"env,omitempty"` // runner 级 env（issue #246，jsonb；渲染优先于 task.env）
 	Status            string     `json:"status"`
 	StatusReason      *string    `json:"status_reason,omitempty"`
 	WaitingReason     *string    `json:"waiting_reason,omitempty"`

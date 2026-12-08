@@ -96,6 +96,9 @@ type RunnerInput struct {
 	Input          string        `json:"input,omitempty"`
 	OnFailure      string        `json:"on_failure,omitempty"`
 	TimeoutSeconds int           `json:"timeout_seconds,omitempty"`
+	// Env 是 runner 级环境变量（issue #246，可选）：只对本行生效，优先级高于
+	// task.env、低于平台强制注入的 AG_*。键不得用 AG_ 前缀（平台保留，§12.4）。
+	Env map[string]string `json:"env,omitempty"`
 }
 
 // ExecutionSpec 是执行环境引用（只能引用已登记 Profile）。
@@ -229,6 +232,7 @@ type ResolvedRunner struct {
 	// EnvDefaults 是 runner.yaml env 声明的非敏感缺省值（key→default；§12.4）。
 	// Job 渲染时在 Task env / 上游 exports 之后注入（先到者胜，不覆盖显式来源）。
 	EnvDefaults map[string]string `json:"env_defaults,omitempty"`
+	Env         map[string]string `json:"-"` // runner 级 env（issue #246，落库进 runner_runs.env）
 }
 
 // InputFile 是输入落盘清单的一项（内容原样落盘为只读挂载源，§5.7）。
@@ -422,6 +426,31 @@ func (a *Assembler) Assemble(ctx context.Context, m *Manifest, taskID, actor str
 		for _, is := range issues {
 			is.Path = fmt.Sprintf("runners[%d].input", indexRunners(m, u.in))
 			ve.Issues = append(ve.Issues, is)
+		}
+		// runner 级 env 校验（issue #246）：键名合法 + 不用平台保留前缀（AG_* 会被
+		// 平台强制注入覆写，静默 shadowing 太坑，提交期直接拒）。
+		idx := indexRunners(m, u.in)
+		for key, val := range u.in.Env {
+			path := fmt.Sprintf("runners[%d].env.%s", idx, key)
+			if !validEnvName(key) {
+				ve.Issues = append(ve.Issues, domain.ValidationIssue{
+					Path: path, Code: domain.IssueCodeInvalidEnvName,
+					Message: fmt.Sprintf("env 键 %q 不合法（须匹配 [A-Za-z_][A-Za-z0-9_]*，长度 ≤128）", key),
+				})
+				continue
+			}
+			if strings.HasPrefix(key, "AG_") {
+				ve.Issues = append(ve.Issues, domain.ValidationIssue{
+					Path: path, Code: domain.IssueCodeReservedEnvPrefix,
+					Message: fmt.Sprintf("env 键 %q 以 AG_ 开头（平台保留前缀，会被平台注入覆写）", key),
+				})
+			}
+			if len(val) > MaxRunnerEnvValueBytes {
+				ve.Issues = append(ve.Issues, domain.ValidationIssue{
+					Path: path, Code: domain.IssueCodeInvalidEnvName,
+					Message: fmt.Sprintf("env 值 %q 超过 %d 字节上限", key, MaxRunnerEnvValueBytes),
+				})
+			}
 		}
 	}
 	if !ve.Empty() {
@@ -776,7 +805,7 @@ func (a *Assembler) buildPipeline(ctx context.Context, m *Manifest, users []reso
 	runners := make([]*store.RunnerRun, 0, len(users)+3)
 	inputs := make([]InputFile, 0, len(users)+2)
 	seq := 0
-	addRow := func(name string, spec domain.RunnerSpec, profile string, injected bool, timeout int, onFailure string) {
+	addRow := func(name string, spec domain.RunnerSpec, profile string, injected bool, timeout int, onFailure string, rowEnv map[string]string) {
 		seq++
 		format := firstNonEmpty(spec.InputFormat, domain.InputFormatJSONL)
 		inputRef := artifactpath.InputDir(name) + "/"
@@ -796,7 +825,7 @@ func (a *Assembler) buildPipeline(ctx context.Context, m *Manifest, users []reso
 			InputFile: domain.InputFileName(format), InputFormat: format,
 			Entry: spec.Entry, Resources: spec.Resources, Mounts: spec.Mounts,
 			Exports: spec.Exports, Consumes: spec.Consumes, InputRef: inputRef,
-			EnvDefaults: envDefaults,
+			EnvDefaults: envDefaults, Env: rowEnv,
 		})
 		runners = append(runners, &store.RunnerRun{
 			TaskID:            taskID,
@@ -812,6 +841,7 @@ func (a *Assembler) buildPipeline(ctx context.Context, m *Manifest, users []reso
 			OnFailure:         onFailure,
 			TimeoutSeconds:    timeout,
 			Status:            string(domain.RunnerPending),
+			Env:               envJSONOrNil(rowEnv),
 			EndpointKey:       endpointKeyOf(p.Endpoint),
 			EndpointExclusive: spec.Concurrency.EndpointExclusive,
 		})
@@ -829,7 +859,7 @@ func (a *Assembler) buildPipeline(ctx context.Context, m *Manifest, users []reso
 	//    行名 = 解析出的 runner 名（平台不感知具体名字）；输入 = deploy.input 原文，
 	//    格式 = 该 runner 的 input_format（genet-deploy: yaml、existing-deploy: jsonl）。
 	if m.Task.Deploy != nil && deploySpec != nil {
-		addRow(deploySpec.Name, *deploySpec, firstUserProfile(m), true, injectedTimeout, domain.OnFailureAbortTask)
+		addRow(deploySpec.Name, *deploySpec, firstUserProfile(m), true, injectedTimeout, domain.OnFailureAbortTask, nil)
 		inputs = append(inputs, InputFile{Seq: len(rows), Name: deploySpec.Name,
 			Format:  firstNonEmpty(deploySpec.InputFormat, domain.InputFormatJSONL),
 			Content: m.Task.Deploy.Input})
@@ -850,7 +880,7 @@ func (a *Assembler) buildPipeline(ctx context.Context, m *Manifest, users []reso
 		if profile == "" {
 			profile = firstUserProfile(m)
 		}
-		addRow(InjectedPrecheckName, spec, profile, true, timeout, domain.OnFailureAbortTask)
+		addRow(InjectedPrecheckName, spec, profile, true, timeout, domain.OnFailureAbortTask, nil)
 		inputs = append(inputs, InputFile{Seq: len(rows), Name: InjectedPrecheckName,
 			Format: firstNonEmpty(spec.InputFormat, domain.InputFormatJSONL), Content: input})
 	}
@@ -862,7 +892,7 @@ func (a *Assembler) buildPipeline(ctx context.Context, m *Manifest, users []reso
 		if timeout <= 0 {
 			timeout = a.DefaultTimeoutSeconds
 		}
-		addRow(u.rowName, u.spec, u.in.Execution.Profile, false, timeout, runnerOnFailure(u))
+		addRow(u.rowName, u.spec, u.in.Execution.Profile, false, timeout, runnerOnFailure(u), u.in.Env)
 		inputs = append(inputs, InputFile{Seq: len(rows), Name: u.rowName,
 			Format: firstNonEmpty(u.spec.InputFormat, domain.InputFormatJSONL), Content: u.in.Input})
 	}
@@ -880,7 +910,7 @@ func (a *Assembler) buildPipeline(ctx context.Context, m *Manifest, users []reso
 			return nil, domain.NewFailureError(domain.CodeRunnerInvalid,
 				fmt.Sprintf("clean_runner %q 的角色是 %s，必须是 role=clean 的 Runner", spec.Name, spec.Role), nil)
 		}
-		addRow(spec.Name, spec, firstUserProfile(m), true, injectedTimeout, domain.OnFailureAbortTask)
+		addRow(spec.Name, spec, firstUserProfile(m), true, injectedTimeout, domain.OnFailureAbortTask, nil)
 	}
 
 	p.Inputs = inputs
@@ -914,6 +944,35 @@ func endpointKeyOf(ep *domain.Endpoint) *string {
 	}
 	v := ep.Key
 	return &v
+}
+
+// validEnvName 校验 runner 级 env 的键名（issue #246）：[A-Za-z_][A-Za-z0-9_]*，≤128。
+func validEnvName(k string) bool {
+	if k == "" || len(k) > 128 {
+		return false
+	}
+	for i, r := range k {
+		ok := r == '_' || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9' && i > 0)
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// MaxRunnerEnvValueBytes 是 runner 级 env 单值上限（env 是配置不是数据，防滥用即可）。
+const MaxRunnerEnvValueBytes = 4096
+
+// envJSONOrNil 把 runner 级 env 序列化成落库字节（nil/空 → nil）。
+func envJSONOrNil(env map[string]string) []byte {
+	if len(env) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(env)
+	if err != nil {
+		return nil
+	}
+	return raw
 }
 
 func runnerNameOf(spec *domain.RunnerSpec) string {

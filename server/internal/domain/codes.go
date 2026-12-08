@@ -53,26 +53,28 @@ const (
 
 	// 下面几个只作为 detail.issues[].code 出现，不是附录 D 的顶层码：
 	// 顶层统一 VALIDATION_ERROR，issues 里定位具体原因。
-	IssueCodeRequired       = "REQUIRED"
-	IssueCodeTypeMismatch   = "TYPE_MISMATCH"
-	IssueCodeEnum           = "ENUM"
-	IssueCodeInputSyntax    = "INPUT_SYNTAX"             // jsonl/yaml 语法错误（带行号）
-	IssueCodeInputNotObject = "INPUT_NOT_OBJECT"         // jsonl 行不是 JSON 对象
-	IssueCodeInputTooLarge  = "INPUT_TOO_LARGE"          // 单行/总量超限（C-8.4 防滥用）
-	IssueCodeExportInvalid  = "EXPORT_INVALID"           // exports.env 词法不合格
-	IssueCodeDeployService  = "DEPLOY_SERVICE_EXCLUSIVE" // deploy XOR service（§10.1）
-	IssueCodeOnFailure      = "ON_FAILURE_WEAKENED"      // Manifest 弱化 Runner 声明（§7.3）
-	IssueCodeEnvMissing     = "ENV_MISSING"
-	IssueCodeSecretMissing  = "SECRET_NOT_FOUND"
-	IssueCodeSecretRequired = "SECRET_REQUIRED"
-	IssueCodePrecheckCount  = "PRECHECK_TARGET_AMBIGUOUS"
-	IssueCodeTimeoutRange   = "TIMEOUT_OUT_OF_RANGE"
-	IssueCodeNameConflict   = "NAME_CONFLICT"
-	IssueCodeConflict       = "CONFLICT"
-	IssueCodeUnsupported    = "UNSUPPORTED"
-	IssueCodeExportDupKey   = "EXPORT_KEY_DUP"    // exports 重复 key（§10.1 组合期）
-	IssueCodeConsumeOpen    = "CONSUMES_UNCLOSED" // consumes 无上游来源（§5.12）
-	IssueCodeTooLong        = "TOO_LONG"          // 长度超设计上限（D-58：task.name ≤ 200）
+	IssueCodeRequired          = "REQUIRED"
+	IssueCodeTypeMismatch      = "TYPE_MISMATCH"
+	IssueCodeEnum              = "ENUM"
+	IssueCodeInputSyntax       = "INPUT_SYNTAX"             // jsonl/yaml 语法错误（带行号）
+	IssueCodeInputNotObject    = "INPUT_NOT_OBJECT"         // jsonl 行不是 JSON 对象
+	IssueCodeInputTooLarge     = "INPUT_TOO_LARGE"          // 单行/总量超限（C-8.4 防滥用）
+	IssueCodeExportInvalid     = "EXPORT_INVALID"           // exports.env 词法不合格
+	IssueCodeInvalidEnvName    = "INVALID_ENV_NAME"         // runner 级 env 键非法（issue #246）
+	IssueCodeReservedEnvPrefix = "RESERVED_ENV_PREFIX"      // runner 级 env 用了平台保留的 AG_ 前缀（issue #246）
+	IssueCodeDeployService     = "DEPLOY_SERVICE_EXCLUSIVE" // deploy XOR service（§10.1）
+	IssueCodeOnFailure         = "ON_FAILURE_WEAKENED"      // Manifest 弱化 Runner 声明（§7.3）
+	IssueCodeEnvMissing        = "ENV_MISSING"
+	IssueCodeSecretMissing     = "SECRET_NOT_FOUND"
+	IssueCodeSecretRequired    = "SECRET_REQUIRED"
+	IssueCodePrecheckCount     = "PRECHECK_TARGET_AMBIGUOUS"
+	IssueCodeTimeoutRange      = "TIMEOUT_OUT_OF_RANGE"
+	IssueCodeNameConflict      = "NAME_CONFLICT"
+	IssueCodeConflict          = "CONFLICT"
+	IssueCodeUnsupported       = "UNSUPPORTED"
+	IssueCodeExportDupKey      = "EXPORT_KEY_DUP"    // exports 重复 key（§10.1 组合期）
+	IssueCodeConsumeOpen       = "CONSUMES_UNCLOSED" // consumes 无上游来源（§5.12）
+	IssueCodeTooLong           = "TOO_LONG"          // 长度超设计上限（D-58：task.name ≤ 200）
 )
 
 // retryableByCode 是附录 D "可重试" 列的机器版本。
