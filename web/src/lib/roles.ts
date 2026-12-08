@@ -1,4 +1,5 @@
 import type { AuthState } from '@/api/auth'
+import type { RunnerRole } from '@/api/types'
 
 /**
  * 角色层级（用户裁决 2026-11-05）：
@@ -26,4 +27,18 @@ export const ROLE_LABEL: Record<Role, string> = {
   viewer: '只读（viewer）',
   operator: '操作员（operator）',
   admin: '管理员（admin）',
+}
+
+/**
+ * **Runner** 角色的中文文案（单一来源）。
+ *
+ * 以前 TaskWorkspace 与 RunnersPage 各有一份：前者把 deploy / clean 都写成「系统步骤」、
+ * pre_check 写成「检查」，后者是「部署 / 清理 / 就绪检查」——同一个角色在两个页面叫法不同。
+ * 统一取更具体的那一份（`ux-project-clarity.spec.ts` 只钉了「测试」，没有钉另一份的文案）。
+ */
+export const RUNNER_ROLE_LABEL: Record<RunnerRole, string> = {
+  test: '测试',
+  deploy: '部署',
+  clean: '清理',
+  pre_check: '就绪检查',
 }

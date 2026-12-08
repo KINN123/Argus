@@ -6,6 +6,7 @@ import type { ApiErrorBody, RunnerExecution, TaskDetail, TaskEvent } from '@/api
 import { EventTimeline, type ConnectionState } from '@/components/app/EventTimeline'
 import { RunnerFilesPanel, uniqueRunnerArtifacts } from '@/components/app/RunnerFilesPanel'
 import { RunnerInfoPanel } from '@/components/app/RunnerInfoPanel'
+import { RUNNER_ROLE_LABEL } from '@/lib/roles'
 import { RunnerLogPanel } from '@/components/app/RunnerLogPanel'
 import { RunnerResultPanel } from '@/components/app/RunnerResultPanel'
 import { RunnerStatusBadge } from '@/components/app/StatusBadge'
@@ -20,8 +21,6 @@ import { errorCopy } from '@/lib/error-copy'
 import { cn, formatDuration } from '@/lib/utils'
 
 export type WorkspaceView = 'result' | 'logs' | 'files' | 'info'
-
-const ROLE_LABEL: Record<RunnerExecution['role'], string> = { test: '测试', pre_check: '检查', deploy: '系统步骤', clean: '系统步骤' }
 
 function runnerDuration(runner: RunnerExecution): string {
   if (!runner.started_at) return '—'
@@ -169,7 +168,7 @@ export function TaskWorkspace({
                       )}
                     >
                       <span className="flex items-center gap-2"><RunnerStatusBadge status={item.status} /><span className="truncate text-xs font-medium">{item.name}</span></span>
-                      <span className="mt-1 block truncate pl-1 text-2xs text-fg-3">{ROLE_LABEL[item.role]} · {runnerDuration(item)}{item.result_ref ? ' · 有结果' : ''}</span>
+                      <span className="mt-1 block truncate pl-1 text-2xs text-fg-3">{RUNNER_ROLE_LABEL[item.role]} · {runnerDuration(item)}{item.result_ref ? ' · 有结果' : ''}</span>
                     </button>
                   ))}
                 </div>
@@ -187,7 +186,7 @@ export function TaskWorkspace({
                   <h2 className="text-base font-semibold">{runner.name}</h2>
                   {canSkip ? <Button size="sm" variant="ghost" data-testid="skip-runner" disabled={Boolean(skipBlocked)} title={skipBlocked ?? '跳过当前 Runner'} onClick={() => onSkip(runner)}>跳过</Button> : null}
                 </div>
-                <p className="mt-1 text-xs text-fg-3">{ROLE_LABEL[runner.role]} · <span className="font-mono">{runner.runner_name}@{runner.runner_version}</span> · {runnerDuration(runner)}</p>
+                <p className="mt-1 text-xs text-fg-3">{RUNNER_ROLE_LABEL[runner.role]} · <span className="font-mono">{runner.runner_name}@{runner.runner_version}</span> · {runnerDuration(runner)}</p>
               </div>
               <Tabs<WorkspaceView>
                 ariaLabel="当前执行项工作视图" idBase="runner-workspace" value={view} onChange={onSelectView}
