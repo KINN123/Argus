@@ -13,6 +13,7 @@
     "preview": "vite preview",
     "test": "playwright test",
     "test:fast": "playwright test tests/ui-smoke.spec.ts tests/roles.spec.ts tests/client-contract.spec.ts tests/ux-submit.spec.ts tests/ux-navigation.spec.ts tests/ux-clarity.spec.ts tests/jsonl-records.spec.ts tests/ux-runner-input-editor.spec.ts tests/ux-editor-previews.spec.ts tests/ux-shell-rail.spec.ts tests/layout.spec.ts tests/ux-deploy-logs-load-more.spec.ts",
+    "pretypecheck": "node scripts/sync-spec.mjs",
     "typecheck": "tsc -b"
   },
   "dependencies": {

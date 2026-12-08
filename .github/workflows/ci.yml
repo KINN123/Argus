@@ -128,6 +128,13 @@ jobs:
         # pnpm 12 默认开 supply-chain 策略（minimumReleaseAge）：锁文件里较新的包会被判红。
         # 锁文件就是构建输入，来源可信 —— 与 Dockerfile 里的取值保持一致。
         run: pnpm install --frozen-lockfile --config.minimumReleaseAge=0
+      # public/openapi.yaml 是入库的下载副本（`/openapi.yaml` 链接），由 scripts/sync-spec.mjs
+      # 从 server/api/openapi.yaml 生成：这里重新生成一次，契约改了却没同步副本就红。
+      - name: 契约副本必须与 server/api/openapi.yaml 同步
+        working-directory: web
+        run: |
+          node scripts/sync-spec.mjs
+          git diff --exit-code -- public/openapi.yaml
       - name: typecheck + build
         working-directory: web
         run: pnpm build

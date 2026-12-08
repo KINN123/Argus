@@ -3,6 +3,7 @@ import { BookOpen, ExternalLink } from 'lucide-react'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { MarkdownView } from '@/components/ui/markdown-view'
 import { cn } from '@/lib/utils'
+import { SPEC_META } from '@/generated/spec-meta'
 
 /**
  * 文档页（`/docs`）。
@@ -35,7 +36,7 @@ const SECTIONS: DocSection[] = [
 ### 机器可读入口
 
 - **[llms.txt](/llms.txt)** — AI Agent 标准入口：一句话简介 + 集成方式 + 最小闭环 + 文档索引（本站静态提供）；
-- **[openapi.yaml](/openapi.yaml)** — 完整机器契约（73 operations，schema 2.0）；
+- **[openapi.yaml](/openapi.yaml)** — 完整机器契约（${SPEC_META.operations} operations，schema 2.0）；
 - **[GLOSSARY](https://github.com/ucm-system/argus/blob/main/GLOSSARY.md)** — 术语表（Task / Runner / Endpoint）。
 
 ### MCP 工具清单（13 个 argus_*，stdio 传输）
