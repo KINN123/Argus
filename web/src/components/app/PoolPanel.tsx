@@ -238,7 +238,12 @@ export function PoolPanel({ refreshKey = 0 }: { refreshKey?: number }) {
       <CardBody className="flex flex-col p-0">
         <DegradedBanners sources={sources} />
 
-        <DeviceSection devices={pool.pool.devices} devicesKnown={pool.pool.devices_known} genetAvailable={sources.genet.available} />
+        <DeviceSection
+          devices={pool.pool.devices}
+          devicesKnown={pool.pool.devices_known}
+          genetAvailable={sources.genet.available}
+          selectorWarning={pool.pool.nodes?.selector_warning}
+        />
 
         <div className="border-t border-line-soft">
           <QueueSection pool={pool} />
@@ -312,10 +317,15 @@ function DeviceSection({
   devices,
   devicesKnown,
   genetAvailable,
+  selectorWarning,
 }: {
   devices: DeviceView[]
   devicesKnown: boolean
   genetAvailable: boolean
+  /** 未配置池节点 selector（自动识别在生效）时的提示：紧贴设备瓦片展示——
+   * 埋在折叠的「调度器与池节点」里等于没人看见（issue #247：mismatch 标红了
+   * 数字却没给原因）。 */
+  selectorWarning?: string
 }) {
   if (!devicesKnown) {
     // 红线：不出现「0 卡」。区分两种语义。
@@ -329,8 +339,12 @@ function DeviceSection({
   }
   return (
     <div className="px-5 py-4">
-      {/* auto-fit：设备数量不定（1..N），空轨道自动塌缩，瓦片始终铺满整行 */}
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(300px,1fr))] gap-x-6 gap-y-4" aria-label="设备口径">
+      {selectorWarning ? (
+        <Banner tone="warn" title="池节点 selector 未配置，自动识别在生效" data-testid="pool-selector-warning">
+          {selectorWarning}
+        </Banner>
+      ) : null}
+      <div className={selectorWarning ? 'mt-3 grid grid-cols-[repeat(auto-fit,minmax(300px,1fr))] gap-x-6 gap-y-4' : 'grid grid-cols-[repeat(auto-fit,minmax(300px,1fr))] gap-x-6 gap-y-4'} aria-label="设备口径">
         {devices.map((d) => (
           <DeviceTile key={d.type} device={d} />
         ))}
@@ -519,12 +533,6 @@ function QueueSection({ pool }: { pool: PoolStatus }) {
                 <dt className="w-20 shrink-0 text-fg-3">节点名</dt>
                 <dd className="min-w-0 break-all font-mono text-xs leading-5 text-fg-3">{p.nodes.names.join(', ')}</dd>
               </div>
-            ) : null}
-            {p.nodes.selector_warning ? (
-              // 自动识别在生效：让人看见"池"此刻等于全集群的加速卡节点，物理量偏大不是算错。
-              <p className="mt-1 text-2xs leading-4 text-warn-text" data-testid="pool-selector-warning">
-                {p.nodes.selector_warning}
-              </p>
             ) : null}
           </dl>
         </div>

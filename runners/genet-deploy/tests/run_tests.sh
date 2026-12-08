@@ -13,6 +13,8 @@
 #   —   S6 窗口用尽        ：Genet 不可达/未就绪 + AG_DEPLOY_TIMEOUT 用尽 → DEPLOY_BLOCKED(timeout)，exit 1
 #   S7 缺部署描述      ：三通道皆无 → 退出码 2（§5.3/§5.8）
 #   S8 空部署描述      ：values/templatePath 全空 → 退出码 2（参数预检，不发请求）
+#   S11 缺 service.role ：stack values 缺 service.role → 退出码 2（issue #244 预检，不发请求）
+#   S12 roles 无 ports  ：roles 未声明任何 ports → 退出码 2（issue #244 预检，不发请求）
 #
 # 每个 case 断言 deploy-state.json：
 #   1. python -c "import json;json.load(...)" 可解析（任务验收口径）；
@@ -195,6 +197,10 @@ replicaCount: 1
 model: Qwen3-32B
 model_path: /models/Qwen3-32B
 package_type: stack
+service:
+  role: mock-llm
+  type: ClusterIP
+  port: 18080
 EOF
 EMPTY_PARAMS="${WORK}/params-empty.yaml"
 : > "${EMPTY_PARAMS}"
@@ -301,6 +307,44 @@ check_eq "S8: exit=2" "2" "${RC}"
 check_eq "S8: 未发任何 POST（参数预检拦截，§9.2）" "0" "$(counter post_install)"
 stop_stub
 
+# ============== S11 stack 缺 service.role → 退出码 2（issue #244 预检）==============
+echo "-- S11 stack values 缺 service.role → exit 2（Genet 不会生成 <release>-api，endpoint 永远 pending）"
+NOSVC_PARAMS="${WORK}/params-no-service-role.yaml"
+cat > "${NOSVC_PARAMS}" <<'EOF'
+replicaCount: 1
+model: Qwen3-32B
+package_type: stack
+gang:
+  - prefill
+EOF
+CASE="s11"; start_stub "${CASE}"
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${NOSVC_PARAMS}" "t-s11" "AG_DEPLOY_TIMEOUT=10"; RC=$?
+check_eq "S11: exit=2" "2" "${RC}"
+check_eq "S11: 未发任何请求（POST 之前拦截）" "0" "$(counter post_install)"
+assert_state "${CASE}" "blocked" "DEPLOY_FAILED"
+check_contains "S11: 报错写明 service.role" "service.role"     "$(jf "${RUN_OUT_DIR}/deploy-state.json" 'd["failure"]["message"]')"
+stop_stub
+
+# ============== S12 roles 无任何 ports → 退出码 2（issue #244 预检）==============
+echo "-- S12 roles 未声明 ports → exit 2（无 HTTP 端口就没有可暴露的 Service）"
+NOPORT_PARAMS="${WORK}/params-no-ports.yaml"
+cat > "${NOPORT_PARAMS}" <<'EOF'
+roles:
+  - name: engine
+    image: example/vllm-ascend:dev
+    script: /uc-stack/engine.sh
+service:
+  role: engine
+EOF
+CASE="s12"; start_stub "${CASE}"
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${NOPORT_PARAMS}" "t-s12" "AG_DEPLOY_TIMEOUT=10"; RC=$?
+check_eq "S12: exit=2" "2" "${RC}"
+check_eq "S12: 未发任何请求（POST 之前拦截）" "0" "$(counter post_install)"
+assert_state "${CASE}" "blocked" "DEPLOY_FAILED"
+stop_stub
+
 # ============== S9 roles 模板启发式：脚本体里的模型路径与服务名 ==============
 echo "-- S9 roles 模板：MODEL_PATH= 赋值 + --served-model-name（启发式导出）"
 ROLES_PARAMS="${WORK}/params-roles.yaml"
@@ -311,6 +355,10 @@ roles:
     image: example/vllm-ascend:dev
     replicas: 1
     podsPerInstance: 4
+    http:
+      ports:
+        - port: 8100
+          servicePort: 80
     script: /uc-stack/prefill.sh
     files:
       /uc-stack/prefill.sh: |
@@ -346,11 +394,17 @@ cat > "${LIT_PARAMS}" <<'EOF'
 roles:
   - name: prefill
     image: example/vllm-ascend:dev
+    http:
+      ports:
+        - port: 8100
+          servicePort: 80
     script: /uc-stack/prefill.sh
     files:
       /uc-stack/prefill.sh: |
         #!/usr/bin/env bash
         exec vllm serve /models/Literal-7B --port "$PORT"
+service:
+  role: prefill
 EOF
 CASE="s9b"; start_stub "${CASE}" --ready-after 0
 if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi

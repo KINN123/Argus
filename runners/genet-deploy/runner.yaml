@@ -1,5 +1,5 @@
 name: genet-deploy
-version: 1.0.5
+version: 1.0.6
 display_name: Genet 服务部署（内置）
 description: |
   内置 deploy Runner：读取 Genet 部署描述（params.yaml，语义原样透传，平台不解析），
@@ -10,6 +10,8 @@ description: |
   失败在 deploy-state.json 写明归类（DEPLOY_BLOCKED / DEPLOY_FAILED）后按退出码表达（§9.3）。
   平台只读 deploy-state.json 与 exports，不直连 Genet（D-70）。
 
+  1.0.6 values 预检（issue #244）：stack 缺 service.role、roles 无任何 ports 在 POST 前直接拒绝（此前表现为「Pod 全 Ready、release deployed、endpoint 永远 pending」空转到 72h 超窗）；轮询期 deployed 但 endpoint 持续 pending 超 10 分钟开始节流告警；podsPerInstance>1 共端口与 engine/prefill/decode 未声明 Ascend910 打 WARN。
+
 role: deploy                    # 仅内置：用户目录声明 role: deploy 一律拒绝注册（§5.1）
 clean_runner: genet-clean       # clean 配对由本 Runner 自己声明（deploy/clean 解耦）：平台按它注入 clean 行
 on_failure: abort_task          # 内置 deploy 必须声明（§7.3 / 注册校验强制）
@@ -19,7 +21,7 @@ input_format: yaml              # 部署描述原文落盘 params.yaml；平台�
 
 # 镜像由 CI 构建产出（build/Dockerfile 与 README 构建节；§6.2）。平台不 build、不解析形态（§5.6）。
 # 本地联调 tag：argus-service-deploy:dev（见 run-local.sh）。
-image: ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.5
+image: ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.6
 
 resources:
   cpu: "1"                      # 只调 Genet OpenAPI 轮询，不消耗加速卡

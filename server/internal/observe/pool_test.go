@@ -1,6 +1,7 @@
 package observe
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -102,8 +103,9 @@ func TestPool_SelectorWarningOnlyWhenAutoDetecting(t *testing.T) {
 	if pool.Nodes.Total != 3 || findDevice(pool.Devices, "nvidia.com/gpu") == nil {
 		t.Fatalf("自动识别应圈进全部加速卡节点：nodes=%d devices=%+v", pool.Nodes.Total, pool.Devices)
 	}
-	if pool.Nodes.SelectorWarning != PoolSelectorAutoDetectWarning {
-		t.Fatalf("selector_warning = %q，自动识别时应有提示", pool.Nodes.SelectorWarning)
+	// issue #247：文案带自动识别到的节点数（3 台 = 2 NPU + 1 GPU），提示可行动。
+	if pool.Nodes.SelectorWarning == "" || !strings.Contains(pool.Nodes.SelectorWarning, "自动识别 3 台节点") {
+		t.Fatalf("selector_warning = %q，应带节点数与配置指引", pool.Nodes.SelectorWarning)
 	}
 
 	// 配置了 selector：观测层只返回圈中的节点，不再提示。

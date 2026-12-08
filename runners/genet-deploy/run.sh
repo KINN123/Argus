@@ -192,6 +192,38 @@ case "${PACKAGE_TYPE}" in
   *) finish 2 blocked "package_type 仅支持 stack|pd（D-53），得到：${PACKAGE_TYPE}" \
        DEPLOY_FAILED invalid_input "package_type must be stack|pd, got: ${PACKAGE_TYPE}" ;;
 esac
+
+# --- values 预检（issue #244：POST 之前拦住「endpoint 永远不会 ready」的空转配置）----
+# Genet 的就绪判据是 genet_status=deployed 且 callInfo.endpoint.status=ready（D-45），
+# endpoint 由 Genet 从 <release>-api Service 推导——values 不声明 service.role / HTTP
+# 端口时该 Service 根本不会生成，表现为「Pod 全 Ready、release deployed、endpoint
+# 永远 pending」，一路空转到 AG_DEPLOY_TIMEOUT（缺省 72h，现场空转 75 分钟）。
+# 行级启发式（镜像里没有 YAML 解析器）：只拦能确定拦的，漏报的代价是回到旧行为，不会误杀。
+values_precheck() {
+  local f="$1" ptype="$2"
+
+  if [ "${ptype}" = "stack" ]; then
+    declared="$(awk '
+      /^[[:space:]]*#/ { next }
+      /^service:[[:space:]]*$/ { inblk = 1; next }              # 裸键 = 块映射，扫块内 role
+      /^service:/ {                                             # 单行（flow/scalar）：role 在本行
+        if ($0 ~ /(^|[,{[:space:]])role[[:space:]]*[:=]/) { print "yes"; exit }
+        inblk = 2; next }
+      /^[^[:space:]]/ { inblk = 0 }                             # 下一个顶层键，service 块结束
+      inblk == 1 && /^[[:space:]]+role[[:space:]]*[:=]/ { print "yes"; exit }
+    ' "${f}" 2>/dev/null | head -n 1)"
+    if [ "${declared}" != "yes" ]; then
+      finish 2 blocked "values 未声明 service.role：Genet 不会生成 <release>-api Service，callInfo.endpoint 永远不会 ready（D-45），部署只会空转到超窗。请补 service: {role: <角色名>, type: ClusterIP, port: <端口>}（现场：官方 uc-stack a2-1e2.yaml 缺这 3 行，补后 20 分钟部署成功）"         DEPLOY_FAILED invalid_values "stack values missing service.role (Genet will never expose an endpoint; issue #244)"
+    fi
+  fi
+
+  if grep -qE '^roles[[:space:]]*:' "${f}"; then
+    grep -qE 'ports[[:space:]]*:' "${f}" ||       finish 2 blocked "values 的 roles 未声明任何 ports/http.ports：Genet 没有可暴露的 HTTP Service，endpoint 永远不会 ready（issue #244）。请给角色补 http.ports，并确认 service.role 指向暴露该端口的角色"         DEPLOY_FAILED invalid_values "roles declare no ports (Genet will never expose an endpoint; issue #244)"
+    grep -qE 'podsPerInstance[[:space:]]*:[[:space:]]*([2-9]|[1-9][0-9])' "${f}" &&       log "WARN: podsPerInstance > 1 时多个实例共用同一 http.ports；Genet mutating webhook 会强制 hostNetwork=true，同节点同端口会调度失败（issue #244）"
+    grep -qE '^[[:space:]]*(name|role)[[:space:]]*:[[:space:]]*(engine|prefill|decode)([[:space:]]|$)' "${f}"       && ! grep -q 'huawei.com/Ascend910' "${f}"       && log "WARN: values 未声明 huawei.com/Ascend910：engine/prefill/decode 角色默认按 8 卡继承（podDefaults.resources），确认这是想要的口径（issue #244）"
+  fi
+}
+values_precheck "${PARAMS_FILE}" "${PACKAGE_TYPE}"
 SPEC_MODEL="$(sed -n -E 's/^model(_name|Name)?[[:space:]]*:[[:space:]]*([^#]*)[[:space:]]*#?.*$/\2/p' "${PARAMS_FILE}" | head -n 1 | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/^["'"'"']//; s/["'"'"']$//')"
 MODEL_PATH="$(sed -n -E 's/^model_path[[:space:]]*:[[:space:]]*([^#]*)[[:space:]]*#?.*$/\1/p' "${PARAMS_FILE}" | head -n 1 | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/^["'"'"']//; s/["'"'"']$//')"
 [ -n "${MODEL_PATH}" ] || MODEL_PATH="$(sed -n -E 's/^modelPath[[:space:]]*:[[:space:]]*([^#]*)[[:space:]]*#?.*$/\1/p' "${PARAMS_FILE}" | head -n 1 | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/^["'"'"']//; s/["'"'"']$//')"
@@ -333,6 +365,7 @@ EOF
 ACCEPTED_AT=""   # 受理锚点（POST 202 / 400-protected / 恢复 GET 200 的时刻）
 LAST_PHASE="queued"
 LAST_REASON=""
+EP_WARN_AT=0     # issue #244：endpoint pending 早期告警的上次报告时刻（秒）
 
 set_phase() { LAST_PHASE="$1"; LAST_REASON="$2"; write_state "${LAST_PHASE}" "${LAST_REASON}" "" "" ""; }
 
@@ -376,7 +409,17 @@ classify_release() {  # 前提：parse_release 已执行
       fi ;;
     deployed)
       # deployed + endpoint pending **不可**当 ready（D-45 / 映射表 #8）。
-      set_phase deploying "release deployed but callInfo.endpoint.status=${ENDPOINT_STATUS:-pending}（不可当 ready，D-45）" ;;
+      set_phase deploying "release deployed but callInfo.endpoint.status=${ENDPOINT_STATUS:-pending}（不可当 ready，D-45）"
+      # issue #244：deployed 但 endpoint 长时间 pending ≈ values 缺 service.role/HTTP
+      # 端口（Genet 没有可暴露的 Service 就永远不会 ready）。轮询原本全程静默，
+      # 只能靠翻日志判断卡住——这里做节流告警（首报 10 分钟、之后每 5 分钟一条）。
+      if [ "${ENDPOINT_STATUS:-pending}" != "ready" ]; then
+        w=$(( $(date +%s) - START ))
+        if [ "${w}" -ge 600 ] && [ "$(( w - ${EP_WARN_AT:-0} ))" -ge 300 ]; then
+          EP_WARN_AT="${w}"
+          log "WARN: release deployed 已 ${w}s 但 endpoint 仍 ${ENDPOINT_STATUS:-pending}——若 values 未声明 service.role / 无 HTTP 端口，Genet 不会生成 <release>-api，endpoint 永远不会 ready（issue #244）"
+        fi
+      fi ;;
     *)
       set_phase deploying "release status=${GENET_STATUS:-unknown}（未识别，继续轮询）" ;;
   esac
