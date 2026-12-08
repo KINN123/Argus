@@ -367,8 +367,10 @@ export function RunnerStructuredInput({
       </div>
 
       {layout === 'table' ? renderRecordsTable() : (
-      <div className="flex flex-col gap-2 p-3">
-        <div className="grid items-start gap-x-3 gap-y-2 sm:grid-cols-2">
+      // `@container`：这一格的实际宽度取决于外壳侧栏 + 提交页右栏，不是视口——用视口断点（sm:）
+      // 会在 1280 宽的机器上把两列塞进 ~560px，参数输入框只剩 106px。容器 ≥672px 才分两列。
+      <div className="@container flex flex-col gap-2 p-3">
+        <div className="grid items-start gap-x-3 gap-y-2 @2xl:grid-cols-2">
           {visible.map((param) => {
             const key = fieldKey(selected.id, param.name)
             const current = fieldText(selected, param)
@@ -548,7 +550,7 @@ function CompactParamField({
   children: ReactNode
 }) {
   return (
-    <div className={cn('min-w-0', full && 'sm:col-span-2')}>
+    <div className={cn('min-w-0', full && '@2xl:col-span-2')}>
       <div className="flex items-start gap-2">
         <div className="flex h-9 w-36 shrink-0 items-center gap-1">
           <Label htmlFor={id} className="flex min-w-0 flex-1 items-center gap-0.5 font-mono font-normal">

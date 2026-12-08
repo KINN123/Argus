@@ -211,7 +211,9 @@ export function ApiPage() {
                       <Badge tone={METHOD_TONE[operation.method.toLowerCase()] ?? 'muted'} className="w-16 justify-center font-mono">
                         {operation.method}
                       </Badge>
-                      <code className="min-w-0 shrink-0 font-mono text-xs text-fg">{operation.path}</code>
+                      {/* 路径最长 ~510px：窄屏若坚持不换行，会被 Card 的 overflow-hidden 裁掉、
+                          连带把展开箭头挤出卡片。lg（1024）以下允许折行，够宽再回到单行。 */}
+                      <code className="min-w-0 break-all font-mono text-xs text-fg lg:shrink-0 lg:break-normal">{operation.path}</code>
                       <span className="min-w-0 flex-1 truncate text-xs text-fg-3" title={operation.summary}>
                         {operation.summary}
                       </span>
