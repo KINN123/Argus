@@ -1,6 +1,3 @@
-import { useLocation } from 'react-router-dom'
-import { useCallback } from 'react'
-
 /**
  * 文件查看弹窗的 URL（`/tasks/:taskId/file?path=&attempt=&seq=`，#B）。
  *
@@ -26,14 +23,4 @@ export function fileViewerUrl(
   if (file.attempt != null) next.set('attempt', String(file.attempt))
   if (file.seq != null) next.set('seq', String(file.seq))
   return `/tasks/${encodeURIComponent(taskId)}/file?${next.toString()}`
-}
-
-/** hook 版：自动取当前 location.search。 */
-export function useFileViewerUrl() {
-  const { search } = useLocation()
-  return useCallback(
-    (taskId: string, file: { path: string; attempt?: number | null; seq?: number | null }) =>
-      fileViewerUrl(taskId, file, search),
-    [search],
-  )
 }

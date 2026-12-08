@@ -1010,15 +1010,6 @@ export interface RunnerListQuery {
   include_retired?: boolean
 }
 
-export interface RunnerLogsQuery {
-  attempt?: number
-  stream?: 'stdout' | 'stderr'
-  /** 起始偏移（字节） */
-  offset?: number
-  /** 本次返回的字节上限（服务端按 ≤64 KiB 收敛） */
-  limit?: number
-}
-
 /* ================================================================ 看板统计（前端现算） */
 
 /** P0 没有 `/board`：由 `/tasks` + `/runners` + `/queue-status` 现算。 */

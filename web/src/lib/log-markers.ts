@@ -22,7 +22,3 @@ export function logMarkerTone(line: string): LogMarkerTone | null {
   if (/restarted/i.test(line)) return 'warn'
   return 'neutral'
 }
-
-export function isLogMarker(line: string): boolean {
-  return logMarkerTone(line) !== null
-}

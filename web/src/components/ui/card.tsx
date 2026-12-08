@@ -37,7 +37,3 @@ export function CardHeader({ title, sub, actions, className, id }: CardHeaderPro
 export function CardBody({ className, ...rest }: HTMLAttributes<HTMLDivElement>) {
   return <div className={cn('px-5 py-4', className)} {...rest} />
 }
-
-export function CardFooter({ className, ...rest }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn('flex flex-wrap items-center gap-2 border-t border-line-soft px-5 py-3 text-xs text-fg-3', className)} {...rest} />
-}

@@ -94,11 +94,6 @@ export function markIdentityFailed(): void {
   emit()
 }
 
-export function clearAuth(): void {
-  state = { ...INITIAL, ready: true }
-  emit()
-}
-
 /* ---------------------------------------------------------------- 401 跳登录 */
 
 const REDIRECT_FLAG = 'argus:auth-redirect'
@@ -142,12 +137,6 @@ export function roleTone(role: string | null | undefined): RoleTone {
     default:
       return 'muted'
   }
-}
-
-export const ROLE_LABEL: Record<string, string> = {
-  viewer: 'viewer',
-  operator: 'operator',
-  admin: 'admin',
 }
 
 /** 写操作的禁用原因；返回 null 表示可写。 */

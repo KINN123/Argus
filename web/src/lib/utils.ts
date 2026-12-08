@@ -59,17 +59,6 @@ export function formatDuration(seconds: number | null | undefined): string {
   return `${h}h ${pad(m % 60)}m`
 }
 
-/** 起止时间 → 时长；运行中传 now 表示"进行中"。 */
-export function durationBetween(
-  start: string | null | undefined,
-  end: string | null | undefined,
-): number | null {
-  const a = toDate(start)
-  if (!a) return null
-  const b = toDate(end) ?? new Date()
-  return Math.max(0, (b.getTime() - a.getTime()) / 1000)
-}
-
 /**
  * Run 的耗时（秒）：契约里 Run 只有 `started_at` / `finished_at`，没有 `duration_seconds`。
  * 运行中按"到现在"算，没开始算 null。

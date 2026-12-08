@@ -65,7 +65,7 @@ src/
 │                   # normalize、sse（fetch 流）、types（按 openapi 手写的契约类型）、auth（登录态 / 角色）
 ├── components/
 │   ├── ui/         # 基元：button card badge tag input table data-table pagination facet-filter segmented tabs
-│   │               #     dialog drawer toast skeleton states stat-strip copy-button markdown-view yaml/jsonl-editor
+│   │               #     dialog drawer toast skeleton states copy-button markdown-view yaml/jsonl-editor
 │   │               #     + shadcn/（sidebar / sheet / tooltip / separator）
 │   └── app/        # 外壳（AppShell / AppSidebar / SiteHeader / CommandMenu）、页面块（PageHeader / KpiCard /
 │                   #     TasksTable / TaskResultView / RunnerResultPanel / LogViewer / DeployLogsPanel / EventTimeline /
