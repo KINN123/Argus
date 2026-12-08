@@ -334,7 +334,11 @@ func jobTerminal(job *batchv1.Job) bool {
 func isPodAbnormalReason(reason string) bool {
 	switch reason {
 	case "Evicted", "OOMKilled", "NodeShutdown", "NodeAffinity", "UnexpectedAdmissionError",
-		"ContainerStatusUnknown", "DeadlineExceeded", "Preempted":
+		"ContainerStatusUnknown", "DeadlineExceeded", "Preempted",
+		// 容器从未启动（issue #256）：节点侧 containerd/runtime 故障（sandbox 创建失败等）。
+		// 表现为 Terminated.Reason=StartError 等、ExitCode=128——若不列入，非零退出码会被
+		// 误归 RUNNER_NONZERO_EXIT（不可重试），把节点故障引去查 runner。
+		"StartError", "CreateContainerError", "RunContainerError":
 		return true
 	default:
 		return false
