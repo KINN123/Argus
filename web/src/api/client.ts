@@ -182,13 +182,56 @@ function baseHeaders(extra?: HeadersInit, method = 'GET'): Headers {
   return headers
 }
 
-/** 发请求并返回 Response；非 2xx 一律抛 ApiClientError。 */
-export async function http(path: string, init: RequestInit = {}): Promise<Response> {
+/** 单个请求的默认期限：后端卡住时不能让页面永远停在骨架屏（`loading: true` 没有出口）。 */
+export const REQUEST_TIMEOUT_MS = 30_000
+
+export interface HttpInit extends RequestInit {
+  /** 覆盖默认期限（毫秒）；`0` = 不设期限（调用方自己管 signal） */
+  timeoutMs?: number
+}
+
+type Sent = { res: Response; finish: () => void; timedOut: () => boolean }
+
+/**
+ * 发请求并返回 Response（**期限未结束**）：非 2xx 一律抛 ApiClientError。
+ *
+ * 期限覆盖「响应头 + 响应体」——所以 `finish()` 要等调用方读完 body 再调（`request` /
+ * `requestText` 都在 finally 里调）。只覆盖响应头的话，卡在 body 传输上的请求照样没有出口。
+ */
+async function send(path: string, init: HttpInit = {}): Promise<Sent> {
   const method = (init.method ?? 'GET').toUpperCase()
   const headers = baseHeaders(init.headers, method)
   if (init.body != null && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
+
+  const timeoutMs = init.timeoutMs ?? REQUEST_TIMEOUT_MS
+  const controller = new AbortController()
+  let timedOut = false
+  const timer =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true
+          controller.abort()
+        }, timeoutMs)
+      : null
+  const external = init.signal
+  const onExternalAbort = () => controller.abort(external?.reason)
+  if (external) {
+    if (external.aborted) controller.abort(external.reason)
+    else external.addEventListener('abort', onExternalAbort, { once: true })
+  }
+  /** 收尾：清期限定时器 + 摘掉外部 signal 的监听（不摘的话，复用同一个 controller 时每个请求泄漏一个） */
+  const finish = () => {
+    if (timer) clearTimeout(timer)
+    if (external) external.removeEventListener('abort', onExternalAbort)
+  }
+  const timeoutError = () =>
+    new ApiClientError(0, {
+      code: 'REQUEST_TIMEOUT',
+      message: `请求超过 ${Math.max(1, Math.round(timeoutMs / 1000))} 秒没有响应`,
+      retryable: true,
+    })
 
   let res: Response
   try {
@@ -196,16 +239,27 @@ export async function http(path: string, init: RequestInit = {}): Promise<Respon
       ...init,
       headers,
       credentials: 'same-origin',
+      signal: controller.signal,
     })
   } catch (e) {
-    throw new ApiClientError(0, toApiError(e))
+    finish()
+    throw timedOut ? timeoutError() : new ApiClientError(0, toApiError(e))
   }
 
   if (!res.ok) {
-    // 401：OIDC 部署跳登录（dev 部署什么都不做 —— 后端 dev 模式没有 /auth/*）；403 交给页面按 FORBIDDEN 呈现
-    if (res.status === 401) handleUnauthorized()
-    const text = await res.text().catch(() => '')
-    let body: unknown = null
+    try {
+      // 401：OIDC 部署跳登录（dev 部署什么都不做 —— 后端 dev 模式没有 /auth/*）；403 交给页面按 FORBIDDEN 呈现
+      if (res.status === 401) handleUnauthorized()
+      let text: string
+      try {
+        text = await res.text()
+      } catch (e) {
+        // 读错误体期间到期：controller 已 abort，res.text() 抛 AbortError——不能吞成空串，
+        // 否则一个慢的错误响应会被报成"按状态码推导的错"（retryable: false），正是本 PR 要消灭的那类
+        if (timedOut) throw timeoutError()
+        throw e
+      }
+      let body: unknown = null
     if (text) {
       try {
         body = JSON.parse(text)
@@ -213,18 +267,42 @@ export async function http(path: string, init: RequestInit = {}): Promise<Respon
         body = { message: text.slice(0, 300) }
       }
     }
-    const error = normalizeErrorBody(res.status, body)
-    // 报告未生成时后端用 `404 + Retry-After` 提示多久后再试（C-7.2 / 07 §5.4）：
-    // 把它折进 detail，页面只面对 ApiErrorBody 也能拿到秒数，不用另开一条错误通道。
-    const retryAfter = Number(res.headers.get('Retry-After') ?? '')
-    if (Number.isFinite(retryAfter) && retryAfter > 0) {
-      error.detail = { ...(error.detail ?? {}), retry_after_seconds: Math.round(retryAfter) }
+      const error = normalizeErrorBody(res.status, body)
+      // 报告未生成时后端用 `404 + Retry-After` 提示多久后再试（C-7.2 / 07 §5.4）：
+      // 把它折进 detail，页面只面对 ApiErrorBody 也能拿到秒数，不用另开一条错误通道。
+      const retryAfter = Number(res.headers.get('Retry-After') ?? '')
+      if (Number.isFinite(retryAfter) && retryAfter > 0) {
+        error.detail = { ...(error.detail ?? {}), retry_after_seconds: Math.round(retryAfter) }
+      }
+      const traceId = res.headers.get('X-Request-Id')
+      throw new ApiClientError(res.status, traceId && !error.trace_id ? { ...error, trace_id: traceId } : error)
+    } finally {
+      // 这条路径以前漏了 finish()：每个 4xx/5xx 都会留一个 30s 定时器 + 已消费的 Response
+      finish()
     }
-    const traceId = res.headers.get('X-Request-Id')
-    throw new ApiClientError(res.status, traceId && !error.trace_id ? { ...error, trace_id: traceId } : error)
   }
 
-  return res
+  return { res, finish, timedOut: () => timedOut }
+}
+
+/** 发请求并返回 Response；期限只覆盖到响应头——读 body 的 `request` / `requestText` 走内部的 `send`。 */
+export async function http(path: string, init: HttpInit = {}): Promise<Response> {
+  const sent = await send(path, init)
+  sent.finish()
+  return sent.res
+}
+
+/** 读响应体；期间到期（controller 已 abort）一律报 REQUEST_TIMEOUT——只在这一步判定，
+ *  免得把「响应不是合法 JSON」也改写成可重试的超时。 */
+async function readBody(sent: Sent): Promise<string> {
+  try {
+    return sent.res.status === 204 ? '' : await sent.res.text()
+  } catch (e) {
+    if (sent.timedOut()) {
+      throw new ApiClientError(0, { code: 'REQUEST_TIMEOUT', message: '响应体传输超时', retryable: true })
+    }
+    throw e
+  }
 }
 
 /**
@@ -237,43 +315,57 @@ export async function http(path: string, init: RequestInit = {}): Promise<Respon
  * 契约里需要返回对象的端点都声明了响应体（连 DELETE 也是 200 + schema），唯一合法的空体是
  * `DELETE /admin/shared-mounts/{name}` → 204，它走 `requestVoid`。
  */
-export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const res = await http(path, init)
-  const text = res.status === 204 ? '' : await res.text()
-  if (!text) {
-    throw new ApiClientError(res.status, {
-      code: 'RESULT_INVALID',
-      message: '接口返回了空响应体',
-      retryable: true,
-    })
-  }
+export async function request<T>(path: string, init: HttpInit = {}): Promise<T> {
+  const sent = await send(path, init)
   try {
-    return JSON.parse(text) as T
-  } catch {
-    throw new ApiClientError(res.status, {
-      code: 'RESULT_INVALID',
-      message: '响应不是合法 JSON',
-      detail: { body: text.slice(0, 300) },
-      retryable: false,
-    })
+    const res = sent.res
+    const text = await readBody(sent)
+    if (!text) {
+      throw new ApiClientError(res.status, {
+        code: 'RESULT_INVALID',
+        message: '接口返回了空响应体',
+        retryable: true,
+      })
+    }
+    try {
+      return JSON.parse(text) as T
+    } catch {
+      throw new ApiClientError(res.status, {
+        code: 'RESULT_INVALID',
+        message: '响应不是合法 JSON',
+        detail: { body: text.slice(0, 300) },
+        retryable: false,
+      })
+    }
+  } finally {
+    sent.finish()
   }
 }
 
 /** 不需要响应体的请求（204 / 空体合法）：把 body 消费掉，避免连接挂起。 */
-export async function requestVoid(path: string, init: RequestInit = {}): Promise<void> {
-  const res = await http(path, init)
-  await res.text().catch(() => '')
+export async function requestVoid(path: string, init: HttpInit = {}): Promise<void> {
+  const sent = await send(path, init)
+  try {
+    await sent.res.text().catch(() => '')
+  } finally {
+    sent.finish()
+  }
 }
 
 /** 文本响应（日志 `text/plain`）。 */
-export async function requestText(path: string, init: RequestInit = {}): Promise<LogText> {
-  const res = await http(path, init)
-  const text = await res.text()
-  const offset = Number(res.headers.get('X-Log-Offset') ?? '')
-  return {
-    text,
-    ...(Number.isFinite(offset) ? { offset } : {}),
-    coverage: res.headers.get('X-Log-Coverage'),
+export async function requestText(path: string, init: HttpInit = {}): Promise<LogText> {
+  const sent = await send(path, init)
+  try {
+    const res = sent.res
+    const text = await readBody(sent)
+    const offset = Number(res.headers.get('X-Log-Offset') ?? '')
+    return {
+      text,
+      ...(Number.isFinite(offset) ? { offset } : {}),
+      coverage: res.headers.get('X-Log-Coverage'),
+    }
+  } finally {
+    sent.finish()
   }
 }
 

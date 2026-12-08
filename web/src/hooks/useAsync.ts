@@ -33,8 +33,23 @@ export function useAsync<T>(loader: () => Promise<T>, deps: readonly unknown[]):
   /** 上一轮 effect 的 deps：用来区分「同一查询的刷新」与「换了查询」。 */
   const prevDepsRef = useRef<readonly unknown[] | null>(null)
 
+  /**
+   * 正在跑的那一轮的令牌（null = 空闲），以及"在飞期间又有人要 reload"的标记。
+   *
+   * `reload()` 在有请求在飞时**不叠一轮**，只记一笔、等这轮落地后补跑：
+   *  - 轮询周期短于响应时间时，旧的 effect 会被 cleanup（alive=false），响应全部被丢弃，
+   *    `loading` 永远停在 true——页面就永远停在骨架屏；
+   *  - 直接丢弃又会吞掉"变更后刷新列表"这类调用（新建完点刷新，列表不更新）。
+   * 所以是**合并**而不是忽略。
+   */
+  const inFlightRef = useRef<number | null>(null)
+  const pendingReloadRef = useRef(false)
+  const runRef = useRef(0)
+
   useEffect(() => {
     let alive = true
+    const token = ++runRef.current
+    inFlightRef.current = token
     const previousDeps = prevDepsRef.current
     const depsChanged =
       previousDeps === null ||
@@ -42,7 +57,19 @@ export function useAsync<T>(loader: () => Promise<T>, deps: readonly unknown[]):
       deps.some((dep, index) => !Object.is(dep, previousDeps[index]))
     prevDepsRef.current = deps
     setState((prev) => ({ data: prev.data, error: null, loading: true }))
-    loaderRef.current().then(
+    let promise: Promise<T>
+    try {
+      promise = loaderRef.current()
+    } catch (error) {
+      // loader 同步抛错：effect 体内抛出会让 cleanup 永远注册不上，inFlight 永远停在 token，
+      // 之后每次 reload() 都被吞掉——页面再也刷不出来。这里就地落成错误态并释放 inFlight。
+      if (alive) setState((prev) => ({ data: depsChanged ? null : prev.data, error: toApiError(error), loading: false }))
+      if (inFlightRef.current === token) inFlightRef.current = null
+      return () => {
+        alive = false
+      }
+    }
+    promise.then(
       (data) => {
         if (alive) setState({ data, error: null, loading: false })
       },
@@ -52,14 +79,30 @@ export function useAsync<T>(loader: () => Promise<T>, deps: readonly unknown[]):
         // 会把上一个 Runner 的结果文件显示在新 Runner 的结果页签里）。
         if (alive) setState((prev) => ({ data: depsChanged ? null : prev.data, error: toApiError(error), loading: false }))
       },
-    )
+    ).finally(() => {
+      if (inFlightRef.current !== token) return
+      inFlightRef.current = null
+      if (pendingReloadRef.current && alive) {
+        pendingReloadRef.current = false
+        setNonce((n) => n + 1)
+      }
+    })
     return () => {
       alive = false
+      if (inFlightRef.current === token) inFlightRef.current = null
+      // 这一轮被 cleanup（deps 变了）：挂着的"待补跑"属于旧查询，不能留给下一个请求去兑现
+      pendingReloadRef.current = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, nonce])
 
-  const reload = useCallback(() => setNonce((n) => n + 1), [])
+  const reload = useCallback(() => {
+    if (inFlightRef.current !== null) {
+      pendingReloadRef.current = true
+      return
+    }
+    setNonce((n) => n + 1)
+  }, [])
 
   return { ...state, reload }
 }
