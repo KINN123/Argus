@@ -1,6 +1,6 @@
 # Web 全量回归（不阻塞 PR，详见 ci.yml web job 的注释）
 #
-# PR 门禁（ci.yml web job）只跑快档 38 条；这份 workflow 跑全量 158 条：
+# PR 门禁（ci.yml web job）只跑快档（清单见 package.json 的 test:fast）；这份 workflow 跑全量：
 #   - schedule：每天 UTC 21:30（北京 05:30）
 #   - push 到 main：合入后的第一道全量验证
 #   - workflow_dispatch：手动触发（改 UI 后想立刻全量验证时用）
