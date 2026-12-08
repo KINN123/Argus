@@ -89,6 +89,12 @@ func TestRenderMatchesDesignSection22(t *testing.T) {
 	if pod.RestartPolicy != corev1.RestartPolicyNever {
 		t.Errorf("restartPolicy = %q", pod.RestartPolicy)
 	}
+	// CWD 固定 /tmp（issue #245）：只读根文件系统下镜像默认 CWD（/ 或 /workspace）
+	// 不可写，会往 CWD 写相对路径的工具会 EROFS 挂死（线程池异常主进程不退出）。
+	c0 := pod.Containers[0]
+	if c0.WorkingDir != "/tmp" {
+		t.Errorf("workingDir = %q, want /tmp", c0.WorkingDir)
+	}
 	if pod.AutomountServiceAccountToken == nil || *pod.AutomountServiceAccountToken {
 		t.Errorf("automountServiceAccountToken must be false（D-72：runner 不绑 ServiceAccount）")
 	}

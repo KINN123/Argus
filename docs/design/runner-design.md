@@ -304,6 +304,10 @@ flowchart TD
 **② 处理：注册冻结。** Registry 扫描 `runners/*/` 根目录，逐条校验（失败即 `RUNNER_INVALID` 并带字段路径；用户目录声明 `role: deploy` / `role: clean` 一律拒绝），算指纹 `content_sha = sha256(规范化 runner.yaml + entry 字节)`——规范化指行尾统一为 `\n`（避免 Windows / Linux checkout 造成假变更），摘要取十六进制**前 16 位**作为库内 `content_sha`——按 `(name, version)` 落库。启动时这一遍由 `controller` 强校验（失败拒绝启动）、`api` 只告警；此后 `controller` 每 10 分钟重扫一次。同 `name+version` 同 sha → no-op；不同 sha → `RUNNER_VERSION_PINNED`（409）并**拒绝整批**；目录里消失的版本只标 `orphaned` / `retired`，不删除。
 
 **③ 数据流转：渲染执行。** 平台把冻结的 Runner 摘要与提交输入渲染成 Job Spec：`image` 原样透传（不解析 tag / digest）、`command` = `runner.yaml.entry`（exec form 数组）、`args` **恒为空数组**、输入原文落盘 `/workspace/input/params.jsonl|yaml`（只读 subPath 挂载；产物路径记法见 ARCHITECTURE §8.1：在 `storage-root` 下按 `task_id` / `attempts` / `n` / `runners` / `seq` 逐层展开）、env 强制注入 `AG_TASK_ID` / `AG_RUNNER_SEQ` / `AG_ATTEMPT` / `AG_PARAMS_FILE` / `AG_OUTPUT_DIR` 与公共参数 `AG_SERVED_*`（deploy 导出 XOR 静态 service）、上游 runner 的 exports 按管道序合并注入、凭据走 `secret_env`、`resources` 生成 requests 与 limits。K8s 拉起容器后，entry 收到的只有：一个输入文件、一组环境变量、一个可写目录。
+容器 CWD 由执行层固定为 `/tmp`（可写；issue #245）：根文件系统只读，镜像默认工作目录不可写，
+**runner 不得依赖 CWD 之外的可写性**——会往 CWD 写相对路径的第三方工具（如 mmengine 的
+`mkdir_or_exist('tmp/')`）在只读根文件系统下会 EROFS；工具需要工作目录时由输入显式给
+绝对路径（如 aisbench-acc 的 `working_dir`）或使用 `AG_OUTPUT_DIR` / `/tmp`。
 
 **④ 输出：结果归一与导出收割。** entry 按**产物契约三选一**（D-74）产出：`result.json` / `result.html` / `result.csv` 至少其一写进 `$AG_OUTPUT_DIR`（不强求 `result.json`，由 Runner 决定；`result.json` 为推荐的机器可读形态，附录 A schema 2.0，字段含 `task_id` / `attempt_no` / `runner_seq` / `runner{}`）。平台只在 `exit == 0` 时校验：三选一**全部缺失** → `RESULT_MISSING`（D-74 重定义）；仅 `result.json` 产出但不合法或不合 schema → `RESULT_INVALID`（`detail.path` 到字段级）；`result.html` / `result.csv` 只做通用展示，不解析内容。`exit != 0` 时平台仍读 `result.json`，**只用于归类错误码**（失败时推荐产出带 `error` 的 `result.json`，软要求；存在、合法且 `error.code` 属于附录 D 则用它与其 `retryable`，否则回退 `RUNNER_NONZERO_EXIT`）——非零退出即该 runner `failed` 这件事本身不变。退出码 0 时平台再收割 `exports.env`（词法 KV；解析失败 → `EXPORT_INVALID`，判失败、不收割），按管道序合并注入后续 runner。校验与收割发生在落库之前，与结论同一次提交。随后平台写 runner / Task 报告并索引 `artifacts`（`result.json.artifacts[]` 与磁盘取交集，声明了但没文件只记 warning）。
 
@@ -666,7 +670,7 @@ sequenceDiagram
 |---|---|
 | 作者侧 | bash（entry 常见为 shell 脚本）、docker、镜像仓库推送权限、CI 触发权限；本地自测建议有 `jq` 与 `curl` |
 | 运行侧 | Kubernetes 1.28+（Job / RBAC / Lease）、GHCR 可达（`ghcr.io/ucm-system/argus-runner-<name>`）、全节点可访问的 RWX 共享存储（NFS）；性能类需要 GPU / NPU 节点与对应资源名（如 `nvidia.com/gpu`） |
-| 容器内 | 以 UID 10001 非 root 运行、根文件系统只读；可写面只有 `/workspace/output`（PVC subPath）与 `/tmp`（emptyDir）；输入在 `/workspace/input`（只读）；`HOME=/tmp` 由执行层强制设置 |
+| 容器内 | 以 UID 10001 非 root 运行、根文件系统只读；可写面只有 `/workspace/output`（PVC subPath）与 `/tmp`（emptyDir）；输入在 `/workspace/input`（只读）；`HOME=/tmp` 与容器 `workingDir=/tmp` 均由执行层强制设置（CWD 可写，issue #245） |
 | 输出目录 | 平台预创建属主为运行 UID、权限 `0770`；Runner **仍应**容忍目录缺失并 `mkdir -p`（两边都要成立）；`AG_OUTPUT_DIR` 必须可覆盖 |
 | 网络 | Runner 需能访问被测服务；出站只放行镜像仓库与目标网段（内置 deploy / clean 的 Job 另放行 Genet API）；不能调用 K8s API、不绑定 ServiceAccount |
 

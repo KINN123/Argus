@@ -276,6 +276,12 @@ func renderWithWarnings(spec ports.JobSpec, tmpOverride string) (*batchv1.Job, [
 						Name:            RunnerContainerName,
 						Image:           spec.Image,
 						ImagePullPolicy: imagePullPolicy(spec.Image),
+						// CWD 固定 /tmp（issue #245）：根文件系统只读，镜像默认工作目录
+						// （/ 或 /workspace）不可写——会往 CWD 写相对路径的第三方工具
+						// （mmengine 的 mkdir_or_exist('tmp/') 等）会 EROFS，且异常发生在
+						// 线程池里时主进程不退出，表现为 Job 永久 Running 占住并发配额。
+						// HOME=/tmp 只是环境变量，相对路径解析看的是 CWD，两者都要设。
+						WorkingDir: "/tmp",
 						// command = runner.yaml.entry（exec form 数组，逐元素透传）；
 						// args **恒不渲染**（D-66：业务输入走输入文件，平台不追加 argv）。
 						Command:   append([]string(nil), spec.Command...),
