@@ -55,7 +55,10 @@ export function AppShell() {
         <SidebarInset>
           <SiteHeader />
 
-          <main id="main" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+          {/* tabIndex=-1：「跳到主内容」跳过来时焦点真的落在内容区（否则浏览器只移动顺序焦点起点，
+              activeElement 还是 body，下一次 Tab 又回到侧栏——跳链等于没跳）。
+              不给焦点环：这是一整块内容区域，一圈框只会是噪音。 */}
+          <main id="main" tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto outline-none">
             {/* 内容封顶居中（对齐 design/prototype/shadcn-ux-reference 的 .container: 1380px）：
                 宽屏不再横向铺满，信息密度回到 shadcn dashboard 的舒适区。
                 按 pathname 作 key + 150ms 淡入：换页时内容"落定"而不是硬切；

@@ -138,6 +138,57 @@ test('⑨ 抽屉焦点陷阱：Tab 不进背景，Esc 关闭后焦点回到触�
   await expect(trigger).toBeFocused()
 })
 
+test('⑩ 跳到主内容：焦点真的落在 <main> 上（不是只移动顺序焦点起点）', async ({ page }) => {
+  await page.goto('/')
+  const skip = page.getByRole('link', { name: '跳到主内容' })
+  await skip.focus()
+  await page.keyboard.press('Enter')
+
+  // <main> 没有 tabIndex 时，浏览器只移动"顺序焦点起点"，activeElement 还是 body——
+  // 下一次 Tab 又回到侧栏，跳链等于没跳
+  await expect
+    .poll(async () => page.evaluate(() => document.activeElement?.id ?? ''), { message: '焦点应落在 #main' })
+    .toBe('main')
+})
+
+test('⑪ 键盘打开弹窗：面板上的初始焦点看得见（有焦点环）', async ({ page }) => {
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  await page.goto('/tasks/t-20261105-0005')
+
+  const trigger = page.getByTestId('cancel-task')
+  await expect(trigger).toBeVisible({ timeout: 20_000 })
+  await trigger.focus()
+  await page.keyboard.press('Enter') // 键盘打开 → 后续的程序化焦点匹配 :focus-visible
+  await expect(page.getByRole('dialog')).toBeVisible()
+
+  const outline = await page.evaluate(() => {
+    const el = document.activeElement
+    return el ? getComputedStyle(el).outlineStyle : 'none'
+  })
+  // 面板以前带 outline-none：键盘用户开弹窗看不到任何焦点指示
+  expect(outline, '初始焦点（面板）应有可见的焦点环').not.toBe('none')
+})
+
+test('⑫ 字段级错误与控件关联：aria-describedby 指向错误文案', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'admin'))
+  await page.goto('/admin')
+  await page.getByRole('tab', { name: /共享挂载/ }).click()
+  await page.getByTestId('new-mount').click()
+  await page.getByTestId('mount-name').fill('bad')
+  await page.getByTestId('mount-path').fill('models') // 没有 / 开头 → 字段级错误
+  await page.getByTestId('mount-claim').fill('bad-pvc')
+  await page.getByTestId('save-mount').click()
+
+  const pathInput = page.getByTestId('mount-path')
+  await expect(pathInput).toHaveAttribute('aria-invalid', 'true')
+  // 以前只有 aria-invalid：读屏用户 Tab 到这个字段只听到"invalid entry"，听不到原因
+  const describedBy = await pathInput.getAttribute('aria-describedby')
+  expect(describedBy, '出错字段应通过 aria-describedby 关联错误文案').toBeTruthy()
+  const message = await page.evaluate((id) => document.getElementById(id!)?.textContent ?? '', describedBy!.split(' ').pop())
+  expect(message).toContain('路径必须以 / 开头')
+})
+
 test('⑧ 900px 宽：没有右栏了，事件流在「执行细节」页签里照样可达', async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 900 })
   await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))

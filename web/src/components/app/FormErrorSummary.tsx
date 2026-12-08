@@ -82,7 +82,9 @@ export function FormErrorSummary({ error, issues = [], onJumpTo, className }: Fo
       data-testid="form-error-summary"
       className={cn(
         'flex flex-col gap-3 rounded-lg border border-danger/30 bg-danger-weak px-5 py-4 shadow-xs outline-none',
-        'focus-visible:ring-2 focus-visible:ring-danger/40',
+        /* 焦点是**程序化**给的（点完「校验/提交」后自己滚进来并拿焦点）：鼠标交互之后的程序化焦点
+           不匹配 :focus-visible，用 focus-visible 的话这个组件的"拿焦点"对 sighted 用户完全不可见 */
+        'focus:ring-2 focus:ring-danger/40',
         className,
       )}
     >

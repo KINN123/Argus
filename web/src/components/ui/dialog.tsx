@@ -120,7 +120,9 @@ export function Dialog({
           }}
           className={cn(
             'fixed left-1/2 top-1/2 z-50 flex max-h-[calc(100vh-3rem)] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2',
-            'animate-fade-in flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-overlay outline-none',
+            /* 不加 outline-none：`initialFocus="panel"` 时焦点就落在面板上，键盘用户需要看得见焦点在哪
+               （鼠标打开时 :focus-visible 不匹配，不会多出一圈框） */
+            'animate-fade-in flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-overlay',
             SIZES[size],
             size === 'xl' && 'h-[calc(100vh-3rem)]',
           )}
