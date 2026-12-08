@@ -58,11 +58,11 @@ export function NotFoundPage({
             className="w-full max-w-[16rem] shrink-0 select-none sm:max-w-[20rem]"
           />
 
-          {/* 动作在下；标题与说明对读屏可见（sr-only），视觉上由图承担 */}
+          {/* 动作在下；标题可见（视觉上由图承担主视觉，但标题不藏）。h2：全页唯一的 h1 是面包屑的当前页名 */}
           <div className="w-full">
-            <h1 id="not-found-title" className="text-2xl font-semibold text-fg">
+            <h2 id="not-found-title" className="text-2xl font-semibold text-fg">
               404 · {title}
-            </h1>
+            </h2>
             <p className="mt-2 text-sm leading-[22px] text-fg-3">{description}</p>
 
             <div className="mt-5 flex flex-col items-stretch gap-2 sm:flex-row sm:justify-center">
