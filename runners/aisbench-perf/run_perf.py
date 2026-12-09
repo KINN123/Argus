@@ -381,6 +381,41 @@ def check_datasets_dir(datasets_dir: str, datasets: list) -> None:
             % (", ".join(missing), datasets_dir, hint))
 
 
+def check_perf_datasets(datasets_dir: str, datasets: list) -> None:
+    """perf 模式专用：提醒用 ``*_perf`` 数据集，否则会白跑到平台超时。
+
+    实测（ais_bench 3.1.20260630）：拿 ``gsm8k_gen_0_shot_cot_str``（**精度**配置）
+    配 ``default_perf`` 汇总器跑 perf 模式，进程会停在
+    ``Monitoring tasks progress: 0%`` 一路不动，直到平台 RUNNER_TIMEOUT（默认 7200s）
+    才被杀 —— 用户等两小时只拿到一条超时，且**没有任何 result.json**。
+    精度配置里没有 max_out_len / ignore_eos 这些性能参数，default_perf 拿不到可算的
+    token 数，就是这么个表现。
+
+    所以这里提前拦。**只拦「有 _perf 同名变体」的情况**：那种一定是用错了；
+    没有同名变体的（数据集本身就不带 perf 版）放行，免得误伤。
+    """
+    if not os.path.isdir(datasets_dir):
+        return
+    available = set()
+    for root, _dirs, files in os.walk(datasets_dir):
+        for name in files:
+            if name.endswith(".py"):
+                available.add(name[:-3])
+    wrong = []
+    for ds in datasets:
+        if ds.endswith("_perf"):
+            continue
+        if (ds + "_perf") in available:
+            wrong.append(ds)
+    if wrong:
+        pairs = ", ".join(d + " → " + d + "_perf" for d in wrong)
+        raise ParamError(
+            "perf 模式需要用性能版数据集（带 _perf 后缀）：" + pairs + "。"
+            "不带 _perf 的是精度配置，缺 max_out_len/ignore_eos 等性能参数，"
+            "会一直卡在 0% 直到平台超时且不产出结果。"
+            "若确实要测精度请用 aisbench-acc。")
+
+
 # ---------------------------------------------------------------- 模型配置生成
 
 _TEMPLATE = '''# 由 aisbench-perf 运行期生成（Runner 只读根文件系统，不改镜像内文件）
@@ -943,6 +978,8 @@ def run_perf_mode(cfg: dict, context: dict, output_dir: str, log_dir: str) -> tu
     check_writable_dir(perf_out, "perf 产物目录")
     check_writable_dir(config_dir, "模型配置目录")
     check_datasets_dir(cfg["datasets_dir"], cfg["datasets"])
+    # 精度配置混进 perf 模式会白跑到平台超时，这里提前拦（见 check_perf_datasets）
+    check_perf_datasets(cfg["datasets_dir"], cfg["datasets"])
 
     target = context["target"]
     config_text = render_model_config(cfg, target)
@@ -1425,18 +1462,29 @@ def _list_artifacts(output_dir: str) -> list:
 
     因此这里只收**普通文件**，排除 result.json 与 logs/ 中间产物，
     并按 acc 的同一套白名单思路限制数量，避免把上千个文件塞进 result.json。
+
+    另外要排除工具的**运行时中间物**（实测 prefix 模式的清单里混进了）：
+    * ``.cwd/``：prefix_bench 的工作目录，装着临时生成的 ``temp_api.py``、
+      以及 ``aisbench_all.log`` 这类调试日志——不是给人看的产物；
+    * ``prefix_out/**/configs/``：ais_bench 每次运行生成的模型配置快照。
+    这两类东西留着只会把真正的结果（CSV/JSONL/命中率日志）挤出视野。
     """
     found = []
     if not os.path.isdir(output_dir):
         return found
     root = os.path.abspath(output_dir)
     for dirpath, dirnames, filenames in os.walk(root):
-        # 日志目录只收日志文件，其余中间产物（db/plot 等）不进清单
-        dirnames.sort()
+        # 跳过运行时中间目录，别再往下递归
+        dirnames[:] = sorted(d for d in dirnames
+                             if d not in (".cwd", "__pycache__", "configs"))
         for filename in sorted(filenames):
             path = os.path.join(dirpath, filename)
             rel = os.path.relpath(path, root).replace(os.sep, "/")
             if rel == "result.json":
+                continue
+            if rel.startswith(".cwd/") or "/configs/" in rel:
+                continue
+            if filename == "temp_api.py":
                 continue
             try:
                 size = os.path.getsize(path)
