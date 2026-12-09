@@ -222,8 +222,8 @@ PVC 不存在、挂载失败等是 **Job 创建后的运行期事实**。执行�
 | Job `Failed=True`，`reason=DeadlineExceeded` | `timeout` | `RUNNER_TIMEOUT` |
 | Job `Failed=True`，`reason=BackoffLimitExceeded` | `failed` | 按 Pod 终止原因归类 |
 | Pod `Succeeded`，`exitCode==0` | `succeeded` | — |
-| Pod `Failed`，`terminated.exitCode != 0` | `failed` | `RUNNER_NONZERO_EXIT` |
-| `terminated.reason=OOMKilled` / `Evicted` | `failed` | `INTERNAL_ERROR` + `detail.k8s_reason`（§4.5） |
+| Pod `Failed`，`terminated.exitCode != 0`（runner 自身失败） | `failed` | `RUNNER_NONZERO_EXIT` |
+| `terminated.reason ∈ {OOMKilled, Evicted, StartError, CreateContainerError, RunContainerError, NodeShutdown, …}`（平台/节点侧异常终止，含**容器从未启动**） | `failed` | `EXECUTOR_POD_ERROR`（可重试）+ `detail.k8s_reason`；**优先于退出码**——`StartError` 的 exit 128、`Evicted`/`OOMKilled` 的 137 都不得落 `RUNNER_NONZERO_EXIT`（会把节点故障引去查 runner，#259） |
 | `waiting.reason ∈ {ErrImagePull, ImagePullBackOff, InvalidImageName, ErrImageNeverPull}` | `failed` | `IMAGE_PULL_FAILED` |
 | `PodScheduled=False/Unschedulable` 且 message 含 `volume`/`mount`/`FailedMount` | `failed` | `MOUNT_UNAVAILABLE` |
 | 事件 `FailedMount` / `FailedAttachVolume` / `MountVolume.SetUp failed` | `failed` | `MOUNT_UNAVAILABLE` |
@@ -231,6 +231,8 @@ PVC 不存在、挂载失败等是 **Job 创建后的运行期事实**。执行�
 | Pod `phase=Unknown` / Job 404 且无取消标记 / 其余 | `unknown` | 复核（§4.4） |
 
 判定顺序固定：先 Job 终态，再 Pod；矛盾时以更细的 Pod 终止原因为准并记 `detail.conflict=true`。`exit_code` 仅在单容器、单次终止时返回。
+
+**落库归因优先级**（编排层失败路径，#259/#253）：① 平台/节点侧异常终止（`detail.k8s_reason` 非空）→ `EXECUTOR_POD_ERROR`，**不查产物**（容器被平台杀掉时产物不可信/可能是残留）；② deploy 超窗（`timeout` 相位）→ 按最近一份 `deploy-state.json` 快照归类 `DEPLOY_BLOCKED(detail.reason=timeout)`（§9.3「超窗」）；③ runner 自报码（`result.json` / `deploy-state.json`，#236/#253）——仅当执行器归因是 `RUNNER_NONZERO_EXIT` 时才采纳，镜像拉取 / 挂载 / Pod 异常等平台侧码不被产物内容覆盖；④ 兜底按相位归因。执行器写进 `message` 前缀的码（`IMAGE_PULL_FAILED` / `MOUNT_UNAVAILABLE` / `EXECUTOR_POD_ERROR` …）由 `executor.OutcomeCode()` 还原后落库，不得退化成 `INTERNAL_ERROR` / `RUNNER_NONZERO_EXIT`。
 
 ### 4.3.1 镜像事实采集（image digest）
 
@@ -244,7 +246,9 @@ Pod 首次 `Running` 与终态各读一次 `containerStatuses[].imageID`（形�
 第 0 次 `GET Job`（已终态直接出结论）→ +5s `GET Job` + `LIST` Pod → +20s 查 Pod events → +60s 查 Node 状态 → 仍无法判定才 `failed(INTERNAL_ERROR)`，`detail.review=exhausted` 并附全部原始观测。复核期间 runner 保持 `running` 并发 `executor_observation_unknown` 事件（UI 显示"待确认"）；复核不重置 `activeDeadlineSeconds`，watchdog 到点仍按 `RUNNER_TIMEOUT` 收口；总耗时 ≤ 90s。
 
 ### 4.5 错误码枚举不足
-`OOMKilled` / `Evicted` / `Preempted` / 节点 NotReady 在附录 D 没有专门码。原则：**不新增枚举**（§15 要求先改文档），先归语义最近的码（资源类 `INTERNAL_ERROR`、挂载 `MOUNT_UNAVAILABLE`、镜像 `IMAGE_PULL_FAILED`）；**原始原因永不丢**（`reason`、`detail.k8s_reason`、`detail.exit_code` 一并落库）；这类码不参与重试自动化判断（v2 无 runner 级重试；`retryable` 仅用于 §9.3 重放与告警分级，附录 D）。E-Q2 建议下一版增加 `CONTAINER_OOM_KILLED` / `POD_EVICTED`（可重试）/ `NODE_LOST`。
+`OOMKilled` / `Evicted` / `Preempted` / 节点 NotReady 在附录 D 没有**各自专属**的码。原则：**不新增枚举**（§15 要求先改文档），先归语义最近的码；**原始原因永不丢**（`reason`、`detail.k8s_reason`、`detail.exit_code` 一并落库）；这类码不参与重试自动化判断（v2 无 runner 级重试；`retryable` 仅用于 §9.3 重放与告警分级，附录 D）。E-Q2 建议下一版增加 `CONTAINER_OOM_KILLED` / `POD_EVICTED`（可重试）/ `NODE_LOST`。
+
+> **口径修正（随 #259 落地）**：附录 D 已有 `EXECUTOR_POD_ERROR`（502，可重试=是，ARCHITECTURE §附录 D / `domain/codes.go`），因此 Pod 侧异常终止一律归它（`detail.k8s_reason` 保留原文），**不再归 `INTERNAL_ERROR`**——本节与 §4.3 早期写的 `INTERNAL_ERROR` 是枚举落地前的旧口径。
 
 ## 5 超时与取消
 ### 5.1 两层超时，平台权威

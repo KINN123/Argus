@@ -26,13 +26,16 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/ucm-system/testplane/server/internal/artifactpath"
+	"github.com/ucm-system/testplane/server/internal/deploystate"
 	"github.com/ucm-system/testplane/server/internal/domain"
+	"github.com/ucm-system/testplane/server/internal/executor"
 	"github.com/ucm-system/testplane/server/internal/logcollect"
 	"github.com/ucm-system/testplane/server/internal/ports"
 	"github.com/ucm-system/testplane/server/internal/store"
@@ -621,13 +624,26 @@ func (s *Scheduler) JobFinished(ctx context.Context, o ports.JobOutcome) error {
 		}
 		return s.settleCancel(ctx, k.TaskID)
 	default: // failed | timeout | unknown
-		// runner 自报失败码贯通（#236）：phase=failed 且 result.json 自报了附录 D
-		// 枚举码（ClassifyRunnerFailure 内部校验标识一致性与 status=failed）时采用，
-		// 否则照旧 failureFromOutcome——timeout / Pod 错误等相位归因不被产物内容覆盖。
-		if o.Phase == "failed" && s.validator != nil && s.cfg.StorageRoot != "" {
-			dir := s.runnerDir(k.TaskID, k.AttemptNo, k.Seq, artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name))
-			if f := s.validator.ClassifyRunnerFailure(ctx, k, rr.Role, dir, o.ExitCode); f != nil {
-				return s.finishFailed(ctx, k, *f, exitCode)
+		// 失败归因优先级（issue #259 / #253）——从"谁该负责"出发，平台/节点侧事实优先：
+		//  1. Pod 侧异常终止（K8sReason）：换节点/重调度可能成功，且容器被平台杀掉时
+		//     产物不可信（可能是残留/半截），**不查产物**；
+		//  2. deploy 超窗（timeout 相位）：按最近一份 deploy-state 快照归类
+		//     DEPLOY_BLOCKED(detail.reason=timeout)（execution.md §9.3「超窗」）；
+		//  3. runner 自报失败码（#236 result.json / #253 deploy-state.json）：平台侧异常终止
+		//     已由第 1 条（K8sReason）挡住；这里不再额外要求"执行器归因必须是 RUNNER_NONZERO_EXIT"
+		//     ——executor 在两处以 INTERNAL_ERROR 前缀开头（messageFor / reasonCodeFromPods），
+		//     带着那道闸门会把 runner 自报的码丢掉，等于收窄 #236。
+		//  4. 兜底：outcome 相位归因（failureFromOutcome）。
+		if o.K8sReason == "" {
+			if o.Phase == "timeout" {
+				if f := s.deployTimeoutFailure(rr, "executor"); f != nil {
+					return s.finishFailed(ctx, k, *f, exitCode)
+				}
+			} else if o.Phase == "failed" && s.validator != nil && s.cfg.StorageRoot != "" {
+				dir := s.runnerDir(k.TaskID, k.AttemptNo, k.Seq, artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name))
+				if f := s.validator.ClassifyRunnerFailure(ctx, k, rr.Role, dir, o.ExitCode); f != nil {
+					return s.finishFailed(ctx, k, *f, exitCode)
+				}
 			}
 		}
 		f := s.failureFromOutcome(rr, o)
@@ -802,13 +818,18 @@ func (s *Scheduler) failureFromOutcome(rr *store.RunnerRun, o ports.JobOutcome) 
 		}
 		return f
 	}
-	code := domain.CodeRunnerNonzeroExit
-	if o.ExitCode == nil || *o.ExitCode == 0 {
-		// 无退出码的失败（Pod 侧异常 / executor 报错）。
+	code := executor.OutcomeCode(o)
+	switch {
+	case o.K8sReason != "":
+		// Pod 异常终止（Evicted / OOMKilled / StartError / 节点驱逐…）：平台/节点侧错误，
+		// **优先于退出码**（issue #259）。StartError 的 exit 128、Evicted/OOMKilled 的 137
+		// 都是非零，若按退出码判会落 RUNNER_NONZERO_EXIT（不可重试），把节点故障引去查 runner。
+		code = domain.CodeExecutorPodError
+	case code == domain.CodeRunnerNonzeroExit && (o.ExitCode == nil || *o.ExitCode == 0):
+		// 没有退出码 / 退出码为 0 却判失败，且执行器没给出更具体的码：executor 侧报错。
 		code = domain.CodeInternalError
-		if o.K8sReason != "" {
-			code = domain.CodeExecutorPodError
-		}
+	case code == "":
+		code = domain.CodeInternalError
 	}
 	f := domain.Failure{
 		Code:      code,
@@ -822,6 +843,40 @@ func (s *Scheduler) failureFromOutcome(rr *store.RunnerRun, o ports.JobOutcome) 
 	if o.ExitCode != nil {
 		f.Detail["exit_code"] = *o.ExitCode
 	}
+	return f
+}
+
+// deployTimeoutFailure 把**部署超窗**按最近一份 deploy-state 快照归类成
+// DEPLOY_BLOCKED(detail.reason=timeout)（execution.md §9.3「超窗」/ ARCHITECTURE §7.4：
+// runner 自己不判超时，由平台 watchdog / Job 侧 deadline 终止后按快照收口）。
+// 命中即 DEPLOY_BLOCKED（可重试）→ Task service_unavailable，而不是 RUNNER_TIMEOUT →
+// platformTimeout → failed。
+//
+// 只对 role=deploy 生效；快照缺失 / 解析失败 / 快照已 ready（部署其实成了、只是 runner
+// 没来得及退出）一律返回 nil，调用方照旧落 RUNNER_TIMEOUT。source 标明是谁判的超窗
+// （watchdog 权威判定 / executor 侧 Job deadline 兜底），timeout_seconds 带冻结时限。
+func (s *Scheduler) deployTimeoutFailure(rr *store.RunnerRun, source string) *domain.Failure {
+	if rr == nil || rr.Role != domain.RoleDeploy || s.cfg.StorageRoot == "" {
+		return nil
+	}
+	dir := s.runnerDir(rr.TaskID, rr.AttemptNo, rr.Seq, artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name))
+	raw, err := osReadFile(filepath.Join(dir, "deploy-state.json"))
+	if err != nil || len(raw) == 0 {
+		return nil // runner 还没写第一份快照：无法归类，照旧 RUNNER_TIMEOUT
+	}
+	ds, perr := deploystate.Parse(raw)
+	if perr != nil {
+		return nil // 坏快照不判失败（§9.5）：照旧 RUNNER_TIMEOUT
+	}
+	f := deploystate.TimeoutFailureFromState(ds)
+	if f == nil {
+		return nil
+	}
+	f.Detail["source"] = source
+	f.Detail["timeout_seconds"] = rr.TimeoutSeconds
+	f.Detail["task_id"] = rr.TaskID
+	f.Detail["attempt_no"] = rr.AttemptNo
+	f.Detail["seq"] = rr.Seq
 	return f
 }
 
@@ -844,6 +899,24 @@ func (s *Scheduler) WatchdogOnce(ctx context.Context) error {
 	for _, e := range expired {
 		f := s.timeoutFailure(e.TimeoutSeconds, "watchdog")
 		f.Detail["runner_seq"] = e.Key.Seq
+		// 部署超窗按 design 归类 DEPLOY_BLOCKED(reason=timeout)，不是 RUNNER_TIMEOUT
+		//（execution.md §9.3「超窗」；ExpiredRunnerRun 不带 role，按 key 补取执行行）。
+		if rr, err := s.st.RunnerRuns.Get(ctx, nil, e.Key); err == nil {
+			if df := s.deployTimeoutFailure(rr, "watchdog"); df != nil {
+				// 只把**归类**换成部署超窗；#160 契约里的字段（timeout_seconds /
+				// platform_max_seconds / runner_seq / source）必须留着——openapi 3578-3582
+				// 就是按它们写的，整块替换会把"到点的时限"丢掉。
+				if df.Detail == nil {
+					df.Detail = map[string]any{}
+				}
+				for key, value := range f.Detail {
+					if _, ok := df.Detail[key]; !ok {
+						df.Detail[key] = value
+					}
+				}
+				f = *df
+			}
+		}
 		if err := s.finishFailed(ctx, e.Key, f, nil); err != nil {
 			s.logf("orchestrator: timeout %s: %v", e.Key.ID(), err)
 			continue

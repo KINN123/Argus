@@ -313,6 +313,22 @@ func TestClassifyRunnerFailureDeployState(t *testing.T) {
 	if f == nil || f.Code != domain.CodeDeployBlocked || !f.Retryable {
 		t.Fatalf("DEPLOY_BLOCKED 应被采纳（retryable=true），得到 %+v", f)
 	}
+	// detail.reason 用 deploystate 的归类 token（附录 D / D-47 的 detail.reason 口径）。
+	if f.Detail["reason"] != "invalid_values" {
+		t.Fatalf("detail.reason 应保留 runner 写的 reason，得到 %+v", f.Detail)
+	}
+
+	// 附录 D 里的**其它已知码**（如 CLEANUP_FAILED）原样采纳：不能因为 ErrorKind 只认
+	// DEPLOY_FAILED / DEPLOY_BLOCKED 就在 blocked 相位被改写成 DEPLOY_BLOCKED，
+	// 或在 ready/deploying 相位被丢成 nil → RUNNER_NONZERO_EXIT（审查指出）。
+	writeOut(t, dir, "deploy-state.json", deployState("CLEANUP_FAILED"))
+	f = v.ClassifyRunnerFailure(context.Background(), key(), domain.RoleClean, dir, &two)
+	if f == nil || f.Code != domain.CodeCleanupFailed {
+		t.Fatalf("CLEANUP_FAILED 应原样采纳（不被改写成 DEPLOY_BLOCKED），得到 %+v", f)
+	}
+	if f.Detail["reason"] != "invalid_values" {
+		t.Fatalf("detail.reason 应保留 runner 写的 reason，得到 %+v", f.Detail)
+	}
 
 	// 文件缺失 → nil（回退 outcome 相位归因，如 Pod 错误/超窗）。
 	if err := os.Remove(filepath.Join(dir, "deploy-state.json")); err != nil {
@@ -328,16 +344,27 @@ func TestClassifyRunnerFailureDeployState(t *testing.T) {
 		t.Fatalf("坏 JSON 应返回 nil，得到 %+v", f)
 	}
 
-	// 码不在附录 D → nil。
+	// 未知 code + phase=blocked → 归 DEPLOY_BLOCKED（口径与 deploystate.ErrorKind 一致：
+	// 未知 code 按 reason 兜底、再退 blocked；phase=blocked 本身就是"受理但未就绪"）。
 	writeOut(t, dir, "deploy-state.json",
 		`{"phase":"blocked","failure":{"code":"MY_OWN_CODE","reason":"x"}}`)
-	if f := v.ClassifyRunnerFailure(context.Background(), key(), domain.RoleDeploy, dir, &two); f != nil {
-		t.Fatalf("非枚举码应返回 nil，得到 %+v", f)
+	f = v.ClassifyRunnerFailure(context.Background(), key(), domain.RoleDeploy, dir, &two)
+	if f == nil || f.Code != domain.CodeDeployBlocked || !f.Retryable {
+		t.Fatalf("未知 code + blocked 应归 DEPLOY_BLOCKED（可重试），得到 %+v", f)
 	}
 
-	// 无 failure（如 ready 相位残留）→ nil。
-	writeOut(t, dir, "deploy-state.json", `{"phase":"ready"}`)
-	if f := v.ClassifyRunnerFailure(context.Background(), key(), domain.RoleDeploy, dir, &two); f != nil {
-		t.Fatalf("无 failure 应返回 nil，得到 %+v", f)
+	// phase=blocked 但 runner 没来得及写 failure（崩溃前只改了 phase）→ 仍归 DEPLOY_BLOCKED。
+	writeOut(t, dir, "deploy-state.json", `{"phase":"blocked","reason":"release failed"}`)
+	f = v.ClassifyRunnerFailure(context.Background(), key(), domain.RoleDeploy, dir, &two)
+	if f == nil || f.Code != domain.CodeDeployBlocked || !f.Retryable {
+		t.Fatalf("phase=blocked 无 failure 应归 DEPLOY_BLOCKED（可重试），得到 %+v", f)
+	}
+
+	// 快照未失败（queued / accepted / deploying / ready 残留）→ nil，回退相位归因。
+	for _, phase := range []string{"queued", "accepted", "deploying", "ready"} {
+		writeOut(t, dir, "deploy-state.json", `{"phase":"`+phase+`"}`)
+		if f := v.ClassifyRunnerFailure(context.Background(), key(), domain.RoleDeploy, dir, &two); f != nil {
+			t.Fatalf("phase=%s 未失败应返回 nil，得到 %+v", phase, f)
+		}
 	}
 }

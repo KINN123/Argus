@@ -95,14 +95,14 @@ var errorHints = map[string]Hint{
 		Hint:       "执行器/Job 提交暂不可用；控制面自身仍可读",
 	},
 	"EXECUTOR_POD_ERROR": {
-		Code: "EXECUTOR_POD_ERROR", Retryable: false,
-		NextAction: "看 k8s_reason（OOM/Evicted/NodeLost），调 resources 后重新提交",
-		Hint:       "Pod 级异常不是测试失败；错误 detail 里有 image_digest 与 pod 信息",
+		Code: "EXECUTOR_POD_ERROR", Retryable: true,
+		NextAction: "看 k8s_reason（OOM/Evicted/NodeLost/StartError），换节点或调 resources 后重新提交",
+		Hint:       "Pod 级异常不是测试失败；码级可重试以附录 D 为准（换节点/重调度后可能成功）",
 	},
 	"IMAGE_PULL_FAILED": {
-		Code: "IMAGE_PULL_FAILED", Retryable: false,
+		Code: "IMAGE_PULL_FAILED", Retryable: true,
 		NextAction: "核对镜像名/tag 与 registry 凭据，确认节点能拉取后再提交",
-		Hint:       "看 Attempt 的 k8s_reason 与事件；镜像 tag 可变，必要时改 digest",
+		Hint:       "看 Attempt 的 k8s_reason 与事件；镜像 tag 可变，必要时改 digest；码级可重试以附录 D 为准",
 	},
 	"MOUNT_UNAVAILABLE": {
 		Code: "MOUNT_UNAVAILABLE", Retryable: false,

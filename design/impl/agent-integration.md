@@ -469,8 +469,8 @@ argus --base-url http://127.0.0.1:8080 --token dev --stdio
 | `RESOURCE_EXHAUSTED` | 是 | 指数退避后重试，或降低提交频率 | 429 |
 | `ARTIFACT_QUOTA_EXCEEDED` | 否 | 清理旧 Task 产物后重试 | 平台级配额 |
 | `EXECUTOR_UNAVAILABLE` | 是 | 等 30–60s 后重试 wait / 重新提交 | 执行器暂不可用 |
-| `EXECUTOR_POD_ERROR` | 否 | 看 `k8s_reason`，调 `resources` 后整 Task retry | OOM/Evicted/NodeLost |
-| `IMAGE_PULL_FAILED` | 否 | 核对镜像/registry 凭据后提交 | 看执行记录与事件 |
+| `EXECUTOR_POD_ERROR` | 是 | 看 `k8s_reason`，调 `resources` 后整 Task retry | OOM/Evicted/NodeLost/StartError（容器从未启动）；码级可重试以附录 D 为准 |
+| `IMAGE_PULL_FAILED` | 是 | 核对镜像/registry 凭据后提交 | 看执行记录与事件；码级可重试以附录 D 为准 |
 | `MOUNT_UNAVAILABLE` | 否 | 检查共享挂载 / Runner `mounts` 的 PVC 与 K8s 挂载事件 | Job 创建后的运行期事实，不是 Runner 参数问题 |
 | `ENDPOINT_UNREACHABLE` | 是 | 等服务就绪后重试；部署模式看 `/deploy-state` 的 phase 与水位 | 先看 pre_check runner 日志 |
 | `PRECHECK_FAILED` | 否 | 检查健康检查/端口/模型名；看 pre_check runner 日志 | pre_check 是管道第一个测试类 runner（串行） |

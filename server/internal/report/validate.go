@@ -210,9 +210,10 @@ func (v *Validator) ClassifyRunnerFailure(ctx context.Context, k domain.RunnerKe
 }
 
 // classifyDeployStateFailure 是 deploy/clean 失败路径的归类（issue #253）：读
-// deploy-state.json（§9.2 唯一状态出口）的 failure{code,reason,message}，复用
-// server 侧 deploystate.Parse（含五值 phase 枚举与字段校验）。同样只做轻量归类：
-// 文件缺失 / 解析不过 / 无 failure / 码不在附录 D → nil，回退 outcome 相位归因。
+// deploy-state.json（§9.2 唯一状态出口），复用 server 侧 deploystate 的归类
+// （Parse + FailureFromState：五值 phase 枚举、字段校验、ErrorKind → 附录 D 码），
+// 不在本文件重复实现一套口径。同样只做轻量归类：文件缺失 / 解析不过 / 快照未失败
+// （queued|accepted|deploying|ready 且无 failure）→ nil，回退 outcome 相位归因。
 // 文件落在该执行记录自己的产物目录里（dir 已按 task/attempt/seq 定界），无需
 // 内容级标识校验。
 func (v *Validator) classifyDeployStateFailure(k domain.RunnerKey,
@@ -224,29 +225,39 @@ func (v *Validator) classifyDeployStateFailure(k domain.RunnerKey,
 	}
 	ds, perr := deploystate.Parse(data)
 	if perr != nil {
+		return nil // 坏文件不判失败（§9.5）：回退相位归因
+	}
+	f := deploystate.FailureFromState(ds)
+	if f == nil {
 		return nil
 	}
-	if ds.Failure == nil || ds.Failure.Code == "" || !domain.KnownCode(ds.Failure.Code) {
-		return nil
+	// #253 口径：runner 自报的码若是附录 D 已知码就**原样采纳**。FailureFromState 走
+	// ErrorKind()，而它只认 DEPLOY_FAILED / DEPLOY_BLOCKED——CLEANUP_FAILED /
+	// ENDPOINT_UNREACHABLE / PRECHECK_FAILED 这类已知码在 blocked 相位会被改写成
+	// DEPLOY_BLOCKED，在 ready/deploying 相位直接返回 nil（丢成 RUNNER_NONZERO_EXIT）。
+	if rf := ds.Failure; rf != nil && domain.KnownCode(rf.Code) {
+		msg := rf.Message
+		if msg == "" {
+			msg = ds.Reason
+		}
+		if msg == "" {
+			msg = "deploy failed: " + ds.Phase
+		}
+		reason := rf.Reason
+		if reason == "" {
+			reason = ds.ErrorKind()
+		}
+		f = &domain.Failure{
+			Code:      rf.Code,
+			Message:   msg,
+			Detail:    map[string]any{"reason": reason, "deploy_phase": ds.Phase},
+			Retryable: domain.Retryable(rf.Code),
+		}
 	}
-	code := ds.Failure.Code
-	msg := ds.Failure.Message
-	if msg == "" {
-		msg = ds.Failure.Reason
-	}
-	if msg == "" {
-		msg = "deploy failed: " + ds.Phase
-	}
-	return &domain.Failure{
-		Code:    code,
-		Message: msg,
-		Detail: map[string]any{
-			"exit_code": *exitCode, "deploy_phase": ds.Phase,
-			"deploy_reason": ds.Failure.Reason,
-			"task_id":       k.TaskID, "attempt_no": k.AttemptNo, "seq": k.Seq,
-		},
-		Retryable: domain.Retryable(code),
-	}
+	f.Detail = mergeDetail(f.Detail, map[string]any{
+		"exit_code": *exitCode, "task_id": k.TaskID, "attempt_no": k.AttemptNo, "seq": k.Seq,
+	})
+	return f
 }
 
 // classifyNonzero 非零退出的失败归类（C-7.1 第 6 条）：result.json 的 error.code 属
