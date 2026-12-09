@@ -70,6 +70,14 @@ const PAGES: Array<{ key: string; path: string; ready: (page: Page) => Promise<v
       await expect(page.getByTestId('clusters-refresh')).toBeVisible({ timeout: 20_000 })
     },
   },
+  {
+    key: 'deploy-yamls',
+    path: '/deploy-yamls',
+    ready: async (page) => {
+      await expect(page.getByText('部署 YAML 库').first()).toBeVisible({ timeout: 20_000 })
+      await expect(page.getByTestId('deploy-yaml-row').first()).toBeVisible({ timeout: 20_000 })
+    },
+  },
 ]
 
 for (const width of WIDTHS) {

@@ -140,6 +140,25 @@ task:
 `input` 是**输入原文**：jsonl 按 Runner 的 `parameters` 逐行校验（类型 + required，带行号，D-67），
 单条 ≤64 KiB；`on_failure` 只能取更严者（pre_check 必须 `abort_task`）。
 
+### 2.1 部署 YAML 库：别每次重写 values（D-89）
+
+`genet-deploy` 的 `deploy.input` 是一整份 values，平台内建了一份可复用的库（条目 = 序号 / 模型 / 框架 /
+UCM / 机型 + 多版本 yaml）。要提交已知形态时，先取原文再塞进 `deploy.input`，别凭记忆重写：
+
+```bash
+# 列表（未归档，按序号升序；每条带 latest_version / version_count）
+curl -sS "$API/api/v1/deploy-yamls" -H "Authorization: Bearer $TOKEN"
+# 取某个版本的 yaml 全文（版本追加式不可变：同一 entry_id + version 永远是同一份原文）
+curl -sS "$API/api/v1/deploy-yamls/<entry_id>/versions/<n>" -H "Authorization: Bearer $TOKEN" | jq -r .yaml
+```
+
+- 读 `viewer+`；写（建条目 `POST /deploy-yamls`、改元数据 `PATCH /deploy-yamls/{entry_id}`、追加版本
+  `POST /deploy-yamls/{entry_id}/versions`、归档 `DELETE /deploy-yamls/{entry_id}`）要 `operator+`。
+- 平台**不解析** yaml 语义（只做语法校验 + 100 KiB 上限）：取出来的原文仍要对照 Runner 的
+  `description`（`GET /api/v1/runners/genet-deploy`）自检，缺 `service.role` / `roles[].http.ports`
+  会被 runner 的 values 预检直接拒绝。
+- 版本不可变、条目只归档：想改 yaml 就追加新版本，不要指望原地覆盖。
+
 ## 3. 提交（不幂等！）
 
 ```bash

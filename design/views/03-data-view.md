@@ -157,6 +157,22 @@ erDiagram
 
 **为什么不把这些放进 JSONB**：`status`、`endpoint_key`、`attempt_no/seq`、`current_attempt` 参与查询或并发控制；`manifest/resolved/deploy` 是快照，不参与查询。
 
+**`deploy_yaml_entries` / `deploy_yaml_versions`**（部署 YAML 库，D-89；07 §5.8）
+
+| 列 | 类型 | 空 | 写时机 | 语义 / 规则 |
+|---|---|---|---|---|
+| `deploy_yaml_entries.id` | text | 否 | 创建 | `dye_<unixNano>_<12hex>`（不透明；端点路径参数） |
+| `deploy_yaml_entries.seq` | int | 否 | 创建 | **稳定序号**：创建时取 `MAX(seq)+1`（事务级 advisory lock 串行化），归档不重排、不复用；UNIQUE |
+| `model` / `framework` / `ucm` / `machine_type` | text | 否 | 创建 / PATCH | 展示与检索用的自由文本（各 ≤200 字节、非空）；不做枚举字典 |
+| `latest_version` | int | 否 | 追加版本 | 条目内已追加的最大版本号；与版本表同事务回写；**只增不减** |
+| `created_by` / `created_at` / `updated_by` / `updated_at` | text / timestamptz | 否 | 创建 / 每次写 | `updated_*` 在改元数据与追加版本时刷新 |
+| `archived_at` | timestamptz | 是 | 归档 | 置位即从列表消失；**行与全部版本保留**（软删，无物理删除端点） |
+| `deploy_yaml_versions.entry_id` + `version` | text + int | 否 | 追加 | `PRIMARY KEY (entry_id, version)`；版本号从 1 起递增 |
+| `deploy_yaml_versions.yaml` | text | 否 | 追加 | 部署描述原文（≤100 KiB，对齐 runner 侧 values 上限）；平台不解析语义 |
+| `deploy_yaml_versions.note` | text | 是 | 追加 | 版本备注（≤500 字节） |
+| `deploy_yaml_versions.sha256` | text | 否 | 追加 | yaml 原文的 SHA-256 hex；可复现性核对 |
+| `deploy_yaml_versions.created_by` / `created_at` | text / timestamptz | 否 | 追加 | 版本**不可变**：库里没有改写 / 删除版本的路径 |
+
 ---
 
 ### 3.2 完整 DDL
@@ -423,6 +439,44 @@ CREATE TABLE api_tokens (
 );
 CREATE INDEX api_tokens_user_idx ON api_tokens (user_sub);
 
+-- 部署 YAML 库（D-89）：条目元数据 + 追加式不可变的多版本 yaml
+CREATE TABLE deploy_yaml_entries (
+  id             text PRIMARY KEY,                            -- dye_<unixNano>_<12hex>
+  seq            int  NOT NULL,                               -- 稳定序号（创建时 MAX+1，归档不回收）
+  model          text NOT NULL,
+  framework      text NOT NULL,
+  ucm            text NOT NULL,
+  machine_type   text NOT NULL,
+  latest_version int  NOT NULL DEFAULT 0,                     -- 与版本表同事务回写，只增不减
+  created_by     text NOT NULL,
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  updated_by     text NOT NULL,
+  updated_at     timestamptz NOT NULL DEFAULT now(),
+  archived_at    timestamptz,                                 -- 归档（软删）：行与版本保留
+  CONSTRAINT deploy_yaml_entries_seq_uq UNIQUE (seq),
+  CONSTRAINT deploy_yaml_entries_seq_ck CHECK (seq >= 1),
+  CONSTRAINT deploy_yaml_entries_model_ck      CHECK (btrim(model) <> '' AND length(model) <= 200),
+  CONSTRAINT deploy_yaml_entries_framework_ck  CHECK (btrim(framework) <> '' AND length(framework) <= 200),
+  CONSTRAINT deploy_yaml_entries_ucm_ck        CHECK (btrim(ucm) <> '' AND length(ucm) <= 200),
+  CONSTRAINT deploy_yaml_entries_machine_ck    CHECK (btrim(machine_type) <> '' AND length(machine_type) <= 200),
+  CONSTRAINT deploy_yaml_entries_latest_ck     CHECK (latest_version >= 0)
+);
+CREATE INDEX deploy_yaml_entries_live_idx ON deploy_yaml_entries (seq) WHERE archived_at IS NULL;
+
+CREATE TABLE deploy_yaml_versions (
+  entry_id   text NOT NULL REFERENCES deploy_yaml_entries (id),  -- 不级联：版本不可删
+  version    int  NOT NULL,
+  yaml       text NOT NULL,                                     -- 部署描述原文（平台不解析语义）
+  note       text,
+  sha256     text NOT NULL,
+  created_by text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (entry_id, version),
+  CONSTRAINT deploy_yaml_versions_version_ck CHECK (version >= 1),
+  CONSTRAINT deploy_yaml_versions_yaml_ck    CHECK (btrim(yaml) <> '' AND length(yaml) <= 102400),
+  CONSTRAINT deploy_yaml_versions_note_ck    CHECK (note IS NULL OR length(note) <= 500)
+);
+
 -- 产物索引（可重建）：路径相对 <storage-root>/<task_id>/
 CREATE TABLE artifacts (
   task_id    text NOT NULL,
@@ -466,6 +520,9 @@ CREATE INDEX audit_object_idx ON audit_log (object_type, object_id);
 | `cleanup_artifacts` | 人工清理某 Task 的产物 | `task` |
 | `clean_replay` | 重放内置 service-clean（`POST /tasks/{id}/clean`，泄漏兜底 §9.3 / D-72；失败也记 `rejected`） | `task` |
 | `token_created` / `token_revoked` | 创建 / 吊销 PAT（07 §2.5 / D-83；`detail.token_id` + `preview`，无明文；吊销失败也记 `rejected`） | `api_token` |
+| `deploy_yaml_created` / `deploy_yaml_updated` | 新建 / 改元数据（07 §5.8 / D-89；失败也记 `rejected`） | `deploy_yaml_entry` |
+| `deploy_yaml_version_added` | 追加一个不可变版本（失败也记 `rejected`） | `deploy_yaml_entry` |
+| `deploy_yaml_archived` | 归档条目（软删；失败也记 `rejected`） | `deploy_yaml_entry` |
 | `rbac_rejected` | 403：角色不足（中间件拒绝，进不到 handler） | `http_request` |
 | `csrf_rejected` | 403：Cookie 写操作缺/错 `X-CSRF-Token` | `http_request` |
 | `auth_rejected` | 401：无/坏凭据（`actor=anonymous`） | `http_request` |
@@ -772,6 +829,7 @@ expand/contract 两段式：先建新表双写，历史数据迁移脚本批量�
 | `artifacts` | 可重建 | Task 删除时按 `task_id` 清索引；文件由 retention sweeper 删目录 |
 | `audit_log` | 365 天（合规） | 定时归档，不随 Task 删除 |
 | `runners` | 永久 | 不删；`orphaned` 标记（`registry.Store.MarkRunnerOrphaned` 落库，重启不丢，§5.6.1） |
+| `deploy_yaml_entries` / `deploy_yaml_versions` | 永久 | 不物理删除：条目只归档（`archived_at`），版本只增不改（D-89） |
 
 容量估算（P0，日 100 Task、单 Task 5 runner、attempt 均值 1.2）：
 

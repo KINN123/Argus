@@ -94,8 +94,8 @@ test('④a 命令面板：Ctrl+K 打开、输入过滤、Enter 跳转、Esc 关�
   await expect(input).toBeFocused()
   await expect(dialog.getByRole('option', { name: /概览/ }).first()).toBeVisible()
   await expect(dialog.getByRole('group', { name: 'Task' })).toBeVisible({ timeout: 10_000 })
-  // operator：6 个页面（管理台只对 admin 出现）
-  await expect(dialog.getByRole('group', { name: '页面' }).getByRole('option')).toHaveCount(6)
+  // operator：7 个页面（管理台只对 admin 出现）
+  await expect(dialog.getByRole('group', { name: '页面' }).getByRole('option')).toHaveCount(7)
 
   // 输入过滤：只剩「集群与队列」这个页面，Enter 跳转，面板关闭，焦点回到页头触发按钮
   await input.fill('集群')
@@ -158,7 +158,7 @@ test('④b 命令面板：Task ID 直达、按名找 Runner 开抽屉、没有�
 test('⑤ 命令面板的角色门禁：admin 多一个「管理台」，viewer / operator 没有；页头触发按钮也能打开', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 })
 
-  // admin：7 个页面，含管理台
+  // admin：8 个页面，含管理台
   await asRole(page, 'admin')
   await page.goto('/')
   await expect(page.getByTestId('pagination-total')).toBeVisible({ timeout: 20_000 })
@@ -166,18 +166,18 @@ test('⑤ 命令面板的角色门禁：admin 多一个「管理台」，viewer 
   const dialog = page.getByRole('dialog', { name: '命令面板' })
   await expect(dialog).toBeVisible()
   const pages = dialog.getByRole('group', { name: '页面' }).getByRole('option')
-  await expect(pages).toHaveCount(7)
+  await expect(pages).toHaveCount(8)
   await expect(dialog.getByRole('option', { name: '管理台' })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
 
-  // viewer：6 个页面，没有管理台（前端只是前置提示，权威仍是服务端 403）
+  // viewer：7 个页面，没有管理台（前端只是前置提示，权威仍是服务端 403）
   await asRole(page, 'viewer')
   await page.goto('/')
   await expect(page.getByTestId('pagination-total')).toBeVisible({ timeout: 20_000 })
   await page.getByTestId('command-menu-trigger').click()
   await expect(dialog).toBeVisible()
-  await expect(pages).toHaveCount(6)
+  await expect(pages).toHaveCount(7)
   await expect(dialog.getByRole('option', { name: '管理台' })).toHaveCount(0)
   await expect(dialog.getByRole('option', { name: '提交 Task' })).toBeVisible()
 })

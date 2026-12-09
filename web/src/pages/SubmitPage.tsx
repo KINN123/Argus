@@ -401,6 +401,42 @@ export function SubmitPage() {
   }, [sourceMode, existDeployRunner, deployRunnerName])
 
   /**
+   * 部署 YAML 库预填（D-89）：`/submit?deploy_yaml_entry=<id>&deploy_yaml_version=<n>`
+   * （可选 `deploy_runner=<name>`，缺省取默认平台部署 runner）→ 拉该版本原文填进 deploy 输入草稿。
+   * 只填一次；之后表单随便改，提交仍然是同一个 `deploy.input` 原文。
+   */
+  const deployYamlEntryId = params.get('deploy_yaml_entry')
+  const deployYamlVersionParam = Number.parseInt(params.get('deploy_yaml_version') ?? '1', 10)
+  const deployYamlRunnerParam = params.get('deploy_runner')
+  const deployYamlPrefilled = useRef(false)
+  useEffect(() => {
+    if (!deployYamlEntryId || deployYamlPrefilled.current || runners.loading) return
+    deployYamlPrefilled.current = true
+    const version = Number.isFinite(deployYamlVersionParam) && deployYamlVersionParam >= 1 ? deployYamlVersionParam : 1
+    const target =
+      deployYamlRunnerParam && platformDeployRunners.some((r) => r.name === deployYamlRunnerParam)
+        ? deployYamlRunnerParam
+        : defaultDeployRunnerName
+    if (!target) {
+      toast({ title: '无法预填部署 YAML', description: '注册表里没有可用的 deploy runner', tone: 'err' })
+      return
+    }
+    api
+      .getDeployYamlVersion(deployYamlEntryId, version)
+      .then((v) => {
+        setSourceMode('deploy')
+        setDeployRunnerName(target)
+        setDeployInputs((prev) => ({ ...prev, [target]: v.yaml ?? '' }))
+        toast({ title: `已填入部署 YAML v${v.version}`, description: '可继续修改后提交', tone: 'ok' })
+      })
+      .catch((e: unknown) => {
+        const err = toApiError(e)
+        toast({ title: '部署 YAML 预填失败', description: `${err.code}：${err.message}`, tone: 'err' })
+      })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deployYamlEntryId, deployYamlVersionParam, deployYamlRunnerParam, runners.loading, defaultDeployRunnerName])
+
+  /**
    * 模型列表（GET /models，D-81）：以下两种形态需要它——
    *  ① 「已有服务」（service 形态，表单里的 model_path）；
    *  ② 当前 deploy runner 或任一测试 Runner 草稿有 `enum_source: model_catalog` 的参数。

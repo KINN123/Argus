@@ -10,6 +10,7 @@
  *    管道严格串行（service-deploy? → precheck → tests → service-clean?，D-70）、
  *    `result_ref` 可空（产物三选一 D-74）、没有 args / retry / cleanup.policy。
  */
+import { parse as parseYaml } from 'yaml'
 import { ApiClientError, getCurrentUser } from './client'
 import type { Api, LogOptions } from './contract'
 import type {
@@ -36,6 +37,12 @@ import type {
   DeployLogs,
   DeployPod,
   DeploySnapshot,
+  DeployYamlCreateRequest,
+  DeployYamlDetail,
+  DeployYamlEntry,
+  DeployYamlUpdateRequest,
+  DeployYamlVersion,
+  DeployYamlVersionCreateRequest,
   DryRunResult,
   Endpoint,
   ExecutionProfile,
@@ -168,6 +175,114 @@ function notFound(what: string): never {
     message: `${what} 不存在（mock 数据里没有这一条）`,
     retryable: false,
   })
+}
+
+/** 部署 YAML 库的一条（mock）：条目 + 版本列表（版本追加式不可变）。 */
+interface MockDeployYaml {
+  entry: DeployYamlEntry
+  versions: DeployYamlVersion[]
+  /** 归档（软删）：列表不再返回、详情 404，但行与版本保留——序号因此**不复用**（与后端同口径）。 */
+  archived?: boolean
+}
+
+/** mock 用的 sha256 占位：只保证形状（64 位 hex）且随内容变化，真值由服务端算。 */
+function mockSha256(text: string): string {
+  let h1 = 0x811c9dc5
+  let h2 = 0x01000193
+  for (let i = 0; i < text.length; i += 1) {
+    h1 = Math.imul(h1 ^ text.charCodeAt(i), 16777619) >>> 0
+    h2 = Math.imul(h2 + text.charCodeAt(i), 2654435761) >>> 0
+  }
+  const hex = (n: number) => n.toString(16).padStart(8, '0')
+  return (hex(h1) + hex(h2)).repeat(4)
+}
+
+function byteLength(text: string): number {
+  return new TextEncoder().encode(text).length
+}
+
+function deployYamlValidation(issues: ValidationIssue[]): ApiClientError {
+  return new ApiClientError(400, {
+    code: 'VALIDATION_ERROR',
+    message: '部署 YAML 未通过校验',
+    detail: { issues },
+    retryable: false,
+    trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+  })
+}
+
+/** 与后端同口径的轻量校验：四个元数据字段必填、yaml 非空且 ≤100 KiB、备注 ≤500 字节。 */
+function validateDeployYamlWrite(meta: Partial<Record<'model' | 'framework' | 'ucm' | 'machine_type', string>>, yaml: string | null, note: string | null | undefined): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  for (const path of ['model', 'framework', 'ucm', 'machine_type'] as const) {
+    const value = (meta[path] ?? '').trim()
+    if (!value) issues.push({ path, code: 'REQUIRED', message: `${path} 不能为空` })
+    else if (byteLength(value) > 200) issues.push({ path, code: 'TOO_LONG', message: `${path} 不得超过 200 字节` })
+  }
+  if (yaml !== null) {
+    if (!yaml.trim()) {
+      issues.push({ path: 'yaml', code: 'REQUIRED', message: 'yaml 不能为空' })
+    } else if (byteLength(yaml) > 100 * 1024) {
+      issues.push({ path: 'yaml', code: 'INPUT_TOO_LARGE', message: 'yaml 超过 100 KiB 上限' })
+    } else {
+      // 语法级校验（与服务端 domain.ValidateYAMLInput 同一口径：能解析即可，语义不解析）
+      try {
+        parseYaml(yaml)
+      } catch (e) {
+        const line = (e as { linePos?: Array<{ line: number }> }).linePos?.[0]?.line
+        issues.push({ path: 'yaml', code: 'INPUT_SYNTAX', message: `yaml 语法错误：${(e as Error).message}`, line })
+      }
+    }
+  }
+  if (note && byteLength(note) > 500) issues.push({ path: 'note', code: 'TOO_LONG', message: 'note 不得超过 500 字节' })
+  return issues
+}
+
+/** mock 初始库：一条示例条目（让页面在 mock 模式下不是空的）。 */
+function seedDeployYamls(): MockDeployYaml[] {
+  const now = nowIso()
+  const yaml = [
+    'service:',
+    '  role: engine',
+    '  type: ClusterIP',
+    '  port: 80',
+    'roles:',
+    '  - name: engine',
+    '    http:',
+    '      ports: [8000]',
+    '',
+  ].join('\n')
+  const entry: DeployYamlEntry = {
+    id: 'dye_mock_0001',
+    seq: 1,
+    model: 'GLM5.3',
+    framework: 'vllm-ascend',
+    ucm: 'v0.20.0',
+    machine_type: 'A2 双机混部',
+    latest_version: 1,
+    version_count: 1,
+    created_by: 'user:mock',
+    created_at: now,
+    updated_by: 'user:mock',
+    updated_at: now,
+  }
+  return [
+    {
+      entry,
+      versions: [
+        {
+          entry_id: entry.id,
+          version: 1,
+          note: '示例（mock）',
+          sha256: mockSha256(yaml),
+          size_bytes: byteLength(yaml),
+          created_by: 'user:mock',
+          created_at: now,
+          yaml,
+        },
+      ],
+    },
+  ]
 }
 
 function clone<T>(value: T): T {
@@ -458,6 +573,8 @@ interface MockState {
   adminClusters: AdminCluster[]
   /** 平台级统一共享挂载（D-65）：运行时真源，默认空 */
   sharedMounts: SharedMount[]
+  /** 部署 YAML 库（D-89）：条目 + 追加式不可变的多版本 yaml（归档 = 从列表消失） */
+  deployYamls: MockDeployYaml[]
   secrets: AdminSecret[]
   audit: AuditEntry[]
   timers: Map<string, ReturnType<typeof setInterval>>
@@ -465,6 +582,7 @@ interface MockState {
 
 const state: MockState = {
   sharedMounts: [],
+  deployYamls: seedDeployYamls(),
   tasks: {},
   attemptRunners: {},
   logs: {},
@@ -3234,6 +3352,139 @@ export const mockApi: Api = {
     // 重复删 404（契约）
     if (index < 0) notFound(`共享挂载 ${name}`)
     state.sharedMounts.splice(index, 1)
+  },
+
+  /* ---------------------------------------------------------------- 部署 YAML 库（D-89） */
+
+  async listDeployYamls(): Promise<DeployYamlEntry[]> {
+    await delay(90)
+    return clone(state.deployYamls.filter((item) => !item.archived).map((item) => item.entry))
+  },
+
+  async getDeployYaml(entryId: string): Promise<DeployYamlDetail> {
+    await delay(90)
+    const item = state.deployYamls.find((row) => row.entry.id === entryId && !row.archived)
+    if (!item) notFound(`部署 YAML 条目 ${entryId}`)
+    // 详情只回版本元数据（不含 yaml 正文），与后端同口径
+    return clone({
+      entry: item.entry,
+      versions: item.versions.map((v) => ({
+        entry_id: v.entry_id,
+        version: v.version,
+        note: v.note ?? null,
+        sha256: v.sha256,
+        size_bytes: v.size_bytes,
+        created_by: v.created_by,
+        created_at: v.created_at,
+      })),
+    })
+  },
+
+  async getDeployYamlVersion(entryId: string, version: number): Promise<DeployYamlVersion> {
+    await delay(90)
+    const item = state.deployYamls.find((row) => row.entry.id === entryId && !row.archived)
+    if (!item) notFound(`部署 YAML 条目 ${entryId}`)
+    const found = item.versions.find((v) => v.version === version)
+    if (!found) notFound(`部署 YAML 版本 ${entryId}@${version}`)
+    return clone(found)
+  },
+
+  async createDeployYaml(body: DeployYamlCreateRequest): Promise<DeployYamlEntry> {
+    await delay(160)
+    const issues = validateDeployYamlWrite(body, body.yaml ?? '', body.note)
+    if (issues.length > 0) throw deployYamlValidation(issues)
+    const now = nowIso()
+    // 稳定序号：取**全部行**（含已归档）的最大值 +1 —— 归档不重排、不复用（与后端 MAX(seq) 同口径）
+    const seq = state.deployYamls.reduce((max, item) => Math.max(max, item.entry.seq), 0) + 1
+    const id = `dye_mock_${seq}_${Math.random().toString(16).slice(2, 8)}`
+    const actor = getCurrentUser()
+    const entry: DeployYamlEntry = {
+      id,
+      seq,
+      model: body.model.trim(),
+      framework: body.framework.trim(),
+      ucm: body.ucm.trim(),
+      machine_type: body.machine_type.trim(),
+      latest_version: 1,
+      version_count: 1,
+      created_by: actor,
+      created_at: now,
+      updated_by: actor,
+      updated_at: now,
+    }
+    state.deployYamls.push({
+      entry,
+      versions: [
+        {
+          entry_id: id,
+          version: 1,
+          note: body.note ?? null,
+          sha256: mockSha256(body.yaml),
+          size_bytes: byteLength(body.yaml),
+          created_by: actor,
+          created_at: now,
+          yaml: body.yaml,
+        },
+      ],
+    })
+    return clone(entry)
+  },
+
+  async updateDeployYaml(entryId: string, body: DeployYamlUpdateRequest): Promise<DeployYamlEntry> {
+    await delay(160)
+    const item = state.deployYamls.find((row) => row.entry.id === entryId && !row.archived)
+    if (!item) notFound(`部署 YAML 条目 ${entryId}`)
+    const merged = {
+      model: body.model ?? item.entry.model,
+      framework: body.framework ?? item.entry.framework,
+      ucm: body.ucm ?? item.entry.ucm,
+      machine_type: body.machine_type ?? item.entry.machine_type,
+    }
+    const issues = validateDeployYamlWrite(merged, null, null)
+    if (issues.length > 0) throw deployYamlValidation(issues)
+    Object.assign(item.entry, {
+      model: merged.model.trim(),
+      framework: merged.framework.trim(),
+      ucm: merged.ucm.trim(),
+      machine_type: merged.machine_type.trim(),
+      updated_by: getCurrentUser(),
+      updated_at: nowIso(),
+    })
+    return clone(item.entry)
+  },
+
+  async createDeployYamlVersion(entryId: string, body: DeployYamlVersionCreateRequest): Promise<DeployYamlVersion> {
+    await delay(160)
+    const item = state.deployYamls.find((row) => row.entry.id === entryId && !row.archived)
+    if (!item) notFound(`部署 YAML 条目 ${entryId}`)
+    const issues = validateDeployYamlWrite(item.entry, body.yaml ?? '', body.note)
+    if (issues.length > 0) throw deployYamlValidation(issues)
+    const now = nowIso()
+    // 追加式不可变：只 push，历史版本原样保留
+    const version: DeployYamlVersion = {
+      entry_id: entryId,
+      version: item.entry.latest_version + 1,
+      note: body.note ?? null,
+      sha256: mockSha256(body.yaml),
+      size_bytes: byteLength(body.yaml),
+      created_by: getCurrentUser(),
+      created_at: now,
+      yaml: body.yaml,
+    }
+    item.versions.push(version)
+    item.entry.latest_version = version.version
+    item.entry.version_count = version.version
+    item.entry.updated_by = version.created_by
+    item.entry.updated_at = now
+    return clone(version)
+  },
+
+  async archiveDeployYaml(entryId: string): Promise<void> {
+    await delay(140)
+    const item = state.deployYamls.find((row) => row.entry.id === entryId && !row.archived)
+    // 重复归档 404（契约）；归档是**软删**：行与全部版本留在 state 里，序号因此不复用
+    if (!item) notFound(`部署 YAML 条目 ${entryId}`)
+    item.archived = true
   },
 
   /**

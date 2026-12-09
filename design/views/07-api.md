@@ -118,6 +118,8 @@ Bearer JWT——此前只能手动抠 `ag_session` Cookie（8h TTL、写操作�
 | `GET /tasks*`、`/runners*`、`/profiles`、`/clusters`、`/queue-status`、`/meta`、`/me` | ✅ | ✅ | ✅ |
 | `POST /tasks`、`POST /tasks/{id}/cancel`、`POST /tasks/{id}/retry`、`POST /tasks/{id}/clean`、`POST /tasks/{id}/runners/{seq}/skip` | — | ✅ | ✅ |
 | `GET /secrets` | — | ✅ | ✅ |
+| `GET /deploy-yamls*`（部署 YAML 库读，D-89） | ✅ | ✅ | ✅ |
+| `POST /deploy-yamls`、`PATCH /deploy-yamls/{entry_id}`、`POST /deploy-yamls/{entry_id}/versions`、`DELETE /deploy-yamls/{entry_id}` | — | ✅ | ✅ |
 | `/tokens*`（自己的 PAT，D-83） | ✅ | ✅ | ✅ |
 | `/admin/tokens*`（任意人的 PAT，审计/应急吊销） | — | — | ✅ |
 | `/admin/*` | — | — | ✅ |
@@ -502,6 +504,29 @@ Genet + K8s 双源只读快照与阻塞诊断（2026-12-01）。全部 **降级 
 数据契约：计数 `-1` 表示来源未提供该口径（未知），与 `0` 严格区分；事件只收白名单类别与时间窗；
 快照带 `generated_at` 与 `sources.*.stale` 角标。配置见 `AG_OBSERVE_*` / `AG_GENET_URL`（deploy/README
 观测层章节有降级排查表，`tls_error` 先查 CA）。
+
+### 5.8 部署 YAML 库（D-89）
+
+一条条目 = 一组元数据（序号 / 模型 / 框架 / UCM / 机型）+ **多版本** yaml。yaml 原文对平台**不透明**
+（与 `deploy.input` 透传口径一致）：只做语法级校验与 100 KiB 上限，语义归 Runner 与 Genet。
+版本**追加式不可变**（只能追加，不能改写或删除已存在的版本），条目删除是**归档**（软删，行与版本保留）。
+写操作与 `audit_log` 同事务提交（`object_type = deploy_yaml_entry`）。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/deploy-yamls` | 条目列表（未归档，按序号升序；每条带 `latest_version` / `version_count`） |
+| `GET` | `/deploy-yamls/{entry_id}` | 条目 + 全部版本元数据（不含 yaml 正文，带 `sha256` / `size_bytes`） |
+| `GET` | `/deploy-yamls/{entry_id}/versions/{version}` | 单版本全文（含 `yaml`，可直接当 `deploy.input` 用） |
+| `POST` | `/deploy-yamls` | 建条目并写入首版 yaml（v1） |
+| `PATCH` | `/deploy-yamls/{entry_id}` | 只改元数据（省略的字段保留旧值；请求体带 `yaml` / `note` / `version` 一律 400，不静默忽略） |
+| `POST` | `/deploy-yamls/{entry_id}/versions` | 追加一个不可变的新版本 |
+| `DELETE` | `/deploy-yamls/{entry_id}` | 归档（软删）：列表不再返回，行与全部版本保留 |
+
+校验失败 → 400 `VALIDATION_ERROR`，`detail.issues[].path` ∈ {`model`, `framework`, `ucm`,
+`machine_type`, `yaml`, `note`}，`code` ∈ {`REQUIRED`, `INPUT_SYNTAX`（yaml 语法错误 / 控制字符，带 `line`）,
+`INPUT_TOO_LARGE`, `TOO_LONG`, `UNSUPPORTED`（PATCH 试图改 yaml / note / version）}；
+条目不存在或已归档 → 404 `NOT_FOUND`；请求体超过 1 MiB → 413。
+`seq` 是稳定序号：创建时取当前最大值 +1，归档不重排、不复用。
 
 ---
 

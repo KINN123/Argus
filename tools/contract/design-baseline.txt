@@ -18,6 +18,9 @@
 # attempt 级同款由 /attempts/{n}/runners/{seq} 前缀推导），已在 openapi 实现（两级路由），白名单保持为空。
 # 2026-12-02：D-84 手动跳过 runner +1（POST /tasks/{id}/runners/{seq}/skip，07-api.md §5.1），
 # 已在 openapi 实现，白名单保持为空。
+# 2026-12-09：D-89 部署 YAML 库 +7（GET/POST /deploy-yamls、GET/PATCH/DELETE /deploy-yamls/{entry_id}、
+# POST /deploy-yamls/{entry_id}/versions、GET /deploy-yamls/{entry_id}/versions/{version}，
+# 07-api.md §5.8），均已在 openapi 实现，白名单保持为空。
 
-design_endpoints=73
-sha256=29216262b0413058e0c8103f4a7fd5e8fb8b7cba9aacdff5107913c89bdeb6ee
+design_endpoints=80
+sha256=d09edaddf75551550cd8e61271111ce78f93e43000f9c8f33b8d3f0718526745

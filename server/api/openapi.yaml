@@ -124,6 +124,11 @@ tags:
     description: 产物下载（07 §5.1，支持 Range，不越出 Task 目录）
   - name: secrets
     description: Secret 引用只读列表（07 §5.3、C-10：只回名称与说明，不回显值；operator 及以上）
+  - name: deploy-yamls
+    description: |
+      部署 YAML 库（07 §5.8 / D-89）：一条条目 = 序号 / 模型 / 框架 / UCM / 机型 + 多版本 yaml。
+      读 viewer+、写 operator+；yaml 原文对平台不透明（只做语法级校验 + 100 KiB 上限），
+      版本追加式不可变，条目删除是归档（软删）。Agent 可用 PAT 读原文直接当 `deploy.input`。
   - name: admin
     description: 管理面（07 §5.4、C-10）：Execution Profile / Cluster / Secret 引用维护、rotate、审计查询、人工清理产物；全部要求 admin
 
@@ -2556,6 +2561,257 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/deploy-yamls:
+    get:
+      operationId: listDeployYamls
+      summary: 部署 YAML 条目列表（viewer+）
+      description: |
+        D-89 / 07 §5.8：未归档条目，按稳定序号 `seq` 升序；每条带 `latest_version` /
+        `version_count`（版本只增不删，二者恒相等）。不分页——库是低频配置资源，页面端搜索过滤。
+      tags: [deploy-yamls]
+      responses:
+        '200':
+          description: 条目列表
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeployYamlEntryList'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+    post:
+      operationId: createDeployYaml
+      summary: 新建部署 YAML 条目（operator+，含首版 yaml）
+      description: |
+        D-89。必须带 `yaml`（首版 = v1）。yaml 原文对平台不透明：只做语法级校验 + 100 KiB 上限，
+        语义归 Runner 与 Genet。校验失败 → 400 `VALIDATION_ERROR`，`detail.issues[].path` ∈
+        {`model`, `framework`, `ucm`, `machine_type`, `yaml`, `note`}。`seq` 取当前最大序号 +1
+        （稳定，归档不回收）。写审计 `deploy_yaml_created`（`object_type=deploy_yaml_entry`）。
+      tags: [deploy-yamls]
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeployYamlCreateRequest'
+      responses:
+        '201':
+          description: 已创建（`latest_version` = 1）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeployYamlEntry'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/deploy-yamls/{entry_id}:
+    get:
+      operationId: getDeployYaml
+      summary: 部署 YAML 条目详情（viewer+）
+      description: |
+        D-89。条目 + 全部版本**元数据**（不含 yaml 正文，带 `sha256` / `size_bytes`）；
+        取原文用单版本端点。条目不存在或已归档 → 404 `NOT_FOUND`。
+      tags: [deploy-yamls]
+      parameters:
+        - name: entry_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: 条目 ID（`dye_…`，不透明）
+      responses:
+        '200':
+          description: 条目与版本元数据
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeployYamlDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: updateDeployYaml
+      summary: 修改条目元数据（operator+）
+      description: |
+        D-89。只改元数据；省略的字段保留旧值。**yaml 版本不可改**——要换 yaml 请追加新版本：
+        请求体里出现 `yaml` / `note` / `version` 一律 400（`detail.issues[].code = UNSUPPORTED`），
+        绝不静默忽略后回 200。写审计 `deploy_yaml_updated`。
+      tags: [deploy-yamls]
+      parameters:
+        - name: entry_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: 条目 ID（`dye_…`，不透明）
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeployYamlUpdateRequest'
+      responses:
+        '200':
+          description: 已更新
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeployYamlEntry'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      operationId: archiveDeployYaml
+      summary: 归档条目（operator+，软删）
+      description: |
+        D-89。归档后列表不再返回该条目，详情与版本端点 404；行与全部版本保留供审计。
+        重复归档 → 404 `NOT_FOUND`。写审计 `deploy_yaml_archived`。
+      tags: [deploy-yamls]
+      parameters:
+        - name: entry_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: 条目 ID（`dye_…`，不透明）
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '204':
+          description: 已归档
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/deploy-yamls/{entry_id}/versions:
+    post:
+      operationId: createDeployYamlVersion
+      summary: 追加一个不可变的新版本（operator+）
+      description: |
+        D-89。版本号 = 条目 `latest_version` + 1（同事务回写）；已存在的版本**没有任何**改写或删除端点。
+        校验同建条目（yaml 非空、≤100 KiB、语法可解析；note ≤500 字节）。
+        写审计 `deploy_yaml_version_added`。
+      tags: [deploy-yamls]
+      parameters:
+        - name: entry_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: 条目 ID（`dye_…`，不透明）
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeployYamlVersionCreateRequest'
+      responses:
+        '201':
+          description: 已追加（含 yaml 原文与 `sha256`）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeployYamlVersion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/deploy-yamls/{entry_id}/versions/{version}:
+    get:
+      operationId: getDeployYamlVersion
+      summary: 读取单个版本的 yaml 全文（viewer+）
+      description: |
+        D-89。`yaml` 原文可直接作为 `task.deploy.input` 提交（genet-deploy 的 `input_format: yaml`）。
+        条目已归档或版本不存在 → 404 `NOT_FOUND`；`version` 非 ≥1 的整数 → 400。
+      tags: [deploy-yamls]
+      parameters:
+        - name: entry_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: 条目 ID（`dye_…`，不透明）
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+          description: 条目内版本号（从 1 起）
+      responses:
+        '200':
+          description: 单版本（含 yaml 原文）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeployYamlVersion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /api/v1/admin/profiles:
     post:
@@ -5936,6 +6192,168 @@ components:
           type: [string, 'null']
         has_more:
           type: boolean
+
+    DeployYamlEntry:
+      type: object
+      description: |
+        部署 YAML 库的一条条目（D-89 / 07 §5.8）：序号 / 模型 / 框架 / UCM / 机型 + 多版本 yaml。
+        `seq` 是稳定序号（创建时取当前最大值 +1，归档不重排、不复用）；
+        `version_count` 与 `latest_version` 恒相等（版本只增不删）。
+      required: [id, seq, model, framework, ucm, machine_type, latest_version, version_count,
+                 created_by, created_at, updated_by, updated_at]
+      additionalProperties: true
+      properties:
+        id:
+          type: string
+          description: 条目 ID（`dye_<unixNano>_<12hex>`，不透明）
+          example: dye_1796786525002405600_GFP3M48FT5JX
+        seq:
+          type: integer
+          minimum: 1
+          description: 稳定序号（列表按它升序）
+        model:
+          type: string
+          description: 模型（如 GLM5.3）
+        framework:
+          type: string
+          description: 框架（如 vllm-ascend）
+        ucm:
+          type: string
+          description: UCM 版本（如 v0.20.0）
+        machine_type:
+          type: string
+          description: 机型（如 A2 双机混部）
+        latest_version:
+          type: integer
+          minimum: 0
+          description: 已追加的最大版本号（0 = 还没有 yaml；建条目时必带首版，故实际 ≥1）
+        version_count:
+          type: integer
+          minimum: 0
+          description: 条目内的版本数（版本只增不删，恒等于 `latest_version`）
+        created_by:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+
+    DeployYamlEntryList:
+      type: object
+      description: 部署 YAML 条目列表信封（不分页：`has_more` 恒为 false、`next_cursor` 恒为 null）
+      required: [items, has_more]
+      additionalProperties: true
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeployYamlEntry'
+        next_cursor:
+          type: [string, 'null']
+        has_more:
+          type: boolean
+
+    DeployYamlVersion:
+      type: object
+      description: |
+        条目的一个版本（D-89）。**追加式不可变**：没有任何端点能改写或删除已存在的版本。
+        `yaml` 只在单版本端点与写入响应里出现；条目详情里的版本列表只回元数据。
+      required: [entry_id, version, sha256, size_bytes, created_by, created_at]
+      additionalProperties: true
+      properties:
+        entry_id:
+          type: string
+        version:
+          type: integer
+          minimum: 1
+          description: 条目内版本号（从 1 起递增）
+        note:
+          type: [string, 'null']
+          description: 版本备注（可空，≤500 字节）
+        sha256:
+          type: string
+          description: yaml 原文的 SHA-256 hex（可复现性核对）
+        size_bytes:
+          type: integer
+          minimum: 1
+          description: yaml 原文字节数
+        created_by:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        yaml:
+          type: string
+          description: 部署描述原文（可直接作为 `task.deploy.input`）
+
+    DeployYamlDetail:
+      type: object
+      description: 条目详情：条目 + 全部版本元数据（不含 yaml 正文）
+      required: [entry, versions]
+      additionalProperties: true
+      properties:
+        entry:
+          $ref: '#/components/schemas/DeployYamlEntry'
+        versions:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeployYamlVersion'
+
+    DeployYamlCreateRequest:
+      type: object
+      description: 建条目的请求体；必须带首版 `yaml`
+      required: [model, framework, ucm, machine_type, yaml]
+      additionalProperties: false
+      properties:
+        model:
+          type: string
+          description: 模型（非空，≤200 字节）
+        framework:
+          type: string
+          description: 框架（非空，≤200 字节）
+        ucm:
+          type: string
+          description: UCM 版本（非空，≤200 字节）
+        machine_type:
+          type: string
+          description: 机型（非空，≤200 字节）
+        yaml:
+          type: string
+          description: 首版部署描述原文（非空、≤100 KiB、语法可解析；语义不解析）
+        note:
+          type: [string, 'null']
+          description: 首版备注（≤500 字节）
+
+    DeployYamlUpdateRequest:
+      type: object
+      description: PATCH 的请求体：只改元数据，省略的字段保留旧值；yaml 不可改
+      additionalProperties: false
+      properties:
+        model:
+          type: string
+        framework:
+          type: string
+        ucm:
+          type: string
+        machine_type:
+          type: string
+
+    DeployYamlVersionCreateRequest:
+      type: object
+      description: 追加版本的请求体
+      required: [yaml]
+      additionalProperties: false
+      properties:
+        yaml:
+          type: string
+          description: 新版部署描述原文（非空、≤100 KiB、语法可解析）
+        note:
+          type: [string, 'null']
+          description: 版本备注（≤500 字节）
 
     SharedMountUpsert:
       type: object

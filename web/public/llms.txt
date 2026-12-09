@@ -47,6 +47,21 @@ PAT 走 Bearer 鉴权，不需要 CSRF 头。401 时检查地址、令牌是否�
 4. **等待**：轮询 `GET /api/v1/tasks/{id}`，或订阅 SSE `GET /api/v1/tasks/{id}/events`。终态为 `succeeded/failed/service_unavailable/canceled`。重试是 `POST /tasks/{id}/retry`，新建 attempt 并全量重跑；`canceled` 不可重试，超限返回 409 `ATTEMPT_EXHAUSTED`。
 5. **取结果**：`GET /tasks/{id}/report`、`/report.md`、`/artifacts`。下载单文件时，把 artifacts 返回的 Task 目录相对 `path` 原样用于 `GET /tasks/{id}/files?path=`；整包下载用 `/bundle`。不要手工拼旧 `attempts/1/runners/...` 路径。Runner 执行定位键是 `(task_id, attempt_no, seq)`。
 
+## Deploy YAML library（可选）
+
+平台内建一份「序号 / 模型 / 框架 / UCM / 机型 + 多版本 yaml」的部署描述库（`genet-deploy` 的 `deploy.input` 原文）。读 `viewer+`、写 `operator+`：
+
+```bash
+# 列表（未归档条目，按序号升序）
+curl -sS "$AG_BASE_URL/api/v1/deploy-yamls" -H "Authorization: Bearer $AG_TOKEN"
+# 条目 + 全部版本元数据（sha256 / size_bytes，不含正文）
+curl -sS "$AG_BASE_URL/api/v1/deploy-yamls/<entry_id>" -H "Authorization: Bearer $AG_TOKEN"
+# 某个版本的 yaml 全文 —— 可直接作为 task.deploy.input 提交
+curl -sS "$AG_BASE_URL/api/v1/deploy-yamls/<entry_id>/versions/1" -H "Authorization: Bearer $AG_TOKEN"
+```
+
+写操作（`operator+`）：`POST /api/v1/deploy-yamls`（建条目 + 首版 yaml）、`PATCH /api/v1/deploy-yamls/{entry_id}`（只改元数据）、`POST /api/v1/deploy-yamls/{entry_id}/versions`（追加新版本）、`DELETE /api/v1/deploy-yamls/{entry_id}`（归档）。版本**追加式不可变**：没有改写或删除已有版本的端点；条目归档后列表不再返回。yaml 原文平台不解析语义（只做语法校验 + 100 KiB 上限），语义归 Runner 与 Genet——照抄进 Manifest 前仍按 Runner 的 `description` 自检。
+
 ## Docs
 
 - [Agent 操作手册](https://github.com/ucm-system/Argus/blob/main/docs/agents/argus-playbook.md) — 凭据、Manifest、curl/CLI/MCP、等待、结果与错误分诊的完整流程

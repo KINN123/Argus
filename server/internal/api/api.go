@@ -1,5 +1,5 @@
 // Package api 是 HTTP 边界：路由、中间件、鉴权、错误映射、SSE（v2：/api/v1 全表对齐
-// server/api/openapi.yaml 的 51 路径 / 59 operations）。
+// server/api/openapi.yaml 的 67 路径 / 80 operations）。
 //
 // 规则（05 §3.1）：api 只做鉴权、校验、读写投影；不直接调 executor、不写 SQL，
 // 状态推进一律通过 store 门面 / 编排层出口。所有业务端点在 /api/v1 下（07 §1），
@@ -159,7 +159,7 @@ func New(d Deps) *Server {
 	return s
 }
 
-// Handler 组装路由（server/api/openapi.yaml 的 59 operations）。
+// Handler 组装路由（server/api/openapi.yaml 的 80 operations）。
 func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
 	r.Use(s.middlewareRequestID)
@@ -199,6 +199,11 @@ func (s *Server) Handler() http.Handler {
 			r.Post("/tasks/{task_id}/runners/{seq}/skip", s.handleSkipTaskRunner)
 			r.Post("/tasks/{task_id}/attempts/{attempt_no}/runners/{seq}/skip", s.handleSkipAttemptRunner)
 			r.Get("/secrets", s.handleListSecretRefs)
+			// 部署 YAML 库写操作（D-89，07 §5.8）：条目元数据可改、版本只增不改、删除=归档。
+			r.Post("/deploy-yamls", s.handleCreateDeployYaml)
+			r.Patch("/deploy-yamls/{entry_id}", s.handleUpdateDeployYaml)
+			r.Post("/deploy-yamls/{entry_id}/versions", s.handleCreateDeployYamlVersion)
+			r.Delete("/deploy-yamls/{entry_id}", s.handleArchiveDeployYaml)
 		})
 
 		// 管理面（07 §5.4）：全部要求 admin。写操作同事务/事后写 audit_log（C-10）。
@@ -262,6 +267,11 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/models", s.handleListModels)
 		r.Get("/queue-status", s.handleQueueStatus)
 		r.Get("/shared-mounts", s.handleListSharedMounts)
+
+		// 部署 YAML 库读操作（D-89，07 §5.8）：viewer+；写操作在上面的 operator 组。
+		r.Get("/deploy-yamls", s.handleListDeployYamls)
+		r.Get("/deploy-yamls/{entry_id}", s.handleGetDeployYaml)
+		r.Get("/deploy-yamls/{entry_id}/versions/{version}", s.handleGetDeployYamlVersion)
 
 		// 观测层（只读，viewer+；降级返回 200，观测指南 §4）。
 		r.Get("/pool", s.handlePool)

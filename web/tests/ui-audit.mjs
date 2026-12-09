@@ -463,6 +463,7 @@ async function main() {
     { name: '提交', path: '/submit' },
     { name: 'Runner 目录', path: '/runners' },
     { name: '集群', path: '/clusters' },
+    { name: '部署 YAML 库', path: '/deploy-yamls' },
     { name: '管理台', path: '/admin' },
   ]
 

@@ -34,7 +34,8 @@ export interface YamlEditorError {
 
 export interface YamlEditorProps {
   value: string
-  onChange: (next: string) => void
+  /** 只读视图（部署 YAML 库的版本查看）下可以不传 */
+  onChange?: (next: string) => void
   rows?: number
   'aria-label'?: string
   className?: string
@@ -49,6 +50,8 @@ export interface YamlEditorProps {
   error?: YamlEditorError | null
   /** 可选展开动作；由调用方决定弹窗内容，避免编辑器内部复制状态。 */
   onExpand?: () => void
+  /** 只读：语法高亮 + 行号 + 复制照旧，但不可编辑（库里的 yaml 版本查看用） */
+  readOnly?: boolean
   /** 根节点 data-testid（同页多个编辑器时定位用） */
   testId?: string
 }
@@ -74,6 +77,7 @@ export function YamlEditor({
   hint,
   error = null,
   onExpand,
+  readOnly = false,
   testId,
 }: YamlEditorProps) {
   const viewRef = useRef<EditorView | null>(null)
@@ -206,12 +210,14 @@ export function YamlEditor({
       <div className="min-h-0 flex-1">
       <CodeMirror
         value={value}
-        onChange={(next) => onChange(next)}
+        onChange={(next) => onChange?.(next)}
           height="100%"
           style={{ height: '100%' }}
         className="h-full"
         placeholder={placeholder}
         theme="light"
+        editable={!readOnly}
+        readOnly={readOnly}
         // 默认的 indentWithTab 会插 "\t"（YAML 里是非法缩进），改用上面的 YAML_KEYMAP
         indentWithTab={false}
         basicSetup={{

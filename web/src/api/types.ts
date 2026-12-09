@@ -641,6 +641,63 @@ export interface SharedMountWrite {
 /** PUT 的局部更新：`name` 不在里面（不可改） */
 export type SharedMountPatch = Partial<Omit<SharedMountWrite, 'name'>>
 
+/** `DeployYamlEntry` schema：部署 YAML 库的一条条目（D-89 / 07 §5.8）。 */
+export interface DeployYamlEntry {
+  id: string
+  /** 稳定序号：创建时取当前最大值 +1，归档不重排、不复用。 */
+  seq: number
+  model: string
+  framework: string
+  ucm: string
+  machine_type: string
+  /** 已追加的最大版本号（版本只增不删，与 `version_count` 恒相等）。 */
+  latest_version: number
+  version_count: number
+  created_by: string
+  created_at: Timestamp
+  updated_by: string
+  updated_at: Timestamp
+}
+
+/** `DeployYamlVersion` schema：条目的一个版本（**追加式不可变**）。 */
+export interface DeployYamlVersion {
+  entry_id: string
+  version: number
+  note?: string | null
+  /** yaml 原文的 SHA-256 hex。 */
+  sha256: string
+  size_bytes: number
+  created_by: string
+  created_at: Timestamp
+  /** 只在单版本端点与写入响应里出现；条目详情里的版本列表只回元数据。 */
+  yaml?: string
+}
+
+/** `DeployYamlDetail` schema：条目 + 全部版本元数据（不含 yaml 正文）。 */
+export interface DeployYamlDetail {
+  entry: DeployYamlEntry
+  versions: DeployYamlVersion[]
+}
+
+/** `DeployYamlCreateRequest` schema：建条目（必须带首版 yaml）。 */
+export interface DeployYamlCreateRequest {
+  model: string
+  framework: string
+  ucm: string
+  machine_type: string
+  yaml: string
+  note?: string | null
+}
+
+/** `DeployYamlUpdateRequest` schema：PATCH 只改元数据（省略字段保留旧值；yaml 不可改）。 */
+export type DeployYamlUpdateRequest = Partial<Pick<DeployYamlEntry, 'model' | 'framework' | 'ucm' | 'machine_type'>>
+
+/** `DeployYamlVersionCreateRequest` schema：追加一个不可变的新版本。 */
+export interface DeployYamlVersionCreateRequest {
+  yaml: string
+  note?: string | null
+}
+
 /** `ModelListing` schema：`GET /models` 的应答（`available:false` 不是错误，前端回退手输框）。 */
 export interface ModelListing {
   available: boolean

@@ -51,6 +51,7 @@ executor/ deploystate/ registry/ report/ events/ logcollect/  adapter，不写 t
 | `clusters` / `execution_profiles` | 执行环境登记 | 权威 |
 | `secret_refs` | Secret 引用（无明文） | 权威 |
 | `api_tokens` | 个人访问令牌（PAT，D-83）：Agent / CLI / MCP 的机器凭据，只存哈希、可吊销 | 权威 |
+| `deploy_yaml_entries` / `deploy_yaml_versions` | 部署 YAML 库（D-89）：条目元数据 + 追加式不可变的多版本 yaml；条目只归档、版本只增不改 | 权威 |
 | `artifacts` | 产物索引（下载用） | 派生，可重建 |
 | `audit_log` | 操作审计 | 权威 |
 

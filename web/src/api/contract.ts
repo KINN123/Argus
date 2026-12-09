@@ -15,6 +15,12 @@ import type {
   DeployLogQuery,
   DeployLogs,
   DeploySnapshot,
+  DeployYamlCreateRequest,
+  DeployYamlDetail,
+  DeployYamlEntry,
+  DeployYamlUpdateRequest,
+  DeployYamlVersion,
+  DeployYamlVersionCreateRequest,
   DryRunResult,
   ExecutionProfile,
   Identity,
@@ -194,6 +200,23 @@ export interface Api {
   /** `GET /models?profile=`：/models 共享挂载下的模型目录名。
       `available:false` 不是错误（没有挂载点 / 探针失败），前端回退手输框。 */
   listModels(profile: string): Promise<ModelListing>
+
+  /* 部署 YAML 库（D-89，07 §5.8）：读 viewer+、写 operator+；
+     版本追加式不可变（没有改写 / 删除版本的端点），条目删除 = 归档（软删）。 */
+  /** `GET /deploy-yamls`：未归档条目，按稳定序号升序 */
+  listDeployYamls(): Promise<DeployYamlEntry[]>
+  /** `GET /deploy-yamls/{entry_id}`：条目 + 全部版本元数据（不含 yaml 正文） */
+  getDeployYaml(entryId: string): Promise<DeployYamlDetail>
+  /** `GET /deploy-yamls/{entry_id}/versions/{version}`：单版本全文（`yaml` 可直接当 `deploy.input`） */
+  getDeployYamlVersion(entryId: string, version: number): Promise<DeployYamlVersion>
+  /** `POST /deploy-yamls`：建条目并写入首版 yaml（v1） */
+  createDeployYaml(body: DeployYamlCreateRequest): Promise<DeployYamlEntry>
+  /** `PATCH /deploy-yamls/{entry_id}`：只改元数据 */
+  updateDeployYaml(entryId: string, body: DeployYamlUpdateRequest): Promise<DeployYamlEntry>
+  /** `POST /deploy-yamls/{entry_id}/versions`：追加一个不可变的新版本 */
+  createDeployYamlVersion(entryId: string, body: DeployYamlVersionCreateRequest): Promise<DeployYamlVersion>
+  /** `DELETE /deploy-yamls/{entry_id}`：归档（204；行与全部版本保留） */
+  archiveDeployYaml(entryId: string): Promise<void>
 
   /* 管理（P1，仅 admin） */
   listAdminClusters(): Promise<AdminCluster[]>

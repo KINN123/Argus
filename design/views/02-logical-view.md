@@ -18,6 +18,7 @@
 | **ExecutionProfile / Cluster** | — | admin 维护 | 被 runner 引用时做存在性校验；不随 Task 变更 |
 | **SecretRef** | — | admin 维护 | 只存引用；不进入 Task 聚合 |
 | **ArtifactIndex** | — | 随 attempt / runner 目录派生 | 由报告/索引任务写，可重建 |
+| **DeployYamlLibrary**（D-89） | 条目（`deploy_yaml_entries`）+ 版本（`deploy_yaml_versions`，条目内 1..n） | 永久；条目只归档、版本只增不改 | **无状态机**：只有 `archived_at` 标记；追加版本与 `latest_version` 回写在同一事务；yaml 原文不解析 |
 
 ### 1.2 实体关系
 
@@ -31,6 +32,7 @@ erDiagram
     TASKS ||--o{ STATE_EVENTS : "emits"
     TASKS ||--o{ ARTIFACTS : "produces"
     TASK_RUNNERS ||--o{ ENDPOINT_LEASES : "holds at most 1 (external mode only)"
+    DEPLOY_YAML_ENTRIES ||--o{ DEPLOY_YAML_VERSIONS : "append-only versions (D-89)"
 ```
 
 ### 1.3 值对象（不可变）

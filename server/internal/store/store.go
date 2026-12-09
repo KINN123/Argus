@@ -37,6 +37,8 @@ type Store struct {
 	SharedMounts *SharedMountRepo
 	// ApiTokens 是个人访问令牌（PAT，D-83：Agent / CLI / MCP 的机器凭据）。
 	ApiTokens *ApiTokenRepo
+	// DeployYamls 是部署 YAML 库（D-89：条目元数据 + 追加式不可变的多版本 yaml）。
+	DeployYamls *DeployYamlRepo
 
 	// notifier 可为 nil：置位后，提交与 ClaimForExecution 会在提交后 NOTIFY。
 	notifier *Notifier
@@ -92,6 +94,7 @@ func New(ctx context.Context, dsn string, maxConns int32) (*Store, error) {
 	s.Artifacts = &ArtifactRepo{s: s}
 	s.SharedMounts = &SharedMountRepo{s: s}
 	s.ApiTokens = &ApiTokenRepo{s: s}
+	s.DeployYamls = &DeployYamlRepo{s: s}
 	return s, nil
 }
 

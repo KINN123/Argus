@@ -23,6 +23,12 @@ import type {
   DeployLogQuery,
   DeployLogs,
   DeploySnapshot,
+  DeployYamlCreateRequest,
+  DeployYamlDetail,
+  DeployYamlEntry,
+  DeployYamlUpdateRequest,
+  DeployYamlVersion,
+  DeployYamlVersionCreateRequest,
   DryRunResult,
   ExecutionProfile,
   Identity,
@@ -368,6 +374,48 @@ export const realApi: Api = {
    */
   listModels(profile: string): Promise<ModelListing> {
     return request<ModelListing>(`/models${qs({ profile })}`)
+  },
+
+  /* ---------------------------------------------------------------- 部署 YAML 库（D-89） */
+
+  /** `GET /deploy-yamls`：未归档条目，按稳定序号升序（不分页） */
+  async listDeployYamls(): Promise<DeployYamlEntry[]> {
+    const data = await request<unknown>('/deploy-yamls')
+    return asArray<DeployYamlEntry>(data)
+  },
+
+  /** `GET /deploy-yamls/{entry_id}`：条目 + 全部版本元数据（不含 yaml 正文） */
+  getDeployYaml(entryId: string): Promise<DeployYamlDetail> {
+    return request<DeployYamlDetail>(`/deploy-yamls/${encodeURIComponent(entryId)}`)
+  },
+
+  /** `GET /deploy-yamls/{entry_id}/versions/{version}`：单版本全文 */
+  getDeployYamlVersion(entryId: string, version: number): Promise<DeployYamlVersion> {
+    return request<DeployYamlVersion>(`/deploy-yamls/${encodeURIComponent(entryId)}/versions/${version}`)
+  },
+
+  createDeployYaml(body: DeployYamlCreateRequest): Promise<DeployYamlEntry> {
+    return request<DeployYamlEntry>('/deploy-yamls', { method: 'POST', body: JSON.stringify(body) })
+  },
+
+  /** 只改元数据；省略的字段服务端保留旧值 */
+  updateDeployYaml(entryId: string, body: DeployYamlUpdateRequest): Promise<DeployYamlEntry> {
+    return request<DeployYamlEntry>(`/deploy-yamls/${encodeURIComponent(entryId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    })
+  },
+
+  createDeployYamlVersion(entryId: string, body: DeployYamlVersionCreateRequest): Promise<DeployYamlVersion> {
+    return request<DeployYamlVersion>(`/deploy-yamls/${encodeURIComponent(entryId)}/versions`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  },
+
+  /** 归档（204 空体）：走 requestVoid */
+  async archiveDeployYaml(entryId: string): Promise<void> {
+    await requestVoid(`/deploy-yamls/${encodeURIComponent(entryId)}`, { method: 'DELETE' })
   },
 
   /* 管理（仅 admin） */

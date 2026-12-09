@@ -48,7 +48,7 @@ test('B 全站无右栏（D-62）：所有页面都是两列，概览把队列�
   await expect(page.getByTestId('go-runners')).toBeVisible()
 
   // 其余页面：同样无栏
-  for (const path of ['/submit', '/runners', '/clusters', '/admin', '/tasks/t-20261105-0003/report', '/tasks/t-20261105-0003']) {
+  for (const path of ['/submit', '/runners', '/clusters', '/deploy-yamls', '/admin', '/tasks/t-20261105-0003/report', '/tasks/t-20261105-0003']) {
     await page.goto(path)
     await page.waitForTimeout(250)
     await expect(page.locator('[data-rail="off"]'), `${path} 应当是无栏布局`).toHaveCount(1)

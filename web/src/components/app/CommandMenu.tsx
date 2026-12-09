@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import * as RadixDialog from '@radix-ui/react-dialog'
-import { BookOpen, Boxes, Layers, Loader2, PlusCircle, Search, Server, ShieldCheck, Terminal, type LucideIcon } from 'lucide-react'
+import { BookOpen, Boxes, FileCode, Layers, Loader2, PlusCircle, Search, Server, ShieldCheck, Terminal, type LucideIcon } from 'lucide-react'
 import { api } from '@/api'
 import type { Runner, Task } from '@/api/types'
 import { TaskStatusDot } from '@/components/app/StatusBadge'
@@ -67,6 +67,7 @@ const NAV_ITEMS: Array<{ to: string; label: string; icon: LucideIcon; minRole?: 
   { to: '/submit', label: '提交 Task', icon: PlusCircle, keywords: '新建 create submit task' },
   { to: '/runners', label: 'Runner 目录', icon: Boxes, keywords: 'runner testers 目录 catalog' },
   { to: '/clusters', label: '集群与队列', icon: Server, keywords: 'cluster queue volcano 队列 槽位' },
+  { to: '/deploy-yamls', label: '部署 YAML 库', icon: FileCode, keywords: 'deploy yaml values 部署 库 genet' },
   { to: '/docs', label: '文档', icon: BookOpen, keywords: 'docs help 手册 使用说明' },
   { to: '/api', label: 'API', icon: Terminal, keywords: 'openapi 接口 rest' },
   { to: '/admin', label: '管理台', icon: ShieldCheck, minRole: 'admin', keywords: 'admin profiles clusters secrets audit 挂载 审计' },

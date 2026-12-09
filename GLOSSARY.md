@@ -32,6 +32,7 @@
 | **Execution Profile** | 执行环境配置：引用已登记的 K8s 集群 / 命名空间与挂载；Runner 不绑定具体集群 |
 | **独立运行** | `role: test` / `pre_check` 的 Runner 必须能脱离 Argus 运行：只给输入文件 + 环境变量就产出与平台内一致的产物；验收 = `docker run <image> <entry> --params-file … --url …` 跑通 |
 | **PAT（个人访问令牌）** | 平台自签的机器凭据（D-83）：用户 Web 登录后经 `POST /api/v1/tokens` 自助创建，格式 `ag_pat_` + 32B 随机；服务端只存 SHA-256（明文只显示一次）、TTL 上限 90 天（`AG_PAT_MAX_TTL_DAYS`）、随时可吊销；角色为**创建时会话的最终角色快照**（兼容 D-82 白名单 admin）。Agent / `argus` CLI / MCP 用 `Authorization: Bearer ag_pat_…` 调 API，RBAC 与人类同一套；**不是**"永久 JWT"（不可吊销 + claims 腐化），也**不是**会话 Cookie（8h、要 CSRF） |
+| **部署 YAML 库** | 平台内建的部署描述沉淀（D-89）：一条**条目** = 序号 / 模型 / 框架 / UCM / 机型 + **多版本** yaml（`genet-deploy` 的 `deploy.input` 原文）。yaml 对平台不透明（只做语法级校验 + 100 KiB 上限，语义归 Runner 与 Genet）；版本**追加式不可变**（只能追加，不能改写或删除）；条目删除是**归档**（软删，行与全部版本保留）；读 `viewer+`、写 `operator+`；`seq` 是稳定序号（归档不重排、不复用） |
 
 ## 2. v1 → v2 术语映射表
 

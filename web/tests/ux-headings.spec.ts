@@ -15,6 +15,7 @@ const ROUTES: Array<{ path: string; title: string }> = [
   { path: '/submit', title: '提交 Task' },
   { path: '/runners', title: 'Runner 目录' },
   { path: '/clusters', title: '集群与队列' },
+  { path: '/deploy-yamls', title: '部署 YAML 库' },
   { path: '/docs', title: '文档' },
   { path: '/api', title: 'API' },
   { path: '/tasks/t-20261105-0003', title: 'Task 详情' },

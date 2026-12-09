@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import { BookOpen, Boxes, GitFork, Layers, List, PlusCircle, Server, ShieldCheck, Terminal } from 'lucide-react'
+import { BookOpen, Boxes, FileCode, GitFork, Layers, List, PlusCircle, Server, ShieldCheck, Terminal } from 'lucide-react'
 import { Wordmark } from '@/components/app/Wordmark'
 import {
   Sidebar,
@@ -42,6 +42,8 @@ const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
       { to: '/runners', label: 'Runner 目录', icon: Boxes },
       // 集群与队列：**viewer 也可读**（design/views/07 §2.3：GET /clusters 与 /queue-status 是 viewer ✅）
       { to: '/clusters', label: '集群与队列', icon: Server },
+      // 部署 YAML 库（D-89）：viewer 也可读（只读查看 yaml 版本），写按钮对 viewer 置灰
+      { to: '/deploy-yamls', label: '部署 YAML 库', icon: FileCode },
     ],
   },
   {

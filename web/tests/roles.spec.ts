@@ -33,6 +33,8 @@ test('viewer：能在概览看到全部 Task 与集群队列，看不到管理�
   expect(labels).not.toContain('运行列表')
   expect(labels).toContain('概览')
   expect(labels).toContain('集群与队列')
+  // D-89：部署 YAML 库对 viewer 可读（写按钮置灰）
+  expect(labels).toContain('部署 YAML 库')
   expect(labels).not.toContain('管理台')
 
   // 集群与队列对 viewer 是**正常视图**（不是无权限页），且只读

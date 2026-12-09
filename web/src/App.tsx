@@ -9,6 +9,9 @@ const TaskDetailPage = lazy(() => import('@/pages/TaskDetailPage').then((m) => (
 const SubmitPage = lazy(() => import('@/pages/SubmitPage').then((m) => ({ default: m.SubmitPage })))
 const RunnersPage = lazy(() => import('@/pages/RunnersPage').then((m) => ({ default: m.RunnersPage })))
 const ClustersPage = lazy(() => import('@/pages/ClustersPage').then((m) => ({ default: m.ClustersPage })))
+const DeployYamlLibraryPage = lazy(() =>
+  import('@/pages/DeployYamlLibraryPage').then((m) => ({ default: m.DeployYamlLibraryPage })),
+)
 /** 报告页已并入 Task 详情的「结果」页签（D-74：report.json 只是产物之一）；旧链接重定向回详情 */
 const ReportRedirect = lazy(() => import('@/pages/ReportRedirect').then((m) => ({ default: m.ReportRedirect })))
 /** 文件查看弹窗：由 TaskDetailRoute 在 `/file` 后缀时叠加渲染（#176），背景详情页不卸载 */
@@ -86,6 +89,7 @@ export function App() {
             <Route path="runs/:runId/report" element={<RunDetailRedirect />} />
             <Route path="submit" element={<SubmitPage />} />
             <Route path="runners" element={<RunnersPage />} />
+            <Route path="deploy-yamls" element={<DeployYamlLibraryPage />} />
             {/* D-73：Tester → Runner 术语更名，旧链接重定向 */}
             <Route path="testers" element={<TestersRedirect />} />
             <Route path="clusters" element={<ClustersPage />} />
