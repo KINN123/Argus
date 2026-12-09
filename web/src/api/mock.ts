@@ -83,6 +83,9 @@ import type {
   SharedMountWrite,
   ManifestSnapshot,
   ModelListing,
+  ImageTags,
+  ImageTree,
+  ImageTreeNode,
   SubmitResult,
   Task,
   TaskDetail,
@@ -325,6 +328,8 @@ function runnerWire(input: {
   on_failure: 'continue' | 'abort_task'
   exclusive: boolean
   input_format: 'jsonl' | 'yaml' | 'text'
+  /** YAML runner 的结构化视图声明（D-90）；缺省 = 不挂载 */
+  input_view?: 'uc-stack-v3'
   placeholder: string
   parameters: RunnerWire['parameters']
   exports?: string[]
@@ -342,6 +347,7 @@ function runnerWire(input: {
     // exec form 数组（D-66）：平台 exec 该数组、argv 恒空
     entry: ['/runner/run.sh'],
     input_format: input.input_format,
+    input_view: input.input_view,
     image: `registry.dev.huawei.com/argus/${input.name}:${input.version}`,
     resources: { cpu: '4', memory: '16Gi', gpu: { resource: 'nvidia.com/gpu', count: 0 } },
     concurrency: { endpoint_exclusive: input.exclusive },
@@ -393,7 +399,36 @@ const RUNNERS: RunnerWire[] = [
     on_failure: 'abort_task',
     exclusive: false,
     input_format: 'yaml',
-    placeholder: 'model: Qwen3-32B\nreplicas: 1\nresources:\n  gpu: 8',
+    input_view: 'uc-stack-v3',
+    // 与真实 runner.yaml 1.0.10 同口径：一份**能跑通**的 uc-stack values（结构化视图的示例值来源）。
+    placeholder: [
+      'environment:',
+      '  queue: genet-exclusive',
+      'podDefaults:',
+      '  resources:',
+      '    requests: {huawei.com/Ascend910: "8", cpu: "32", memory: 256Gi}',
+      '    limits: {huawei.com/Ascend910: "8", cpu: "32", memory: 256Gi}',
+      'roles:',
+      '  - name: engine',
+      '    image: registry.example.com/flash_stor/vllm-ascend:v0.30.0-ucm-0.9.1',
+      '    replicas: 1',
+      '    podsPerInstance: 1',
+      '    http:',
+      '      ports: [8000]',
+      '    resources:',
+      '      requests: {huawei.com/Ascend910: "8", cpu: "32", memory: 256Gi}',
+      '      limits: {huawei.com/Ascend910: "8", cpu: "32", memory: 256Gi}',
+      '    script: /uc-stack/engine.sh',
+      '    files:',
+      '      /uc-stack/engine.sh: |',
+        '        #!/usr/bin/env bash',
+        '        exec vllm serve "$MODEL_PATH" --port "$PORT"',
+      'service:',
+      '  role: engine',
+      '  type: ClusterIP',
+      '  port: 80',
+      '',
+    ].join('\n'),
     parameters: [],
     exports: ['AG_SERVED_URL', 'AG_SERVED_MODEL_NAME', 'AG_MODEL_PATH', 'AG_DEPLOY_REF'],
     consumes: [],
@@ -3501,6 +3536,59 @@ export const mockApi: Api = {
       claim_name: 'argus-models',
       mount_path: '/models',
       models: ['/models/Qwen3-32B', '/models/Qwen3-0.6B', '/models/Qwen2.5-7B-Instruct'],
+      probed_at: new Date().toISOString(),
+    }
+  },
+
+  /**
+   * `GET /images`：mock 模式给一份固定仓库树（与真实 API 同口径），让结构化视图的镜像选择器
+   * 能走通。真环境未配置 Harbor 时回 `available:false`，前端退回手填（D-90）。
+   */
+  async listImages(keyword?: string, limit?: number): Promise<ImageTree> {
+    await delay(120)
+    const kw = (keyword ?? '').trim().toLowerCase()
+    const all = [
+      { key: 'flash_stor/vllm-ascend', title: 'vllm-ascend', image: 'flash_stor/vllm-ascend' },
+      { key: 'flash_stor/vllm-ascend-cpu', title: 'vllm-ascend-cpu', image: 'flash_stor/vllm-ascend-cpu' },
+      { key: 'team/base/cuda', title: 'cuda', image: 'team/base/cuda' },
+    ]
+    const matched = kw ? all.filter((item) => item.key.toLowerCase().includes(kw)) : all
+    const capped = limit && limit > 0 ? matched.slice(0, limit) : matched
+    const byPrefix = new Map<string, ImageTreeNode>()
+    for (const item of capped) {
+      const segments = item.key.split('/')
+      const project = segments[0] ?? ''
+      const group: ImageTreeNode = byPrefix.get(project) ?? {
+        key: project,
+        title: project,
+        type: 'namespace',
+        is_leaf: false,
+        children: [],
+      }
+      group.children?.push({ key: item.key, title: item.title, type: 'image', image: item.image, is_leaf: true })
+      byPrefix.set(project, group)
+    }
+    return {
+      available: true,
+      registry: 'https://harbor.example.com',
+      nodes: [...byPrefix.values()],
+      total: capped.length,
+      limit: limit ?? 200,
+      truncated: false,
+      probed_at: new Date().toISOString(),
+    }
+  },
+
+  /** `GET /images/tags`：mock 模式给固定标签（第一页满页时带 `next_page`，验证懒加载）。 */
+  async listImageTags(image: string, page = 1): Promise<ImageTags> {
+    await delay(120)
+    return {
+      available: true,
+      registry: 'https://harbor.example.com',
+      image,
+      page,
+      tags: page === 1 ? ['v0.30.0-ucm-0.9.1', 'latest'] : ['v0.29.0'],
+      next_page: page === 1 ? 2 : undefined,
       probed_at: new Date().toISOString(),
     }
   },

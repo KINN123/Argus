@@ -164,6 +164,24 @@ runners:
   # 例：{"genet-deploy": "registry.local/argus/argus-runner-genet-deploy:1.0.4"}
   imageOverrides: {}
 
+# ---- 镜像目录（GET /images、/images/tags 的数据源；D-90）----
+# 提交页镜像选择器用的**只读** Harbor 代理。未配置（url 为空）时两个端点回
+# 200 + available:false，前端镜像字段退回手填——不挡提交。
+# 凭据（robot account 或用户名密码）只注入 argusd，绝不回浏览器、不进平台 secrets 表。
+harbor:
+  url: ""              # Harbor baseURL（如 https://harbor.example.com）；空 = 镜像目录降级
+  insecure: false      # 仅排障；true 时服务端启动打 WARN
+  caConfigMap: ""      # 自签 CA ConfigMap，挂到 /etc/argus/harbor-ca（只读）
+  caFile: ""           # CA 文件路径（AG_HARBOR_CA_FILE；空 = 系统根证书）
+  usernameSecretRef:
+    name: ""           # 用户名 / robot account 名的 Secret（注入 AG_HARBOR_USERNAME）
+    key: username
+  passwordSecretRef:
+    name: ""           # 密码 / robot token 的 Secret（注入 AG_HARBOR_PASSWORD）
+    key: password
+  timeout: 15s         # 单次 Harbor 请求超时（AG_HARBOR_TIMEOUT）
+  cacheTTL: 5m         # 目录缓存 TTL（AG_HARBOR_CACHE_TTL）
+
 # ---- 观测层（资源池 / 服务 / 阻塞诊断，只读）----
 # 与上面的 genet 块**相互独立**（观测红线 #13：deploy runner 的 CA/Key 与
 # 观测的 CA/Key 各自独立，两个受控面别互相覆盖）。

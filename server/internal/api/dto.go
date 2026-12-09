@@ -110,6 +110,7 @@ type runnerDTO struct {
 	OnFailure   string          `json:"on_failure"`
 	Entry       json.RawMessage `json:"entry"`
 	InputFormat string          `json:"input_format"`
+	InputView   *string         `json:"input_view"`
 	Image       string          `json:"image"`
 	Resources   json.RawMessage `json:"resources"`
 	Concurrency json.RawMessage `json:"concurrency"`
@@ -325,6 +326,7 @@ func toRunnerDTO(n *store.Runner) runnerDTO {
 		OnFailure:   n.OnFailure,
 		Entry:       jsonOrArray(n.Entry),
 		InputFormat: n.InputFormat,
+		InputView:   n.InputView,
 		Image:       n.Image,
 		Resources:   jsonOrObject(n.Resources),
 		Concurrency: jsonOrObject(n.Concurrency),

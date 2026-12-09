@@ -69,6 +69,10 @@ type Deps struct {
 	// ModelProbe 是模型目录探针（GET /models 的数据来源，实现：modelprobe.Prober）。
 	// 可选：未接线时 GET /models 返回 available:false（下拉框是增强，不是依赖）。
 	ModelProbe ModelProber
+	// ImageCatalog 是镜像目录（GET /images、GET /images/tags 的数据来源，实现：
+	// imagereg.Catalog，D-90）。可选：未接线（未配置 Harbor）时两个端点都返回
+	// available:false，前端镜像字段退回手填。
+	ImageCatalog ImageCatalog
 }
 
 // Server 持有 HTTP 层依赖。
@@ -96,6 +100,8 @@ type Server struct {
 	sharedMounts func(ctx context.Context) ([]domain.SharedMountSpec, error)
 	// modelProbe 是模型目录探针（nil → GET /models 返回 available:false）。
 	modelProbe ModelProber
+	// imageCatalog 是镜像目录（nil → GET /images、/images/tags 返回 available:false）。
+	imageCatalog ImageCatalog
 }
 
 // New 构造 API Server。
@@ -129,6 +135,7 @@ func New(d Deps) *Server {
 	s.authn = s.buildAuthenticator()
 	s.sharedMounts = d.SharedMountsFn
 	s.modelProbe = d.ModelProbe
+	s.imageCatalog = d.ImageCatalog
 	if d.Catalog != nil {
 		s.assemble = &orchestrator.Assembler{
 			Catalog:       d.Catalog,
@@ -265,6 +272,9 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/profiles", s.handleListProfiles)
 		r.Get("/clusters", s.handleListClusters)
 		r.Get("/models", s.handleListModels)
+		// 镜像目录（只读，viewer+，D-90 / 07 §5.9）：未配置 / 不可用时 200 + available:false。
+		r.Get("/images", s.handleListImages)
+		r.Get("/images/tags", s.handleListImageTags)
 		r.Get("/queue-status", s.handleQueueStatus)
 		r.Get("/shared-mounts", s.handleListSharedMounts)
 

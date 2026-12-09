@@ -29,6 +29,7 @@ import (
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/executor"
 	"github.com/ucm-system/testplane/server/internal/genet"
+	"github.com/ucm-system/testplane/server/internal/imagereg"
 	"github.com/ucm-system/testplane/server/internal/k8s"
 	"github.com/ucm-system/testplane/server/internal/modelprobe"
 	"github.com/ucm-system/testplane/server/internal/observe"
@@ -233,6 +234,29 @@ func run() error {
 		logger.Warn("模型目录探针未接线（GET /models 降级 available:false）", "err", err)
 	}
 
+	// ---- 镜像目录（GET /images、/images/tags 的数据源；D-90）----
+	// 未配置 AG_HARBOR_URL 或客户端构造失败 → 端点回 available:false，前端镜像字段退回手填。
+	var imageCatalog api.ImageCatalog
+	if cfg.HarborURL == "" {
+		logger.Info("镜像目录未配置（AG_HARBOR_URL 为空，GET /images 降级 available:false）")
+	} else if imgClient, err := imagereg.NewClient(imagereg.Options{
+		BaseURL:  cfg.HarborURL,
+		Username: cfg.HarborUsername,
+		Password: cfg.HarborPassword,
+		CAFile:   cfg.HarborCAFile,
+		Insecure: cfg.HarborInsecure,
+		Timeout:  cfg.HarborTimeout,
+	}); err != nil {
+		logger.Warn("镜像目录未接线（GET /images 降级 available:false）", "err", err)
+	} else {
+		if cfg.HarborInsecure {
+			logger.Warn("镜像目录：AG_HARBOR_INSECURE=true，跳过 TLS 证书校验（仅排障用）")
+		}
+		imageCatalog = imagereg.NewCatalog(imgClient, cfg.HarborCacheTTL, logger)
+		logger.Info("镜像目录就绪", "registry", imgClient.Host(), "ttl", cfg.HarborCacheTTL,
+			"authenticated", cfg.HarborUsername != "")
+	}
+
 	// ---- 观测层（资源池 / 服务 / 阻塞诊断；观测指南 §3.5）----
 	// 降级互不连坐：Genet 配置缺失只降 Genet 源，K8s 源照常（§3.3）。
 	observeProvider := buildObserveProvider(cfg, st, logger)
@@ -261,6 +285,7 @@ func run() error {
 		Skipper:        scheduler,
 		SharedMountsFn: sharedMountsFn,
 		ModelProbe:     modelProber,
+		ImageCatalog:   imageCatalog,
 	})
 	httpServer := &http.Server{
 		Addr:              cfg.HTTPAddr,

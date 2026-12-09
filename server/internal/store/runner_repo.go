@@ -16,14 +16,14 @@ import (
 type RunnerRepo struct{ s *Store }
 
 const runnerCols = `name, version, display_name, description, role, builtin, on_failure, entry,
-	input_format, image, resources, concurrency, mounts, k8s, parameters, exports, consumes,
+	input_format, input_view, image, resources, concurrency, mounts, k8s, parameters, exports, consumes,
 	env_decl, placeholder, clean_runner, source_file, content_sha, orphaned, removed_at,
 	registered_at, registered_by`
 
 func scanRunner(row pgx.Row) (*Runner, error) {
 	var r Runner
 	err := row.Scan(&r.Name, &r.Version, &r.DisplayName, &r.Description, &r.Role, &r.Builtin,
-		&r.OnFailure, &r.Entry, &r.InputFormat, &r.Image, &r.Resources, &r.Concurrency,
+		&r.OnFailure, &r.Entry, &r.InputFormat, &r.InputView, &r.Image, &r.Resources, &r.Concurrency,
 		&r.Mounts, &r.K8s, &r.Parameters, &r.Exports, &r.Consumes, &r.EnvDecl,
 		&r.Placeholder, &r.CleanRunner, &r.SourceFile, &r.ContentSHA, &r.Orphaned, &r.RemovedAt,
 		&r.RegisteredAt, &r.RegisteredBy)
@@ -37,10 +37,10 @@ func scanRunner(row pgx.Row) (*Runner, error) {
 func (r *RunnerRepo) Upsert(ctx context.Context, tx pgx.Tx, n *Runner) error {
 	_, err := r.s.db(tx).Exec(ctx, `
 		INSERT INTO runners (name, version, display_name, description, role, builtin, on_failure,
-		                     entry, input_format, image, resources, concurrency, mounts, k8s,
+		                     entry, input_format, input_view, image, resources, concurrency, mounts, k8s,
 		                     parameters, exports, consumes, env_decl, placeholder, clean_runner,
 		                     source_file, content_sha, orphaned, removed_at, registered_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
 		ON CONFLICT (name, version) DO UPDATE
 		   SET display_name = EXCLUDED.display_name,
 		       description  = EXCLUDED.description,
@@ -49,6 +49,7 @@ func (r *RunnerRepo) Upsert(ctx context.Context, tx pgx.Tx, n *Runner) error {
 		       on_failure   = EXCLUDED.on_failure,
 		       entry        = EXCLUDED.entry,
 		       input_format = EXCLUDED.input_format,
+		       input_view   = EXCLUDED.input_view,
 		       image        = EXCLUDED.image,
 		       resources    = EXCLUDED.resources,
 		       concurrency  = EXCLUDED.concurrency,
@@ -65,7 +66,7 @@ func (r *RunnerRepo) Upsert(ctx context.Context, tx pgx.Tx, n *Runner) error {
 		       orphaned     = false,
 		       removed_at   = NULL`,
 		n.Name, n.Version, n.DisplayName, n.Description, n.Role, n.Builtin, n.OnFailure,
-		jsonOrEmptyArray(n.Entry), defaultString(n.InputFormat, domain.InputFormatJSONL), n.Image,
+		jsonOrEmptyArray(n.Entry), defaultString(n.InputFormat, domain.InputFormatJSONL), n.InputView, n.Image,
 		jsonOrEmptyObject(n.Resources), jsonOrEmptyObject(n.Concurrency), jsonOrEmptyArray(n.Mounts),
 		jsonOrEmptyObject(n.K8s), jsonOrEmptyArray(n.Parameters), jsonOrEmptyArray(n.Exports),
 		jsonOrEmptyArray(n.Consumes), jsonOrEmptyObject(n.EnvDecl),

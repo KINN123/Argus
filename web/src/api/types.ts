@@ -548,6 +548,12 @@ export interface RunnerDefinition {
   /** exec form 数组（如 `["/runner/run.sh"]`）；平台 exec 该数组、argv 恒空（D-66） */
   entry: string[]
   input_format: InputFormat
+  /**
+   * YAML runner 对 Web 结构化视图的声明（D-90，可选；仅 `input_format: yaml`）。
+   * 白名单取值，当前只有 `uc-stack-v3`；缺省 = 不挂载（仍是纯原文编辑）。
+   * **只影响编辑方式**：不改变输入原文与校验深度，平台不解析输入语义。
+   */
+  input_view?: 'uc-stack-v3'
   image: string
   resources?: ResourceRequest
   concurrency?: ConcurrencyPolicy
@@ -596,6 +602,8 @@ export interface Runner {
   /** exec form 数组原样（展示为 JSON 数组或首元素） */
   entry?: string[]
   input_format: InputFormat
+  /** YAML runner 的结构化视图声明（D-90）；缺省 = 不挂载 */
+  input_view?: 'uc-stack-v3'
   image: string
   /** 来自 `concurrency.endpoint_exclusive`；仅外接模式有效 */
   exclusive: boolean
@@ -712,6 +720,46 @@ export interface ModelListing {
   mount_path?: string
   /** **完整路径**（`mount_path + '/' + 目录名`，D-85）：直接用作 `model_path`，前端不拼前缀。 */
   models?: string[]
+  probed_at?: Timestamp | null
+}
+
+/** `ImageTreeNode` schema：镜像仓库树的一个节点（D-90）。 */
+export interface ImageTreeNode {
+  key: string
+  title: string
+  /** `namespace` = 可展开目录；`image` = 叶子（带完整仓库名） */
+  type: 'namespace' | 'image'
+  /** 仅 `type=image`：`project/repository` 形态的完整仓库名（`/images/tags` 的入参） */
+  image?: string
+  is_leaf: boolean
+  children?: ImageTreeNode[]
+}
+
+/** `ImageTree` schema：`GET /images` 的应答。`available:false` 不是错误（降级即数据）。 */
+export interface ImageTree {
+  available: boolean
+  reason?: 'registry_not_configured' | 'auth_failed' | 'tls_error' | 'unreachable' | 'upstream_error'
+  message?: string
+  /** 配置里的 Harbor baseURL（`scheme://host`，不含凭据） */
+  registry?: string
+  nodes?: ImageTreeNode[]
+  total?: number
+  limit?: number
+  /** `true` = 命中 limit 或扫描页数上限仍有更多结果，应提示收窄关键字 */
+  truncated?: boolean
+  probed_at?: Timestamp | null
+}
+
+/** `ImageTags` schema：`GET /images/tags` 的应答。`next_page` 缺省 = 没有下一页。 */
+export interface ImageTags {
+  available: boolean
+  reason?: 'registry_not_configured' | 'auth_failed' | 'tls_error' | 'unreachable' | 'upstream_error'
+  message?: string
+  registry?: string
+  image?: string
+  page?: number
+  tags?: string[]
+  next_page?: number
   probed_at?: Timestamp | null
 }
 

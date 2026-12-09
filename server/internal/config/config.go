@@ -150,6 +150,22 @@ type Config struct {
 	// ModelProbeTTL 是目录列表缓存 TTL（AG_MODEL_PROBE_TTL，默认 5m；模型目录很少变化）。
 	ModelProbeTTL time.Duration
 
+	// ---- 镜像目录（GET /images、GET /images/tags 的数据来源，D-90）----
+	// HarborURL 是 Harbor baseURL（AG_HARBOR_URL，默认空 = 不接线，端点回 available:false）。
+	HarborURL string
+	// HarborUsername / HarborPassword 从 K8s Secret 注入（AG_HARBOR_USERNAME / AG_HARBOR_PASSWORD）；
+	// 两者都空 = 匿名访问（公开 Harbor）。**凭据只在 argusd 侧**，不回浏览器、不进 secrets 表。
+	HarborUsername string
+	HarborPassword string
+	// HarborCAFile 是自签 CA 路径（AG_HARBOR_CA_FILE）。
+	HarborCAFile string
+	// HarborInsecure 仅排障（AG_HARBOR_INSECURE，默认 false）；true 时启动 WARN。
+	HarborInsecure bool
+	// HarborTimeout 是单次 Harbor 请求超时（AG_HARBOR_TIMEOUT，默认 15s）。
+	HarborTimeout time.Duration
+	// HarborCacheTTL 是目录缓存 TTL（AG_HARBOR_CACHE_TTL，默认 5m）。
+	HarborCacheTTL time.Duration
+
 	// ---- 观测层（资源池/服务/阻塞诊断，观测指南 §3.5）----
 
 	// ObserveEnabled 是观测总开关（AG_OBSERVE_ENABLED，默认 true）；
@@ -321,6 +337,23 @@ func Load() (*Config, error) {
 		return nil, probeErr
 	} else {
 		c.ModelProbeTTL = probeTTL
+	}
+
+	// 镜像目录（GET /images、GET /images/tags，D-90）：未配置 URL = 不接线（端点降级）。
+	c.HarborURL = strings.TrimRight(strings.TrimSpace(env("AG_HARBOR_URL", "")), "/")
+	c.HarborUsername = env("AG_HARBOR_USERNAME", "")
+	c.HarborPassword = env("AG_HARBOR_PASSWORD", "")
+	c.HarborCAFile = strings.TrimSpace(env("AG_HARBOR_CA_FILE", ""))
+	c.HarborInsecure = envBool("AG_HARBOR_INSECURE", false)
+	if harborTimeout, err := envDuration("AG_HARBOR_TIMEOUT", "", 15*time.Second); err != nil {
+		return nil, err
+	} else {
+		c.HarborTimeout = harborTimeout
+	}
+	if harborTTL, err := envDuration("AG_HARBOR_CACHE_TTL", "", 5*time.Minute); err != nil {
+		return nil, err
+	} else {
+		c.HarborCacheTTL = harborTTL
 	}
 
 	if raw := env("AG_SESSION_TTL", ""); raw != "" {

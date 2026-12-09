@@ -129,6 +129,11 @@ tags:
       部署 YAML 库（07 §5.8 / D-89）：一条条目 = 序号 / 模型 / 框架 / UCM / 机型 + 多版本 yaml。
       读 viewer+、写 operator+；yaml 原文对平台不透明（只做语法级校验 + 100 KiB 上限），
       版本追加式不可变，条目删除是归档（软删）。Agent 可用 PAT 读原文直接当 `deploy.input`。
+  - name: images
+    description: |
+      镜像目录（07 §5.9 / D-90）：提交页镜像选择器的**只读**数据源，argusd 代理 Harbor。
+      仓库树 + 按 image 懒加载的标签分页；不可用一律 200 + `available:false`（降级是数据不是错误），
+      前端退回手填。凭据只在 argusd 侧，不回浏览器；平台不托管镜像、不校验镜像存在性。
   - name: admin
     description: 管理面（07 §5.4、C-10）：Execution Profile / Cluster / Secret 引用维护、rotate、审计查询、人工清理产物；全部要求 admin
 
@@ -2555,6 +2560,100 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ModelListing'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/images:
+    get:
+      operationId: listImages
+      summary: 列出镜像仓仓库树（viewer+，只读）
+      description: |
+        07 §5.9：提交页镜像选择器的数据源（D-90）。argusd **只读**代理 Harbor：
+        `GET {harbor}/api/v2.0/repositories` 分页拉取 + 客户端关键字子串过滤（大小写不敏感，
+        匹配仓库名与描述），按 `(keyword, limit)` 缓存 `AG_HARBOR_CACHE_TTL`（默认 5m）+ 单飞。
+        标签**不在**树里（按 image 懒加载，见 `/images/tags`）。
+
+        `available:false` **不是错误**：未配置 Harbor（`registry_not_configured`）、凭据无效
+        （`auth_failed`）、证书校验失败（`tls_error`）、不可达 / 超时（`unreachable`）、
+        上游异常（`upstream_error`）都返回 200——镜像选择器是增强，前端拿不到列表就退回手填，
+        绝不挡提交。凭据只在 argusd 侧（env / K8s Secret），不回浏览器。
+
+        `truncated:true` 表示命中 `limit` 或扫描页数上限仍有更多结果，前端应提示收窄 `keyword`。
+      tags: [images]
+      parameters:
+        - name: keyword
+          in: query
+          required: false
+          schema:
+            type: string
+          description: 仓库名 / 描述的子串过滤（大小写不敏感）；空 = 不过滤
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 200
+          description: 最多返回多少个仓库；缺省 200，上限 1000（超限 400，请用 keyword 收窄）
+      responses:
+        '200':
+          description: 仓库树（available=false 也走 200）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImageTree'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/images/tags:
+    get:
+      operationId: listImageTags
+      summary: 列出某个镜像的标签（viewer+，只读）
+      description: |
+        07 §5.9：镜像选择器展开某个仓库时按页懒加载标签（D-90）。argusd 代理 Harbor
+        `GET {harbor}/api/v2.0/projects/{project}/repositories/{repo}/artifacts?with_tag=true`，
+        按 `(image, page)` 缓存 `AG_HARBOR_CACHE_TTL` + 单飞。`next_page` 缺省 = 没有下一页。
+
+        `available:false` 的语义与 `/images` 完全一致（降级即数据）。
+      tags: [images]
+      parameters:
+        - name: image
+          in: query
+          required: true
+          schema:
+            type: string
+          description: '`project/repository` 形态的镜像名（不含 registry host 与 tag）'
+          example: flash_stor/vllm-ascend
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+          description: 页码（从 1 开始）；非法值 400
+      responses:
+        '200':
+          description: 标签页（available=false 也走 200）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImageTags'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -5777,6 +5876,16 @@ components:
           example: ["/runner/run.sh"]
         input_format:
           $ref: '#/components/schemas/InputFormat'
+        input_view:
+          type: string
+          enum: [uc-stack-v3]
+          description: |
+            YAML runner 对 Web 结构化视图的**声明**（D-90，可选；仅 `input_format: yaml`）。
+            声明后 Web 提交页为该 Runner 的输入原文挂载对应结构化视图（`uc-stack-v3` = uc-stack
+            角色列表 + 通用字段树），默认视图仍是原文 YAML，切换有解析护栏。
+            **只影响编辑方式**：不改变输入原文、不改变校验深度，平台不解析输入语义；
+            `input_format: jsonl|text` 声明此字段会被注册期拒绝。缺省 = 不挂载。
+          example: uc-stack-v3
         image:
           type: string
           description: 镜像引用（tag 或 digest 均可）；平台不解析、不限制形态（§5.6）
@@ -7565,6 +7674,115 @@ components:
           type: string
           format: date-time
           description: 本次探测完成时间（UTC；可能来自 TTL 缓存）
+
+    ImageTreeNode:
+      type: object
+      description: |
+        镜像仓库树的一个节点（D-90）：`namespace` 是可展开的目录（`team/base` 这种多级前缀），
+        `image` 是叶子（带完整仓库名 `project/.../repo`）。标签不在树里，按 image 懒加载。
+      required: [key, title, type, is_leaf]
+      additionalProperties: true
+      properties:
+        key:
+          type: string
+          description: 节点路径（目录前缀或完整仓库名）
+          example: flash_stor/vllm-ascend
+        title:
+          type: string
+          description: 显示名（最后一段）
+          example: vllm-ascend
+        type:
+          type: string
+          enum: [namespace, image]
+        image:
+          type: string
+          description: 仅 `type=image`：`project/repository` 形态的完整仓库名（`/images/tags` 的入参）
+          example: flash_stor/vllm-ascend
+        is_leaf:
+          type: boolean
+        children:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImageTreeNode'
+          description: 仅 `type=namespace`：子节点（按 key 升序）
+
+    ImageTree:
+      type: object
+      description: |
+        `GET /images` 的应答：Harbor 仓库树（D-90）。**`available:false` 不是错误**——未配置、
+        凭据无效、证书校验失败、不可达或上游异常都返回它，前端据此退回手填（选择器是增强，不是依赖）。
+      required: [available]
+      additionalProperties: true
+      properties:
+        available:
+          type: boolean
+          description: '`true` 时 `nodes` 才有意义；`false` 时看 `reason`'
+        reason:
+          type: string
+          enum: [registry_not_configured, auth_failed, tls_error, unreachable, upstream_error]
+          description: available=false 时的原因
+        message:
+          type: string
+          description: available=false 时的人类可读说明
+        registry:
+          type: string
+          description: 配置里的 Harbor baseURL（`scheme://host`，**不含凭据**）
+          example: https://harbor.example.com
+        nodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImageTreeNode'
+          description: 顶层节点（按 key 升序）
+        total:
+          type: integer
+          description: 本次返回的仓库数
+        limit:
+          type: integer
+          description: 本次生效的 limit
+        truncated:
+          type: boolean
+          description: '`true` = 命中 limit 或扫描页数上限仍有更多结果，应提示收窄 `keyword`'
+        probed_at:
+          type: string
+          format: date-time
+          description: 本次列举完成时间（UTC；可能来自 TTL 缓存）
+
+    ImageTags:
+      type: object
+      description: |
+        `GET /images/tags` 的应答：某个镜像某一页的标签名（D-90）。`available:false` 的语义与
+        `ImageTree` 一致（降级即数据）。
+      required: [available]
+      additionalProperties: true
+      properties:
+        available:
+          type: boolean
+        reason:
+          type: string
+          enum: [registry_not_configured, auth_failed, tls_error, unreachable, upstream_error]
+        message:
+          type: string
+        registry:
+          type: string
+          description: 配置里的 Harbor baseURL（不含凭据）
+        image:
+          type: string
+          description: 请求里的镜像名（`project/repository`）
+        page:
+          type: integer
+          description: 本次页码（从 1 开始）
+        tags:
+          type: array
+          items:
+            type: string
+          description: 标签名（去重；不含 registry host 与仓库前缀）
+        next_page:
+          type: integer
+          description: 下一页页码；缺省 = 没有下一页
+        probed_at:
+          type: string
+          format: date-time
+          description: 本次列举完成时间（UTC；可能来自 TTL 缓存）
 
     SecretRef:
       type: object

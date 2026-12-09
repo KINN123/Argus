@@ -541,9 +541,11 @@ sequenceDiagram
 
 **怎么做。** `parameters`（仅 `input_format: jsonl`；`yaml` / `text` 时必须 `[]`）声明业务参数 schema，字段含 `name` / `type` / `required` / `default` / `minimum` / `maximum` 等。平台校验两件事：每行 JSON 的字段**类型**是否匹配、`required: true` 字段**是否存在**；`parameters` 中未声明的字段放行（是否接受由 Runner 决定）；`default` 平台**不注入**（entry 自己兜底）；枚举值、范围、正则、跨字段约束**不校验**，归 Runner 做业务预检（报错带行号 + 字段名）。`placeholder` 必须与 `input_format` 同格式（JSONL 片段 / YAML 片段），UI 用作输入框占位——UI 仍不渲染表单、不预填。三条硬约定：清单必须覆盖 Runner 需要平台把关的每个字段；不引入 `provided_by` 之类字段表达"谁给值"（上游来源表达用 `consumes`，§4.8.6）；禁止"见文档""同上"这类机器不可消费的表述。
 
+> **v2.0.14 修订（D-90）：** `input_format: yaml` 的 Runner 可额外声明 `input_view`（白名单，当前 `uc-stack-v3`），Web 据此为该输入原文挂载结构化视图。**"UI 不渲染表单"的口径不变**——声明式视图只改变编辑方式，不改变输入原文与校验深度，平台仍不解析输入语义；`parameters` 仍必须为 `[]`。
+
 同时用**禁止字段**守住边界：`requires`（Runner 不声明对 Endpoint / 模型的依赖，只认 `AG_SERVED_URL`）、`timeout_seconds`（跑多久是编排策略）、`outputs`（产物契约全局统一）——三者出现即 `RUNNER_INVALID`。`exports` / `consumes` 是 v2 新增的可选声明：本 Runner 产出 / 需要哪些下游 key，组合期校验闭合与唯一性（ARCHITECTURE §5.12）。
 
-**为什么不是另一种做法。** 完全不校验（v1 D-21，已被 v2 部分取代）：错误暴露晚到运行期，而输入已经结构化，校验左移的成本极低、收益直接（提交被拒 vs 白跑 GPU）。按清单全量校验（枚举 / 范围 / 跨字段）：平台就必须理解每个参数的类型系统与耦合关系，等于把测试语义搬回平台。不做表单：表单等于把说明书变成契约，参数一改就要改平台。公共参数为什么固定三个名字（`AG_SERVED_URL` / `AG_SERVED_MODEL_NAME` / `AG_MODEL_PATH`，url 是 OpenAI 兼容 base URL、不带 `/v1` 由 Runner 补）：Agent 靠这三个固定名字做通用拼装，出现 `AG_BASE_URL` 这类变体，通用拼装就失效。
+**为什么不是另一种做法。** 完全不校验（v1 D-21，已被 v2 部分取代）：错误暴露晚到运行期，而输入已经结构化，校验左移的成本极低、收益直接（提交被拒 vs 白跑 GPU）。按清单全量校验（枚举 / 范围 / 跨字段）：平台就必须理解每个参数的类型系统与耦合关系，等于把测试语义搬回平台。不做表单：表单等于把说明书变成契约，参数一改就要改平台（**D-90 的 `input_view` 是声明式例外：视图由 Runner 声明、平台不按 Runner 名硬编码，输入语义仍不解析**）。公共参数为什么固定三个名字（`AG_SERVED_URL` / `AG_SERVED_MODEL_NAME` / `AG_MODEL_PATH`，url 是 OpenAI 兼容 base URL、不带 `/v1` 由 Runner 补）：Agent 靠这三个固定名字做通用拼装，出现 `AG_BASE_URL` 这类变体，通用拼装就失效。
 
 #### 4.8.3 模板与构建边界
 

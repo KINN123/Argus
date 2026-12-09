@@ -89,6 +89,22 @@ spec:
                   name: {{ .Values.genet.apiKeySecretRef.name }}
                   key: {{ .Values.genet.apiKeySecretRef.key }}
             {{- end }}
+            {{- /* 镜像目录凭据（D-90）：只注入 argusd，不回浏览器、不进平台 secrets 表。
+                 两个 ref 都配了才注入（匿名 Harbor 留空即可）。 */}}
+            {{- if and .Values.harbor.url .Values.harbor.usernameSecretRef.name }}
+            - name: AG_HARBOR_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.harbor.usernameSecretRef.name }}
+                  key: {{ .Values.harbor.usernameSecretRef.key }}
+            {{- end }}
+            {{- if and .Values.harbor.url .Values.harbor.passwordSecretRef.name }}
+            - name: AG_HARBOR_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.harbor.passwordSecretRef.name }}
+                  key: {{ .Values.harbor.passwordSecretRef.key }}
+            {{- end }}
             {{- if or (eq .Values.config.authMode "oidc") (eq .Values.config.authMode "oauth2") }}
             {{- /* client secret：优先 oidc.clientSecretRef，回落到 session.secretRef（本环境同 Secret 两个键）。 */}}
             {{- $clientSecretName := default .Values.session.secretRef.name .Values.oidc.clientSecretRef.name }}
@@ -125,6 +141,11 @@ spec:
             {{- if and .Values.observe.enabled .Values.observe.genet.caConfigMap }}
             - name: genet-observe-ca
               mountPath: /etc/argus/genet-observe-ca
+              readOnly: true
+            {{- end }}
+            {{- if .Values.harbor.caConfigMap }}
+            - name: harbor-ca
+              mountPath: /etc/argus/harbor-ca
               readOnly: true
             {{- end }}
             {{- if .Values.clustersSecret.name }}
@@ -174,6 +195,11 @@ spec:
         - name: genet-observe-ca
           configMap:
             name: {{ .Values.observe.genet.caConfigMap }}
+        {{- end }}
+        {{- if .Values.harbor.caConfigMap }}
+        - name: harbor-ca
+          configMap:
+            name: {{ .Values.harbor.caConfigMap }}
         {{- end }}
         {{- if .Values.clustersSecret.name }}
         - name: clusters

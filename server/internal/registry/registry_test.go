@@ -193,6 +193,13 @@ func TestParseRejectsBrokenManifests(t *testing.T) {
 		{name: "role deploy rejected for users", mutate: func(m string) string {
 			return strings.Replace(m, "role: test", "role: deploy", 1)
 		}, path: "role"},
+		{name: "unknown input_view", mutate: func(m string) string {
+			m = strings.Replace(m, "input_format: jsonl", "input_format: yaml", 1)
+			return m + "input_view: uc-stack-v9\n"
+		}, path: "input_view"},
+		{name: "input_view on jsonl", mutate: func(m string) string {
+			return m + "input_view: uc-stack-v3\n"
+		}, path: "input_view"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -518,6 +525,43 @@ func TestParamEnumSourceValidation(t *testing.T) {
 	bad := strings.Replace(ok, "enum_source: model_catalog", "enum_source: something_else", 1)
 	if _, err := Parse([]byte(bad)); err == nil || !strings.Contains(err.Error(), "enum_source") {
 		t.Fatalf("未知 enum_source 应拒绝: %v", err)
+	}
+}
+
+// D-90：input_view 只允许白名单取值，且只对 yaml 输入有意义。
+func TestInputViewValidation(t *testing.T) {
+	yamlManifest := strings.Replace(validManifest, "input_format: jsonl", "input_format: yaml", 1)
+	// yaml 输入必须把 parameters 清空（既有规则），这里只关心 input_view。
+	yamlManifest = strings.Replace(yamlManifest, "parameters:\n  - name: dataset\n    type: string\n    required: true\n    description: 数据集路径\n",
+		"parameters: []\n", 1)
+
+	ok := yamlManifest + "input_view: uc-stack-v3\n"
+	spec, err := Parse([]byte(ok))
+	if err != nil {
+		t.Fatalf("input_view=uc-stack-v3 应通过: %v", err)
+	}
+	if spec.InputView != domain.InputViewUCStackV3 {
+		t.Fatalf("InputView = %q", spec.InputView)
+	}
+
+	bad := yamlManifest + "input_view: something_else\n"
+	if _, err := Parse([]byte(bad)); err == nil || !strings.Contains(err.Error(), "input_view") {
+		t.Fatalf("未知 input_view 应拒绝: %v", err)
+	}
+
+	// 缺省 = 不挂载结构化视图。
+	spec, err = Parse([]byte(yamlManifest))
+	if err != nil {
+		t.Fatalf("缺省 input_view 应通过: %v", err)
+	}
+	if spec.InputView != "" {
+		t.Fatalf("缺省 InputView 应为空, got %q", spec.InputView)
+	}
+
+	// jsonl 输入声明 input_view 无意义（结构化视图按 YAML 文档编辑），直接拒绝。
+	onJSONL := validManifest + "input_view: uc-stack-v3\n"
+	if _, err := Parse([]byte(onJSONL)); err == nil || !strings.Contains(err.Error(), "input_view") {
+		t.Fatalf("jsonl 上的 input_view 应拒绝: %v", err)
 	}
 }
 

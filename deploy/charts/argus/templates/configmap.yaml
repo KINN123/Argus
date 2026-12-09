@@ -44,6 +44,17 @@ data:
   AG_GENET_CA_FILE: {{ .Values.genet.caFile | quote }}
   {{- end }}
   {{- end }}
+  {{- /* 镜像目录（D-90）：只读 Harbor 代理。非敏感项进 ConfigMap；用户名 / 密码是敏感项，
+       走 deployment 的 secretKeyRef，不进 ConfigMap。url 为空 = 端点降级 available:false。 */}}
+  {{- if .Values.harbor.url }}
+  AG_HARBOR_URL: {{ .Values.harbor.url | quote }}
+  AG_HARBOR_INSECURE: {{ .Values.harbor.insecure | quote }}
+  {{- if .Values.harbor.caFile }}
+  AG_HARBOR_CA_FILE: {{ .Values.harbor.caFile | quote }}
+  {{- end }}
+  AG_HARBOR_TIMEOUT: {{ .Values.harbor.timeout | quote }}
+  AG_HARBOR_CACHE_TTL: {{ .Values.harbor.cacheTTL | quote }}
+  {{- end }}
   {{- /* 观测层（观测指南 §3.5）：与 genet 块相互独立（红线 #12/#13）。
        API Key 是敏感项，走 deployment 的 secretKeyRef，不进 ConfigMap。
        AG_GENET_INSECURE 整张 ConfigMap 只渲染一次：观测已配置 URL 时以

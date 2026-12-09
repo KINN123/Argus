@@ -73,7 +73,7 @@ curl -sS -X POST "$API/api/v1/tasks" -H "Authorization: Bearer $TOKEN" \
 - 终态只有 `succeeded / failed / service_unavailable / canceled`；`retryable=true` 的错误码才可自动重试，
   整 Task `retry` 是唯一平台内重试入口（fresh deploy，新 attempt）。
 
-## Web UI：Runner 输入双模式（D-88）
+## Web UI：Runner 输入双模式（D-88 / D-90）
 
 - 服务来源按已注册的 deploy Runner 渲染（常见 Genet / Mock / 已有服务）；clean 是否出现仍由
   `clean_runner` 决定，页面不会让用户另写 clean 提交项。
@@ -82,6 +82,11 @@ curl -sS -X POST "$API/api/v1/tasks" -H "Authorization: Bearer $TOKEN" \
   **同一个 `runners[].input` 原文**，编辑实时同步，不增加 API 字段，也不是两种提交类型。
 - JSONL 无法解析时不能切到结构化，应先在原始模式修正；没有 parameters 的 JSONL，以及 YAML / text Runner，
   仍使用对应的原文编辑器。deploy Runner 的单行参数表单是既有特化界面，不要与业务 Runner 的多记录双模式混为一谈。
+- **YAML Runner 声明了 `input_view` 时（D-90，当前只有 `genet-deploy` 的 `uc-stack-v3`）**，同样提供
+  **结构化 / 原始 YAML** 两种模式：默认是原文 YAML；结构化模式给角色列表与方案关系表单，其余字段走通用字段树。
+  读写的是同一个 `deploy.input` 原文；原文解析失败、顶层不是映射或 `roles` 不是列表时**不能**切到结构化。
+  语义、注释、锚点与键序不丢，但**字节级格式不保证**（重新序列化会重排缩进与引号）——需要逐字节控制时请留在原文模式。
+  镜像字段可从镜像仓（`GET /api/v1/images` / `/images/tags`）选择；镜像仓不可用时退回手填，不影响提交。
 
 ## 常见提交期错误
 

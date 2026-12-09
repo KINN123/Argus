@@ -132,6 +132,22 @@ func ValidInputFormat(f string) bool {
 	return false
 }
 
+// InputViewUCStackV3 是 runner.yaml `input_view` 的当前唯一白名单取值（D-90）：
+// Web 提交页为该 Runner 的输入原文挂载 uc-stack 结构化视图（角色列表 + 通用字段树）。
+const InputViewUCStackV3 = "uc-stack-v3"
+
+// InputViews 是 input_view 的白名单全集（注册校验用）。
+var InputViews = []string{InputViewUCStackV3}
+
+// ValidInputView 报告 input_view 是否白名单取值之一（空串由调用方先判空 = 缺省）。
+func ValidInputView(v string) bool {
+	switch v {
+	case InputViewUCStackV3:
+		return true
+	}
+	return false
+}
+
 // EntityType 标识转移作用于哪一种实体（02 §3.2：task | task_runner）。
 type EntityType string
 
@@ -245,11 +261,14 @@ type RunnerSpec struct {
 	// 非空时必须是注册表中 role=clean 的 runner 名——提交时按它注入 clean 行
 	//（无声明 = 无 clean 阶段，如 existing-deploy）；clean 配对由 runner 自己声明，
 	// 平台不感知具体 runner 名（deploy/clean 解耦裁决）。
-	CleanRunner string            `json:"clean_runner,omitempty" yaml:"clean_runner"`
-	OnFailure   string            `json:"on_failure" yaml:"on_failure"`
-	Entry       []string          `json:"entry" yaml:"entry"`               // exec form 数组（§5.2）
-	InputFormat string            `json:"input_format" yaml:"input_format"` // jsonl | yaml | text
-	Image       string            `json:"image" yaml:"image"`               // 镜像引用，tag 或 digest
+	CleanRunner string   `json:"clean_runner,omitempty" yaml:"clean_runner"`
+	OnFailure   string   `json:"on_failure" yaml:"on_failure"`
+	Entry       []string `json:"entry" yaml:"entry"`               // exec form 数组（§5.2）
+	InputFormat string   `json:"input_format" yaml:"input_format"` // jsonl | yaml | text
+	// InputView 是 YAML runner 对 Web 结构化视图的声明（D-90，可选；仅 input_format=yaml）。
+	// 非空时必须在白名单内（domain.InputViews）；平台只透传，不解析输入语义。
+	InputView   string            `json:"input_view,omitempty" yaml:"input_view"`
+	Image       string            `json:"image" yaml:"image"` // 镜像引用，tag 或 digest
 	Resources   ResourceRequest   `json:"resources" yaml:"resources"`
 	Concurrency ConcurrencyPolicy `json:"concurrency,omitempty" yaml:"concurrency"`
 	Mounts      []MountSpec       `json:"mounts,omitempty" yaml:"mounts"`

@@ -24,6 +24,8 @@ import type {
   DryRunResult,
   ExecutionProfile,
   Identity,
+  ImageTags,
+  ImageTree,
   LogChunk,
   ManifestSnapshot,
   Meta,
@@ -200,6 +202,13 @@ export interface Api {
   /** `GET /models?profile=`：/models 共享挂载下的模型目录名。
       `available:false` 不是错误（没有挂载点 / 探针失败），前端回退手输框。 */
   listModels(profile: string): Promise<ModelListing>
+
+  /* 镜像目录（D-90，07 §5.9）：viewer+ 只读，argusd 代理 Harbor。
+     `available:false` 不是错误（未配置 / 凭据无效 / 不可达 / 上游异常），前端退回手填。 */
+  /** `GET /images?keyword=&limit=`：仓库树（namespace 目录 + image 叶子；标签不在树里） */
+  listImages(keyword?: string, limit?: number): Promise<ImageTree>
+  /** `GET /images/tags?image=&page=`：某个镜像（`project/repository`）某一页的标签名 */
+  listImageTags(image: string, page?: number): Promise<ImageTags>
 
   /* 部署 YAML 库（D-89，07 §5.8）：读 viewer+、写 operator+；
      版本追加式不可变（没有改写 / 删除版本的端点），条目删除 = 归档（软删）。 */

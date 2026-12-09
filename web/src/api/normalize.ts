@@ -87,6 +87,8 @@ export function normalizeRunner(raw: unknown): Runner {
     on_failure: rec['on_failure'] === 'abort_task' ? 'abort_task' : 'continue',
     entry,
     input_format: rec['input_format'] === 'yaml' || rec['input_format'] === 'text' ? rec['input_format'] : 'jsonl',
+    // D-90：白名单取值；未知值一律当"未声明"（不挂载结构化视图），避免前端按脏数据分支。
+    input_view: rec['input_view'] === 'uc-stack-v3' ? 'uc-stack-v3' : undefined,
     image: String(rec['image'] ?? ''),
     exclusive: concurrency['endpoint_exclusive'] === true || rec['exclusive'] === true,
     clean_runner: typeof rec['clean_runner'] === 'string' && rec['clean_runner'] ? rec['clean_runner'] : undefined,

@@ -223,7 +223,10 @@ test('⑤b 空白 YAML 不误报就绪；就地示例按钮可一键填入', asy
   await expect(page.getByText('✓ 语法有效')).toHaveCount(0)
 
   await page.getByTestId('deploy-fill-example').click()
-  await expect(page.getByLabel('部署描述 YAML')).toContainText('model: Qwen3-32B')
+  // 示例来自 runner.yaml 的 placeholder（mock fixture 与 genet-deploy 1.0.10 同口径：
+  // 一份能跑通的 uc-stack values），断言它的结构性内容而不是某个具体模型名。
+  await expect(page.getByLabel('部署描述 YAML')).toContainText('role: engine')
+  await expect(page.getByLabel('部署描述 YAML')).toContainText('ports: [8000]')
   await expect(check).toContainText('平台部署 genet-deploy')
 })
 

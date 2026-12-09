@@ -630,6 +630,7 @@ type runnerYAML struct {
 	OnFailure   string             `yaml:"on_failure"`
 	Entry       []string           `yaml:"entry"`
 	InputFormat string             `yaml:"input_format"`
+	InputView   string             `yaml:"input_view"`
 	Image       string             `yaml:"image"`
 	Resources   resourcesYAML      `yaml:"resources"`
 	Concurrency concurrencyYAML    `yaml:"concurrency"`
@@ -740,6 +741,7 @@ func parseWithBuiltin(raw []byte, builtin bool) (domain.RunnerSpec, error) {
 		OnFailure:   strings.TrimSpace(doc.OnFailure),
 		Entry:       doc.Entry,
 		InputFormat: strings.TrimSpace(doc.InputFormat),
+		InputView:   strings.TrimSpace(doc.InputView),
 		Image:       strings.TrimSpace(doc.Image),
 		Placeholder: doc.Placeholder,
 		Resources: domain.ResourceRequest{
@@ -839,6 +841,15 @@ func ValidateSpec(spec domain.RunnerSpec, raw runnerYAML, builtin bool) []FieldE
 	}
 	if !domain.ValidInputFormat(spec.InputFormat) {
 		add("input_format", "must be jsonl|yaml|text")
+	}
+	// input_view 只是 Web 编辑方式声明（D-90）：白名单取值，且只对 yaml 输入有意义
+	//（结构化视图按 YAML 文档编辑；jsonl / text 声明了也不生效，直接拒绝避免误读）。
+	if spec.InputView != "" {
+		if !domain.ValidInputView(spec.InputView) {
+			add("input_view", fmt.Sprintf("must be one of %s (D-90)", strings.Join(domain.InputViews, "|")))
+		} else if spec.InputFormat != domain.InputFormatYAML {
+			add("input_view", "is only valid with input_format: yaml (D-90)")
+		}
 	}
 	switch spec.Role {
 	case domain.RoleTest, domain.RolePreCheck, domain.RoleDeploy, domain.RoleClean:

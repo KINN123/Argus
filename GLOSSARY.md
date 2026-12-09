@@ -25,6 +25,8 @@
 | **产物契约（三选一）** | test / pre_check 的 runner 产出 `result.json` / `result.html` / `result.csv` **至少其一**（D-74，由 Runner 决定，**不强求 `result.json`**）；`result.json` 为推荐的机器可读形态（附录 A，schema 2.0），`result.html` / `result.csv` 由前端通用展示（iframe / 通用表格）、平台不解析内容；`RESULT_MISSING` = 三选一全部缺失，`RESULT_INVALID` 仅在 `result.json` 产出但不合法时适用；失败时推荐仍产出 `result.json`（带 error）但为软要求 |
 | **输入文件** | 业务输入的唯一通道（v2 取代 v1 的 argv）：提交的输入原文经词法 / 结构校验后落盘 `/workspace/input/params.jsonl`（或 `params.yaml`，只读），注入 `AG_PARAMS_FILE` 告知路径；entry 读取优先级 `--params-file` > `AG_PARAMS_FILE` > 约定路径 > 报错退出（码 2）；不支持 stdin |
 | **input_format** | `runner.yaml` 声明的输入语法：`jsonl`（默认，平台做语法 + 结构校验：类型 + required，报错带行号 + 字段名）/ `yaml`（语法校验，语义归 Runner，如部署描述）/ `text`（不校验）。`yaml` / `text` 时 `parameters` 必须为 `[]` |
+| **input_view** | `runner.yaml` 的可选声明（仅 `input_format: yaml`，D-90）：白名单取值，当前只有 `uc-stack-v3`；空 / 缺省 = 不挂载。声明后 Web 提交页为该 Runner 的输入原文挂载对应**结构化视图**（角色列表 + 通用字段树），默认视图仍是原文 YAML，切换有解析护栏。**只影响编辑方式**：不改变输入原文、不改变校验深度、平台不解析输入语义（与 `enum_source` 同性质，但 `enum_source` 只服务 jsonl 参数） |
+| **镜像目录** | 平台提供的**只读**镜像引用数据源（D-90）：`GET /api/v1/images`（仓库树）与 `GET /api/v1/images/tags`（标签分页），代理 Harbor，viewer+ 可读；凭据只在 argusd 侧。不可用时**降级即数据**（200 + `available:false` + `reason`），前端退回手填。不托管镜像、不写镜像仓、不校验镜像存在性 |
 | **公共参数** | 三个**保留字环境变量**：`AG_SERVED_URL`（OpenAI 兼容 base URL）/ `AG_SERVED_MODEL_NAME` / `AG_MODEL_PATH`。来源唯一（deploy 导出 XOR 静态 `service` 块，两者互斥，都填或都不填拒绝提交）；Runner 不声明对 Endpoint 的依赖（依赖表达用 `consumes`） |
 | **Manifest** | 提交体：嵌套 `task:` 结构 + `runners[]`（`input` 为输入原文）；`deploy` 与 `service` 二选一；`precheck: auto` 注入第一个测试类 runner；**没有** `cleanup.policy`（已取消）与 `runners[].retry`（runner 级重试已取消） |
 | **Runner Registry** | Runner 注册表：`runners/*/` 白名单目录发现 + 注册校验 + `content_sha` 指纹 + `name@version` 不可静默覆盖；`deploy` / `clean` 角色拒绝注册；对外只读目录 API |

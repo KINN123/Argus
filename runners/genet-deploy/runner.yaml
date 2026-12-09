@@ -14,12 +14,15 @@
 #
 # 版本说明：v1.0.9 = 官方 1.0.8 的等价副本，只加注释 / 扩写 description 与 placeholder。
 #   行为与 1.0.8 完全一致（含 issue #244 的 values 预检）；image 仍是 CI 发布的默认引用。
+#   v1.0.10 = 1.0.9 的等价副本，只新增 `input_view: uc-stack-v3` 声明（D-90）：Web 提交页据此
+#   为 deploy.input 挂载 uc-stack 结构化视图（角色列表 + 通用字段树）。**行为零变化**——values
+#   仍是原文透传，语义预检仍在 values-check；平台不解析 values。
 #
 # 部署描述（values）怎么写：直接读下面 description 的「写 values 的要点」，示例见
 #   项目 genet-values/examples/（4 种带卡形态，全部实测跑通）。
 # =============================================================================
 name: genet-deploy
-version: 1.0.9
+version: 1.0.10
 display_name: Genet 服务部署（内置）
 
 # description：注册表里展示给人/Agent 看的说明。也是「写 values 的要点」的唯一权威副本，
@@ -105,10 +108,14 @@ entry: ["/runner/run.sh"]
 # --params-file > $AG_PARAMS_FILE > /workspace/input/params.yaml），并要求 parameters 为空。
 input_format: yaml
 
+# input_view: uc-stack-v3 —— 声明 Web 提交页用 uc-stack 结构化视图编辑 deploy.input（D-90）。
+# 只影响编辑方式：values 仍是原文透传、平台不解析、语义预检仍在 values-check；缺省即纯原文编辑。
+input_view: uc-stack-v3
+
 # image: runner 容器镜像 —— **CI / release 发布的默认引用**（tag = 本文件 version）。
 # 集群拉不到 ghcr 时**不要改这里**：用 Helm values 换仓库（runners.imagePrefixMap /
 # runners.imageOverrides / AG_RUNNER_IMAGE_*）——那条路径不参与内容哈希，也不会撞版本钉。
-image: ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.9
+image: ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.10
 
 # resources: 只发 HTTP 轮询，不碰加速卡。
 resources:

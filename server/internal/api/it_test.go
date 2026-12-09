@@ -388,6 +388,33 @@ func TestIT_RunnerCatalogEndpoints(t *testing.T) {
 	if first["latest"] != true {
 		t.Fatalf("默认视图条目应 latest=true")
 	}
+	// D-90：未声明 input_view 时字段为 null（不是空串），前端据此判断不挂载结构化视图。
+	if v, ok := first["input_view"]; !ok || v != nil {
+		t.Fatalf("未声明 input_view 应回 null: %v", first["input_view"])
+	}
+
+	// 声明了 input_view 的 YAML runner：目录与详情都要回显。
+	view := "uc-stack-v3"
+	yamlRow := &store.Runner{
+		Name: "genet-deploy", Version: "1.0.10", Role: "deploy", OnFailure: "abort_task",
+		Entry: []byte(`["/runner/run.sh"]`), InputFormat: "yaml", InputView: &view,
+		Image:       "registry/argus/genet-deploy:1.0.10",
+		Resources:   []byte(`{"cpu":"1","memory":"512Mi"}`),
+		Concurrency: []byte(`{}`), Mounts: []byte(`[]`), K8s: []byte(`{}`),
+		Parameters: []byte(`[]`), Exports: []byte(`[]`), Consumes: []byte(`[]`),
+		EnvDecl: []byte(`{}`), SourceFile: "runners/genet-deploy/runner.yaml",
+		ContentSHA: "cafebabe", RegisteredBy: "it",
+	}
+	if err := st.Runners.Upsert(context.Background(), nil, yamlRow); err != nil {
+		t.Fatalf("upsert yaml runner: %v", err)
+	}
+	rec = srv.do(t, http.MethodGet, "/api/v1/runners/genet-deploy", "")
+	if rec.Code != 200 {
+		t.Fatalf("详情应 200: %d", rec.Code)
+	}
+	if v, _ := decodeBody(t, rec)["input_view"].(string); v != view {
+		t.Fatalf("input_view 应回显 %q: %v", view, decodeBody(t, rec)["input_view"])
+	}
 
 	rec = srv.do(t, http.MethodGet, "/api/v1/runners/aisbench-acc", "")
 	if rec.Code != 200 {

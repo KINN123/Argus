@@ -21,6 +21,8 @@
 # 2026-12-09：D-89 部署 YAML 库 +7（GET/POST /deploy-yamls、GET/PATCH/DELETE /deploy-yamls/{entry_id}、
 # POST /deploy-yamls/{entry_id}/versions、GET /deploy-yamls/{entry_id}/versions/{version}，
 # 07-api.md §5.8），均已在 openapi 实现，白名单保持为空。
+# 2026-12-09：D-90 镜像目录 +2（GET /images、GET /images/tags，07-api.md §5.9），
+# 均已在 openapi 实现，白名单保持为空。
 
-design_endpoints=80
-sha256=d09edaddf75551550cd8e61271111ce78f93e43000f9c8f33b8d3f0718526745
+design_endpoints=82
+sha256=b47509ee8f518838d2f61604ecfd0cba4417f407cf5c64eac9fda8acd49366c2

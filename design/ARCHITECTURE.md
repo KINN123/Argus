@@ -81,6 +81,7 @@ Argus 是**对内工具**，以下事项已由团队裁决，本文按结论描�
 | **2.0.11** | 2026-12-02 | **D-86：Runner /tmp 上限可配，默认 20Gi**——`/tmp` emptyDir 上限从 256Mi 编译期常量改为 `AG_RUNNER_TMP_SIZE_LIMIT`（config → executor.Options → 渲染，非法值渲染期拒绝），默认放宽到 20Gi。起因：2026-12-02 SHW5，agentx 解 2.1GB 语料 9 分钟写满 256Mi，kubelet 以 Evicted 驱逐 Pod；chart 的 `tmpSizeLimit` 只作用于控制面 Pod，运维此前无法在不换二进制的情况下调整 Runner 侧上限 |
 | **2.0.12** | 2026-12-04 | **D-88：通用 Runner JSONL 输入双模式**——提交页提供软换行原文编辑器与通用 schema 驱动结构化表单；提交仍是同一个 `runners[].input` 原始字符串，Agent / CLI / API / Runner 与服务端 dry-run、D-67 校验职责均不变 |
 | **2.0.13** | 2026-12-09 | **D-89：部署 YAML 库**——平台内建一份「序号 / 模型 / 框架 / UCM / 机型 + 多版本 yaml」的库（PG 两张表 + 7 个端点，独立页面）：yaml 原文对平台不透明（只做语法级校验 + 100 KiB 上限），版本追加式不可变，条目删除是归档（软删），读 viewer+ / 写 operator+；Agent 用 PAT 读原文即可当 `deploy.input`，与提交页的联动只做在 Web |
+| **2.0.14** | 2026-12-09 | **D-90：deploy runner 可声明结构化输入视图 + 只读镜像目录**——`input_format: yaml` 的 runner 可在 `runner.yaml` 声明 `input_view`（白名单，当前仅 `uc-stack-v3`），Web 据此为该 Runner 的输入原文挂载结构化视图（角色列表 + 通用字段树），提交仍是同一个 `deploy.input` 字符串；新增 viewer+ 只读镜像目录端点（Harbor）供镜像字段做选择器，不可用时 200 + `available:false`。平台仍不解析 values 语义、不做业务校验 |
 
 ---
 
@@ -335,6 +336,7 @@ AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH / AG_TASK_ID / AG_RUNNER_SE
 - 无业务参数时 `parameters: []`（不得省略），平台只做"是对象"校验。
 - `input_format: yaml / text` 时 `parameters` 必须为 `[]`。
 - `parameters[]` 可带 `enum_source`（2026-11-30，D-81）：唯一取值 `model_catalog`。它**只影响 UI 控件**（下拉数据源来自 `GET /models`），不改变校验深度、不改变输入原文（D-66/D-67 不变）。
+- `input_format: yaml` 的 Runner 可声明 `input_view`（2026-12-09，D-90）：白名单取值，当前只有 `uc-stack-v3`。它同样**只影响 UI 编辑方式**（Web 为该输入原文挂载结构化视图），**不改变校验深度**——yaml 仍只做语法级校验，values 语义仍归 Runner。
 
 `runner.yaml.parameters` 的完整 schema 见附录 C。`placeholder` 必须与 `input_format` 同格式（JSONL 片段 / YAML 片段），UI 用作输入框占位。
 
@@ -1022,7 +1024,7 @@ Manifest 只描述评测意图、输入和执行环境。**不允许在 Manifest
 | `runners[]` | runner 列表（仅 test / 可选显式 pre_check）；严格串行执行 |
 | `runners[].name` | 可选（D-78）；缺省按解析出的注册表 Runner 名派生执行行名（重名追加序号，避开用户显式名与注入行保留名）；显式给名时同一 Task 内唯一，用于报告、日志定位与 UI 展示 |
 | `runners[].runner` / `version` | 必填；必须命中已注册的白名单组合（`role: deploy/clean` 不可引用——它们由平台自动注入） |
-| `runners[].input` | **输入原文**（JSONL / YAML 按 `input_format`；Web 的通用 JSONL 双模式只改变编辑方式，D-88）。平台校验后落盘为输入文件；平台运行时 argv 为空 |
+| `runners[].input` | **输入原文**（JSONL / YAML 按 `input_format`；Web 的通用 JSONL 双模式只改变编辑方式，D-88；`input_view` 声明的 YAML 结构化视图同理，D-90）。平台校验后落盘为输入文件；平台运行时 argv 为空 |
 | `runners[].execution.profile` | 必填；引用已登记的 Execution Profile |
 | `runners[].on_failure` | `continue` / `abort_task`，默认 `continue`；**不能弱化** `runner.yaml.on_failure`（§7.3） |
 | `runners[].timeout_seconds` | 可选；覆盖平台默认 runner 超时（§6.6） |
@@ -1135,7 +1137,7 @@ task:
 | Task 详情 | 状态流转时间线 + **runner 管道时间线**（串行链路：deploy → pre_check → tests → clean，逐节点展开）、attempt 切换、输入快照 |
 | 报告查看 | 渲染 `result.json` 的指标表格（按 `labels` 分组）、`report.md`、产物下载；产物清单只在结果页（D-64 沿用） |
 | 日志查看 | 只读，按 runner 与 attempt 定位；部署 Pod 日志在 deploy 节点下按 Pod 分页签，标注"测试期间仍在追加" |
-| 提交 Task | **一张卡片两个形态**：部署（填 Genet YAML）XOR 外接（填 `url` / `model_name` / `model_path`）；通用 JSONL runner 输入提供软换行原文 / schema 驱动结构化双模式（D-88），不预填参数值（照上次配置再来一次除外，D-62） |
+| 提交 Task | **一张卡片两个形态**：部署（填 Genet YAML）XOR 外接（填 `url` / `model_name` / `model_path`）；通用 JSONL runner 输入提供软换行原文 / schema 驱动结构化双模式（D-88），声明了 `input_view` 的 YAML runner 提供原文 / 结构化双模式（D-90），不预填参数值（照上次配置再来一次除外，D-62） |
 | 环境变量与凭据 | **Task 级填一次**，注入该 Task 全部 runner（§12.4） |
 | 部署状态展示 | 读最新 `deploy-state.json`：`phase` / 水位 / 已等待时长 / Pod 清单；不展示位次（D-46） |
 | Runner 目录 | 浏览已注册 Runner、角色、版本、`input_format`、参数说明、exports/consumes |
@@ -1155,7 +1157,7 @@ task:
 
 - 前端为 SPA，直连同一套 REST API，**不引入独立 BFF**。
 - 状态推送使用 SSE 订阅 `/tasks/{id}/events`：`seq` 单调、`Last-Event-ID` 续传、不是日志通道（G-14）。
-- 新 Runner 上线无需改前端：通用 JSONL 输入提供原文 / 结构化双模式，表单只由 `runner.yaml.parameters` 驱动（D-88），不按 Runner 名手写专属或嵌套业务表单；参数说明由 `runner.yaml` 只读展示，指标展示由 `result.json` 结构驱动。
+- 新 Runner 上线无需改前端：通用 JSONL 输入提供原文 / 结构化双模式，表单只由 `runner.yaml.parameters` 驱动（D-88），不按 Runner 名手写专属或嵌套业务表单；参数说明由 `runner.yaml` 只读展示，指标展示由 `result.json` 结构驱动。**唯一例外是 D-90**：YAML runner 通过 `runner.yaml.input_view` 声明后，前端按该声明挂载对应结构化视图（视图实现属前端，平台不按 Runner 名硬编码、不解析输入语义）。
 - 鉴权与 API 完全一致；Web 用户走团队统一身份源 + Argus 自建 OIDC client（D-48/D-51 沿用）。
 
 ### 11.5 Agent 亲和性清单（v2）
@@ -1299,7 +1301,7 @@ Argus 是对内工具，但**对内部网络与生产主机拥有执行能力**�
 | **不做 DAG / 并行分支管道** | 线性串行已满足评测场景；并行需要显式依赖声明与测量污染警告，复杂度不划算（§7.1） |
 | 不做 runner 级平台重试 | 抖动自愈归 entry；整 Task 重试已覆盖（§7.8） |
 | 不做跨 Task 部分续跑（P1 再评估） | 部署模式 fresh-deploy 裁决使部分复用仅在外接模式有意义（§7.7） |
-| 不做模型 / 数据集 / 镜像仓库 | 沿用现有资源管理 |
+| 不做模型 / 数据集 / 镜像仓库 | 沿用现有资源管理。**D-90 的只读镜像目录不在此列**：平台只提供"列出可选镜像引用"的只读数据源，不托管、不写入、不校验镜像存在性 |
 | 不做自定义报表 / BI | 下游分析系统负责 |
 | 不做多租户隔离 | 对内单团队使用，RBAC 已够用 |
 
@@ -1535,6 +1537,7 @@ on_failure: continue          # continue | abort_task；pre_check 与内置 depl
 
 entry: ["/runner/run.sh"]     # exec form 数组；文件名不限（§5.2）
 input_format: jsonl           # jsonl（默认）| yaml | text（§2.1 / §5.4）
+# input_view: uc-stack-v3    # 可选，仅 input_format: yaml：声明 Web 结构化视图（D-90，白名单）
 
 image: ghcr.io/ucm-system/argus-runner-aisbench-perf:1.0.0
 
@@ -1597,6 +1600,7 @@ placeholder: |
 | `on_failure` | 是 | `continue` / `abort_task`；Manifest 只能取更严格者（§7.3） |
 | `entry` | 是 | **exec form 数组**（如 `["/runner/run.sh"]`，允许含解释器），平台 exec 该数组、不经 shell、不追加 argv；文件名不限（§5.2） |
 | `input_format` | 是 | `jsonl`（默认）/ `yaml` / `text`；决定平台校验深度与输入文件名（§5.4） |
+| `input_view` | 否 | 仅 `input_format: yaml` 可用：声明 Web 提交页为该 Runner 输入原文挂载哪种结构化视图（D-90）。白名单取值，当前只有 `uc-stack-v3`；空 / 缺省 = 不挂载（仍是纯原文编辑）。**只影响编辑方式**：不改变输入原文、不改变校验深度、平台不解析输入语义 |
 | `image` | 是 | 镜像引用（tag 或 digest 均可）；平台不解析 |
 | `resources` | 是 | 默认资源需求，可被 Manifest 提高不可降低；`shm`（可选）= /dev/shm 大小，memory-backed 卷（docker `--shm-size` 语义，缺省 K8s 默认 64Mi） |
 | `timeout_seconds` | 禁止 | **不设此字段**。跑多久是编排策略；runner 超时由平台配置 + `runners[].timeout_seconds` 覆盖（§6.6） |
@@ -1760,4 +1764,6 @@ placeholder: |
 | **D-87** | **产物目录去 Attempt 化、去数字序号化**：重新提交已经是新 Task，新 Task 不再生成 `attempts/<n>/` 与 `runners/<seq>/` 用户目录。落盘统一为 `input/<runner>/`、`runners/<runner>/`、`exports/<runner>.exports.env`、`deploy-state.json`；`<runner>` 为可读执行名 + 防碰撞短哈希，`seq` 仅保留作内部 API / DB 定位。zip 将 `result.*` 提升至包顶 `result/<runner>/`。旧 `attempts/<n>/...` 与 attempt 级端点只读兼容，UI 不显示 Attempt 或 `#seq` 标识 | §6.8、§8.1、views/02/03/04/05/06/07、impl/execution.md、impl/web-and-delivery.md、openapi.yaml |
 | **D-88** | **通用 Runner JSONL 输入采用原文 / 结构化双模式**（默认视图 = **原始 JSONL**，2026-12-05；结构化是可选切换，切换有解析护栏）：`input_format: jsonl` 的 `runners[].input` 在 Web 提交页由软换行原文编辑器或 `runner.yaml.parameters` 驱动的结构化表单编辑，提交始终是同一个原始字符串；Agent / CLI / API / Runner 不变，服务端 dry-run 与 D-67 类型/required 校验职责不变。结构化模式支持多记录且保序，`required: true` 字段默认显示、其余声明字段手动添加，object/array 仅提供通用 JSON 子编辑器；不自动注入 `default`，不解析范围/枚举/路径/跨字段等业务语义。未知字段、注释、空行、未编辑记录不得丢失，非法原文不得静默转换；无 `parameters` 时不猜测 required。新 Runner 无需改前端，不做 Runner 专属手写或嵌套业务表单 | §10.1、§11.2、§11.4、views/01、impl/web-and-delivery.md |
 | **D-89** | **部署 YAML 库（平台内建）**：现场每次部署都要手写 / 复制一整份 Genet values，平台无沉淀——Agent 每次提交必须内联整份 `deploy.input`，人也查不到"哪种模型 / 框架 / UCM / 机型跑过哪份 yaml"。新增 `deploy_yaml_entries` + `deploy_yaml_versions` 两张表与 7 个端点（views/07 §5.8）：① **yaml 原文对平台不透明**——只做语法级校验 + 100 KiB 上限（与 `deploy.input` 透传口径一致），语义归 Runner 与 Genet；② **版本追加式不可变**——只有追加端点，没有任何改写 / 删除版本的路径（"上次跑的是哪份 yaml"永远答得出来），每版带 `sha256`；③ **条目删除 = 归档**（软删，行与全部版本保留），`seq` 是稳定序号（创建时取 MAX+1，归档不重排、不复用）；④ **读 viewer+ / 写 operator+**（平台第一个 operator 可写的非 Task 资源），写操作与 `audit_log` 同事务；⑤ 元数据（模型 / 框架 / UCM / 机型）是自由文本，不做枚举字典；⑥ 与提交页的联动只做在 Web（页面带 entry/version 跳 `/submit` 预填），**服务端不记 provenance**；⑦ Agent 用 PAT 读原文即可直接当 `deploy.input`，不加 CLI 子命令 / MCP 工具（REST + 文档足够）。**不做**：版本 diff、恢复归档、raw 端点、游标分页（库是低频配置资源） | views/03 §3.1/§3.2/§4.6.1/§8、views/07 §2.3/§5.8、views/02 §1.2、impl/control-plane C-2.2、openapi.yaml、web/public/llms.txt |
+| **D-90** | **YAML runner 可声明结构化输入视图（`input_view`）+ 只读镜像目录**：Genet 在 uc-stack-v3 上线了 Stack 部署向导（角色列表图形化表单 + Registry 镜像选择器），而 Argus 的 `genet-deploy` 只能整份 values 原文手写，`runner.yaml` 里「写 values 的要点」只能靠说明文字传达。裁决：① **`runner.yaml` 新增可选 `input_view`**（仅 `input_format: yaml`，白名单取值，当前只有 `uc-stack-v3`；空 / 缺省 = 不挂载）——**由 Runner 声明**用哪种结构化视图，前端按声明挂载，平台不按 Runner 名硬编码（对 D-88「不做 Runner 专属手写或嵌套业务表单」开一个**声明式**例外：例外的是"视图由 Runner 声明"这件事，不是"平台理解 values 语义"）；② **提交契约不变**——仍是同一个 `deploy.input` / `runners[].input` 原始字符串，Agent / CLI / API / Runner 与服务端 dry-run、D-67 校验职责均不变；平台仍只做 YAML 语法级校验，values 语义（`service.role`、`roles[].http.ports` 等）仍归 Runner 预检；③ **默认视图是原文 YAML**，结构化是可选切换，沿用 D-88 的解析护栏（原文解析失败 / 顶层不是映射 / `roles` 不是列表时禁止切入，不得静默转换）；④ **YAML 无损口径**：结构化编辑打在 YAML AST 上，**语义、注释、锚点 / alias、merge key、键序不得丢失**；与 jsonl 双模式的差别是**不保证字节级格式**（整份文档重序列化会重排缩进与引号），原文始终是唯一事实；⑤ **第一版视图范围**：角色列表（名称 / 镜像 / 规模 / `http.ports` / 资源 / 启动与文件 / 依赖）+ 方案关系（`service` / `gang` / `monitoring` / `environment.queue`）+ 通用字段树（增删键、类型切换、列表排序、删除 = 恢复继承、`null` 与删除区分）；其余字段一律留在字段树或原文；⑥ **只读镜像目录**（viewer+）：`GET /api/v1/images` 与 `GET /api/v1/images/tags` 代理 Harbor，凭据只进 argusd（env / K8s Secret），**不经浏览器、不进 `secrets` 表**；不可用（未配置 / 鉴权失败 / TLS / 不可达 / 上游错误）时**降级即数据**：200 + `available:false` + `reason`，前端退回手填。⑦ **指引来自 Runner 自己**：结构化视图不编造说明——`runner.yaml.description`（「写 values 的要点」）渲染成默认展开的「怎么填」面板，`runner.yaml.placeholder`（实测跑通的一份 values）解析成**示例值**（字段占位、资源键候选、「按示例补全这个角色」、工具栏「填入示例」）；工具栏另有「从部署 YAML 库选择」（D-89 条目 → 回填最新版本原文）。字段文案只解释语义、不给具体值；
+⑧ **提交前提示是非拦截的**：缺 `service.role` / 没有任何 `roles[].http.ports` / 缺 `environment.queue` / 角色缺镜像 / 启动命令指向的文件不存在 / compute 角色缺加速卡 —— 只提醒，不挡提交，语义校验仍归 Runner 预检与 Genet。**不做**：storage 七种卷来源 / affinity 选点 / leader-worker 差异 / 节点环境变量预览 / Genet 模板库与 dry-run 预览、平台侧 values 语义校验（拦截）、`enum_source` 扩展、镜像仓写操作与存在性校验 | §5.4、§10.1、§11.2、§11.4、§13.2、附录 C、views/01 §8、impl/web-and-delivery.md §4.1、openapi.yaml、GLOSSARY.md（端点目录条目随实现同步落到 views/07 §5） |
 

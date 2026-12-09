@@ -130,6 +130,7 @@ type Runner struct {
 	OnFailure    string     `json:"on_failure"`
 	Entry        []byte     `json:"entry"` // exec form 数组（jsonb）
 	InputFormat  string     `json:"input_format"`
+	InputView    *string    `json:"input_view,omitempty"` // YAML runner 的 Web 结构化视图声明（D-90）；空 = 不挂载
 	Image        string     `json:"image"`
 	Resources    []byte     `json:"resources"`
 	Concurrency  []byte     `json:"concurrency"`

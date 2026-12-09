@@ -7,6 +7,7 @@ import { toApiError } from '@/api/client'
 import type { ApiErrorBody, ModelListing, Runner, RunnerParameter, RunnerSpec, TaskManifest, ValidationIssue } from '@/api/types'
 import { RunnerDrawer } from '@/components/app/RunnerDrawer'
 import { DeployYamlInput } from '@/components/app/DeployYamlInput'
+import { DeployStackInput } from '@/components/app/DeployStackInput'
 import { RunnerParamForm, type ParamFieldCopy } from '@/components/app/RunnerParamForm'
 import { RunnerInputEditor, type RunnerInputMode } from '@/components/app/RunnerInputEditor'
 import { Badge, Tag } from '@/components/ui/badge'
@@ -1168,13 +1169,25 @@ export function SubmitPage() {
                 ) : (
                   <>
                 {deployIsYaml ? (
-                  <DeployYamlInput
-                    value={deployInput}
-                    onChange={setDeployInput}
-                    lintPos={lintPos}
-                    position={deployParse.pos}
-                    errorMessage={deployParse.error}
-                  />
+                  deployRunnerObj?.input_view === 'uc-stack-v3' ? (
+                    /* D-90：声明了结构化视图的 YAML runner —— 原文 / 结构化双模式（默认原文）。 */
+                    <DeployStackInput
+                      value={deployInput}
+                      onChange={setDeployInput}
+                      lintPos={lintPos}
+                      position={deployParse.pos}
+                      errorMessage={deployParse.error}
+                      runner={deployRunnerObj}
+                    />
+                  ) : (
+                    <DeployYamlInput
+                      value={deployInput}
+                      onChange={setDeployInput}
+                      lintPos={lintPos}
+                      position={deployParse.pos}
+                      errorMessage={deployParse.error}
+                    />
+                  )
                 ) : deployParamForm ? (
                   <>
                     {/* D-81：parameters 已声明 → 参数表单；enum_source: model_catalog 的参数出「下拉 + 自定义」 */}

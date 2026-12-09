@@ -32,6 +32,8 @@ import type {
   DryRunResult,
   ExecutionProfile,
   Identity,
+  ImageTags,
+  ImageTree,
   LogChunk,
   Meta,
   ModelListing,
@@ -374,6 +376,18 @@ export const realApi: Api = {
    */
   listModels(profile: string): Promise<ModelListing> {
     return request<ModelListing>(`/models${qs({ profile })}`)
+  },
+
+  /* ---------------------------------------------------------------- 镜像目录（D-90） */
+
+  /** `GET /images`：仓库树。`available:false` 不是错误，调用方据此退回手填。 */
+  listImages(keyword?: string, limit?: number): Promise<ImageTree> {
+    return request<ImageTree>(`/images${qs({ keyword, limit })}`)
+  },
+
+  /** `GET /images/tags`：某个镜像某一页的标签名（`next_page` 缺省 = 没有下一页）。 */
+  listImageTags(image: string, page?: number): Promise<ImageTags> {
+    return request<ImageTags>(`/images/tags${qs({ image, page })}`)
   },
 
   /* ---------------------------------------------------------------- 部署 YAML 库（D-89） */

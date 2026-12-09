@@ -41,6 +41,9 @@ func runnerToRecord(n *store.Runner) registry.Record {
 	rec.Spec.OnFailure = n.OnFailure
 	rec.Spec.InputFormat = n.InputFormat
 	rec.Spec.Image = n.Image
+	if n.InputView != nil {
+		rec.Spec.InputView = *n.InputView
+	}
 	if n.Placeholder != nil {
 		rec.Spec.Placeholder = *n.Placeholder
 	}
@@ -76,6 +79,10 @@ func recordToRunner(rec registry.Record) *store.Runner {
 	if rec.Spec.CleanRunner != "" {
 		clean := rec.Spec.CleanRunner
 		n.CleanRunner = &clean
+	}
+	if rec.Spec.InputView != "" {
+		view := rec.Spec.InputView
+		n.InputView = &view
 	}
 	if rec.Spec.Placeholder != "" {
 		ph := rec.Spec.Placeholder
