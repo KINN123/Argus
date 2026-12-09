@@ -1,5 +1,5 @@
 name: aisbench-acc
-version: 0.1.0
+version: 0.8.0
 display_name: AISBench 精度测试
 description: |
   用 AISBench（ais_bench）对一个已在线的 OpenAI 兼容服务做**精度评测**：逐个数据集跑
