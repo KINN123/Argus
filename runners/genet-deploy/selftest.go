@@ -89,9 +89,9 @@ func selfTest() error {
 			want: facts{ServicePresent: true, ServiceRole: "engine"},
 		},
 		{
-			name:    "多文档只取第一份（第二份的 service.role 不算）",
-			yaml:    "replicaCount: 1\n---\nservice:\n  role: second-doc\n",
-			want:    facts{},
+			name: "多文档只取第一份（第二份的 service.role 不算）",
+			yaml: "replicaCount: 1\n---\nservice:\n  role: second-doc\n",
+			want: facts{},
 		},
 		{
 			name:    "制表符缩进 → ok=false 回退启发式",
