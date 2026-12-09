@@ -1,0 +1,234 @@
+name: aisbench-acc
+version: 0.1.0
+display_name: AISBench 精度测试
+description: |
+  用 AISBench（ais_bench）对一个已在线的 OpenAI 兼容服务做**精度评测**：逐个数据集跑
+  generate/ppl，解析各场景得分，产出跨数据集可比的精度结果。迁移自旧平台
+  （Jenkins `K8s-AISBench-Test` + `TEST_TYPE=acc`），按 Argus 的 Runner 契约重写，
+  **不复用**仓库里已有的 aisbench-prefix / aisbench-sla 实现。
+
+  一次 Task 跑哪些数据集由输入文件给（`datasets` 数组，元素是 ais_bench 数据集配置名，
+  如 `gsm8k_gen_0_shot_cot_str`），逐个串行执行、每个数据集单独一份 ais_bench 输出目录。
+  与旧平台一致的口径：
+    - 数据集配置目录由**容器挂载**提供，默认 `/benchmark/ais_bench/datasets`
+      （对应旧流水线 `ais_bench_configs/datasets/**/*.py` 那一份 NFS 内容）；
+    - 被测地址、模型名、权重路径是公共参数（§5.4.1），由平台以
+      AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH 注入，**不进输入文件**；
+    - ais_bench 的模型配置**不改镜像里的文件**（旧实现用 sed 就地改，只读根文件系统下不可行）：
+      每个数据集在 `$AG_OUTPUT_DIR/acc_out/ds_<i>/` 下生成一份临时模型配置，用
+      `--config-dir` 交给 ais_bench，跑完作为产物留档可审计。
+
+  本 Runner 只回答「这套服务在各数据集上的精度分数是多少」，**不判定达标与否**——阈值由
+  下游消费 `metrics`（`unit=score`，`labels.dataset` 区分场景）自行比较。
+
+  相对旧实现的四处修正：
+   1. **数据集配置缺失提前报错**：ais_bench 找不到配置会在跑完模型加载后才失败，白烧一次
+      权重加载；现在预检配置目录并直接 `VALIDATION_ERROR`（退出码 2）。
+   2. **单数据集失败不吞整轮**：旧流水线任一数据集失败即整轮红、前面已得分的场景全部作废；
+      现在按 `on_failure: continue` 逐个跑，失败的数据集记进 `notes`，其余分数照常产出。
+   3. **分数从结构化产物解析**：旧实现靠人看日志；现在读 ais_bench 的 `results/*.json` /
+      汇总 CSV，解析不到的项写 `null` 并说明原因，**不编数**（不用默认哨兵值）。
+   4. **不做 Merge/Mongo 推送**：旧平台的 `--merge-ds` 与 Mongo 写入是平台侧职责；
+      Argus 的产物契约是 `AG_OUTPUT_DIR` 三选一（D-74），Runner 不向外写任何东西。
+
+role: test
+
+# 单个数据集失败不该终止整个 Task：其他数据集的精度分数仍然有效。
+# 只有 pre_check 角色才必须 abort_task（§7.3）。
+on_failure: continue
+
+entry: ["/runner/run.sh"]
+input_format: jsonl
+
+# 镜像由 CI 构建产出（runner.yml，tag = 本文件 version）。平台与任何运行环境都不 build（§6.2）。
+# 按 ais_bench 官方 ubuntu Dockerfile 的思路自打：python:3.10-slim（多架构）+ CPU torch
+# + pip `ais-bench-benchmark==3.1.20260630`。官方 ghcr 镜像是单架构 tag，过不了发版的
+# 双架构清单校验；而本 Runner 走 API 评测路径，不需要官方镜像里的 NPU/CANN 栈。
+image: ghcr.io/ucm-system/argus-runner-aisbench-acc:0.1.0
+
+resources:
+  cpu: "4"
+  memory: "8Gi"
+  shm: "8Gi"               # /dev/shm 大小（memory-backed 卷，docker --shm-size 语义；附录 C）
+  gpu: { resource: nvidia.com/gpu, count: 0 }
+
+# 精度测试不压满服务（并发由 batch_size 控制、请求按顺序发），但会持续占用该服务一段时间。
+# 按 §6.7：只有在外接模式下才真正约束——声明 false 允许与其他 Task 并行，
+# 代价是精度会话可能被邻居的流量影响（不影响分数，只影响耗时）。
+concurrency:
+  endpoint_exclusive: false
+
+# 数据集**由 Execution Profile 挂载**提供，路径是不透明字符串（§10.4）：Runner 不声明 mounts，
+# 因为把某个 Profile 的目录布局写死进契约等于禁止其他部署形态。约定容器内路径：
+#   aisbench datasets 配置目录：/benchmark/ais_bench/datasets（与旧平台一致，可被参数 datasets_dir 覆盖）
+#   model_path：走 AG_MODEL_PATH（D-63 统一共享挂载，如 /models/Qwen3-32B）
+mounts: []
+
+# 测试类 Runner 通常不产出下游 key（§5.12）。
+exports: []
+# 被测服务地址与模型名由平台以公共参数环境变量注入（§5.4.1）。
+consumes: [AG_SERVED_URL, AG_SERVED_MODEL_NAME]
+
+# 业务参数 schema（jsonl，§5.4）：平台只校验类型与 required 存在性；
+# 范围/枚举/跨字段语义归本 Runner。url / model_name / model_path 是公共参数（§5.4.1），
+# 走 AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH，**不进参数文件**。
+parameters:
+  - name: datasets
+    type: array
+    required: true
+    description: |
+      ais_bench 数据集配置名数组（元素为 string），如
+      `["gsm8k_gen_0_shot_cot_str","aime2024_gen"]`。名字对应数据集配置目录下的
+      `<名字>.py`（ais_bench 自己的查找规则）；本 Runner 逐个串行评测，结果用
+      `labels.dataset` 区分。**只接受非空字符串**，重复项会去重并记日志。
+    example: ["gsm8k_gen_0_shot_cot_str"]
+
+  - name: datasets_dir
+    type: string
+    required: false
+    default: /benchmark/ais_bench/datasets
+    description: |
+      ais_bench 数据集配置目录（容器内绝对路径）。默认值与旧平台一致：流水线把 NFS 上的
+      `aisbench_configs/datasets/**/*.py` 挂到这里。Runner 会预检该目录存在且含 `*.py`，
+      不满足直接 VALIDATION_ERROR（退出码 2），不会白烧一次权重加载。
+    example: /benchmark/ais_bench/datasets
+
+  - name: datasets_root
+    type: string
+    required: false
+    description: |
+      **数据集真实数据的根目录**（容器内绝对路径）。ais_bench 用环境变量
+      `AIS_BENCH_DATASETS_CACHE` 作前缀，再拼数据集配置里写的相对路径
+      （如 `ais_bench/datasets/gsm8k`），最终落到 `<datasets_root>/ais_bench/datasets/gsm8k`。
+      不设置时 ais_bench 会去 site-packages 里找，必然 FileExistsError。
+
+      留空则自动取 `datasets_dir` 的上一级（默认 `/benchmark/ais_bench/datasets` →
+      `/benchmark`），一般不用显式指定；只有当数据布局与配置目录不在同一父目录下时才需要填。
+    example: /benchmark
+
+  - name: max_out_len
+    type: integer
+    required: false
+    default: 1024
+    description: "最大输出长度（tokens），写入模型配置的 max_out_len。注意 max_out_len + 输入长度应小于服务的 max_model_len，否则会被服务端截断导致题目判错。"
+    example: 1024
+
+  - name: batch_size
+    type: integer
+    required: false
+    default: 64
+    description: "并发批大小，写入模型配置的 batch_size（精度测试不追求压满服务，宜取中小值）。"
+    example: 64
+
+  - name: num_prompts
+    type: integer
+    required: false
+    default: 0
+    description: "透传 ais_bench `--num-prompts`（限制数据集条数）。0（默认）= 不传该参数，跑完整数据集。"
+    example: 0
+
+  - name: num_warmups
+    type: integer
+    required: false
+    default: 0
+    description: "透传 ais_bench `--num-warmups`：正式发请求前先发多少条预热请求。旧平台固定 0（上游 FAQ：版本不支持该参数时需去掉）；本 Runner 默认也传 0，若镜像里的 ais_bench 不认该开关，把本项设为负数 -1 即可完全不传。"
+    example: 0
+
+  - name: request_rate
+    type: number
+    required: false
+    default: 0
+    description: "请求速率（req/s），写入模型配置的 request_rate。0 = 不留间隔（按 batch_size 突发）。"
+    example: 0
+
+  - name: temperature
+    type: number
+    required: false
+    default: 0
+    description: "采样温度，写入模型配置的 generation_kwargs.temperature。精度测试应为 0（贪心解码），否则分数不可复现。"
+    example: 0
+
+  - name: ignore_eos
+    type: boolean
+    required: false
+    default: false
+    description: "是否忽略 EOS 强制生成到 max_out_len（写入 generation_kwargs.ignore_eos）。**精度测试应保持 false**：截断会破坏推理链导致判错，只有旧平台的性能场景才设 true。"
+    example: false
+
+  - name: summarizer
+    type: string
+    required: false
+    default: example
+    description: "ais_bench 汇总器（`--summarizer`）。精度评测用 example（旧平台 acc 即此值）；性能场景用 default_perf。"
+    example: example
+
+  - name: merge_ds
+    type: boolean
+    required: false
+    default: false
+    description: "是否给 ais_bench 传 `--merge-ds`（多个数据集结果合并成一张表）。旧平台 acc 默认开启；Argus 里由平台按 `labels.dataset` 聚合，因此默认 false——只有确实需要 ais_bench 原生合并表时才打开。"
+    example: false
+
+  - name: work_path
+    type: string
+    required: false
+    default: /tmp/aisbench-ws
+    description: |
+      ais_bench 工作目录（可写）。平台 Job 的根文件系统只读，写不进镜像内的 /benchmark，
+      所以这里必须是 /tmp 或 $AG_OUTPUT_DIR 下的路径；run.sh 会预检可写性，不可写直接失败。
+    example: /tmp/aisbench-ws
+
+  - name: output_dir
+    type: string
+    required: false
+    default: ""
+    description: "ais_bench 输出根目录（可写）。留空（默认）= `$AG_OUTPUT_DIR/acc_out/ais_bench_outputs`，产物随 Task 收集。"
+    example: ""
+
+  - name: run_timeout
+    type: integer
+    required: false
+    default: 0
+    description: "**单个数据集**的超时秒数。0（默认）= 不限。超时按进程组终止并记为该数据集失败（其余数据集继续）。"
+    example: 0
+
+  - name: aisbench_cmd
+    type: string
+    required: false
+    default: ais_bench
+    description: "ais_bench 可执行命令（按 shell 解析，可带解释器），用于离线冒烟替换成桩程序。默认 `ais_bench`。"
+    example: ais_bench
+
+  - name: aisbench_extra_args
+    type: string
+    required: false
+    default: ""
+    description: "追加到每个数据集 ais_bench 命令末尾的原始参数串（按 shell 解析）。默认空；用于透传本 Runner 未建模的 ais_bench 开关。"
+    example: ""
+
+  - name: no_stream
+    type: boolean
+    required: false
+    default: false
+    description: "true 时不把 ais_bench 输出实时打到 stdout（仍完整落盘 `logs/acc.log`）。默认 false；长跑日志量大时建议 true——平台日志框只装 stdout（§5.2）。"
+    example: false
+
+# 运行期读取的环境变量（§12.4）：只声明，不绑定。凭据只走环境变量，不进参数文件、不进 argv。
+env:
+  ENDPOINT_API_KEY:
+    required: false
+    secret: true
+    description: "Bearer token，用于目标服务鉴权。只经环境变量注入：run.sh 不把它拼进 argv（容器里 `ps` 看不到），生成的模型配置写的是读该变量的表达式（明文不落盘），日志里只出现 `api_key=<redacted>`。不提供则按无鉴权评测。"
+
+# placeholder 必须与 input_format 同格式（D-67）：jsonl = 单行完整 JSON 对象。
+# 这是复制进 UI 就能直接提交的**可运行**示例（对应旧平台 acc 的默认参数）。
+#
+# 已按集群实测校准（ais_bench 3.1.20260630 / Qwen3-8B / gsm8k 1319 题）：
+#   * num_prompts=200 只是示例值——留 0（默认）会跑完整 1319 题、约 5 分钟；
+#     想先看链路通不通就留 200，正式评测再改回 0；
+#   * max_out_len=1024 + 题目长度要小于服务端 max_model_len（qwen 是 32768），
+#     否则会被截断导致判错；
+#   * ignore_eos 必须 false：截断推理链会让分数不可复现。
+# 公共参数（AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH）由平台注入，
+# **不写进这里**——漏了 AG_MODEL_PATH 会以退出码 2 + VALIDATION_ERROR 报错。
+placeholder: '{"datasets":["gsm8k_gen_0_shot_cot_str"],"max_out_len":1024,"batch_size":64,"num_prompts":200,"request_rate":0,"temperature":0,"ignore_eos":false,"summarizer":"example"}'
