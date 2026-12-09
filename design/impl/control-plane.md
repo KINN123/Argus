@@ -643,7 +643,7 @@ deploy / clean 不可被用户引用或手动添加：`runners[].runner` 命中 
 **C-5.3.2 deploy-state.json 的平台侧读取与归档**
 
 - **读取**：controller 在 service-deploy `RUNNING` 期间周期（≈30s）读取其输出目录的 `deploy-state.json`（产物直落 NFS，无需进容器）；runner 每 ≈30s 原子改写（temp + rename），平台读到的是任意完整快照，解析失败不判失败、下轮重读。
-- **归档**：每次成功读取同步一份到 `deploy-state.json`（`attempts.deploy_state_ref`）；runner 终态后做最后一份归档。UI 的部署状态卡（`phase` / 水位 / 已等待时长 / Pod 清单）与 `deploy.state_changed` 事件都以该副本为数据源。
+- **归档**：每次成功读取同步一份到 `deploy-state.json`（`attempts.deploy_state_ref`）；runner 终态后做最后一份归档。UI 的部署状态卡（`phase` / 水位 / 已等待时长 / Pod 清单）与 `deploy.state_changed` 事件都以该副本为数据源。**归档副本无条件落盘**（`/deploy` 的 `pods[]` 与 `/deploy/logs` 的证据都读它），`tasks.deploy` 的摘要增量则经 `deploystate.Parse` + `Project` 投影后合并——结构校验不过的快照只落副本、不合并，下轮重读（§9.5）；投影的 `failure` 与 runner 记录落库共用 `deploystate.FailureFromState` 同一套口径（`detail.reason` + 附录 D 的 `retryable`），`namespace` / `release_name` 随快照刷新，提交冻结键（runner / version / input / spec_digest）不输出（03 §4.4）。
 - **归责文案**：`queued / accepted / deploying` 的切分是 runner 的启发式（Genet 无受理事件），UI 与排障手册标注"平台侧推断"（E-9 R3）。
 - **部署排队可见性（D-46）**：水位有、位次无；`deploy-state.json` 不含位次字段。
 - **`internal/genet` 适配层瘦化为 `internal/deploystate`**：deploy-state.json 的结构校验 + 归档 + 投影，**不再有任何 Genet HTTP 客户端**（v1 的 `ports.Deployer` Start/Poll/Cancel 取消）。genet-local（假 Genet）保留为本地联调后端，由 service-deploy runner 通过 env 指向（E-9.7）。

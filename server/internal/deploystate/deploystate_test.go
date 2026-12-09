@@ -235,18 +235,60 @@ func TestProject(t *testing.T) {
 			t.Errorf("Genet 原文必须保留（D-47），got %+v", doc.Failure)
 		}
 	})
+	// 归档副本与 runner 记录落库必须同一套口径（#253 家族：此前归档侧 reason 丢失、
+	// retryable 恒 false，两边各说一套）。
+	t.Run("failure 与 FailureFromState 同源", func(t *testing.T) {
+		for name, raw := range map[string][]byte{
+			"blocked":         fixtures.Blocked(),
+			"blocked_timeout": fixtures.BlockedTimeout(),
+			"call_failed":     fixtures.CallFailed(),
+		} {
+			s, err := Parse(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := FailureFromState(s)
+			got := s.Project("").Failure
+			if want == nil || got == nil {
+				t.Fatalf("%s: failure 缺失（want=%+v got=%+v）", name, want, got)
+			}
+			if got.Code != want.Code || got.Retryable != want.Retryable || got.Message != want.Message {
+				t.Errorf("%s: 归档与落库口径不一致：got %+v want %+v", name, got, want)
+			}
+			if got.Detail["reason"] != want.Detail["reason"] || got.Detail["deploy_phase"] != want.Detail["deploy_phase"] {
+				t.Errorf("%s: detail 不一致：got %+v want %+v", name, got.Detail, want.Detail)
+			}
+		}
+	})
+	// phase=blocked 但 runner 没来得及写 failure → 归档副本也要带归类（与落库一致）。
+	t.Run("blocked 无 failure 也归类", func(t *testing.T) {
+		s, err := Parse([]byte(`{"phase":"blocked","reason":"release failed"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc := s.Project("")
+		if doc.Failure == nil || doc.Failure.Code != domain.CodeDeployBlocked || !doc.Failure.Retryable {
+			t.Fatalf("应归 DEPLOY_BLOCKED（可重试），得到 %+v", doc.Failure)
+		}
+	})
 }
 
 // TestProjectDoesNotTouchFrozenKeys 是防御性断言：投影结果只含 deploy-state
-// 承载的键——冻结键（release_name/runner/version/input/…）由 store 侧 jsonb `||` 保护，
-// 这里保证 Project 不输出它们（否则会误导调用方做整段覆盖）。
+// 承载的键——**提交冻结键**（runner / version / input / spec_digest）由 store 侧
+// jsonb `||` 保护，这里保证 Project 不输出它们（否则会误导调用方做整段覆盖）。
+// release_name / namespace 例外：它们是 **runner 报告的定位键**——release_name 逐
+// attempt 派生（D-44），namespace 由 Genet API Key 绑定、提交时平台并不知道，
+// 必须随快照刷新（observe 的 owned_by 归属与 UI 都读它）。
 func TestProjectDoesNotTouchFrozenKeys(t *testing.T) {
 	s, err := Parse(fixtures.Ready())
 	if err != nil {
 		t.Fatal(err)
 	}
 	doc := s.Project("attempts/1/deploy-state.json")
-	if doc.ReleaseName != "" || doc.Runner != "" || doc.Version != "" || doc.Input != "" || doc.SpecDigest != "" {
+	if doc.Runner != "" || doc.Version != "" || doc.Input != "" || doc.SpecDigest != "" {
 		t.Errorf("projection must not carry frozen keys: %+v", doc)
+	}
+	if doc.ReleaseName != s.ReleaseName || doc.Namespace != s.Namespace {
+		t.Errorf("定位键必须随快照刷新：release_name=%q namespace=%q", doc.ReleaseName, doc.Namespace)
 	}
 }

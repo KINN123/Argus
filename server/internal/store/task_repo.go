@@ -281,6 +281,19 @@ func (r *TaskRepo) SetDeploy(ctx context.Context, tx pgx.Tx, id string, deploy [
 	return nil
 }
 
+// ClearDeployFailure 删掉 tasks.deploy 里的 failure 键（SetDeploy 的 jsonb `||` 只能加/覆盖，
+// 清不掉 omitempty 的旧值）。
+func (r *TaskRepo) ClearDeployFailure(ctx context.Context, tx pgx.Tx, id string) error {
+	_, err := r.s.db(tx).Exec(ctx, `
+		UPDATE tasks
+		   SET deploy = COALESCE(deploy, '{}'::jsonb) - 'failure'
+		 WHERE id = $1`, id)
+	if err != nil {
+		return fmt.Errorf("store: clear deploy failure %s: %w", id, err)
+	}
+	return nil
+}
+
 // RunnerCounts 是 Task 的 runner 状态聚合（前端列表与看板用）。
 //
 // 口径：pending 含 queued；running 含 preparing；failed 含 canceled；skipped 单独一档。

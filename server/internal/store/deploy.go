@@ -34,6 +34,14 @@ func (s *Store) RecordDeployState(ctx context.Context, taskID string, attemptNo 
 		if err := s.Tasks.SetDeploy(ctx, tx, taskID, raw); err != nil {
 			return fmt.Errorf("store: record deploy %s: %w", taskID, err)
 		}
+		// SetDeploy 是 jsonb `||`（顶层合并），而 DeployDoc.Failure 是 omitempty——
+		// 新快照没有 failure 时旧值会**永久留下**（短暂 blocked 后恢复 ready 的部署会一直挂着
+		// DEPLOY_BLOCKED）。所以显式删键：这一轮快照没报失败，就当它没失败。
+		if snap.Failure == nil {
+			if err := s.Tasks.ClearDeployFailure(ctx, tx, taskID); err != nil {
+				return fmt.Errorf("store: record deploy %s: clear failure: %w", taskID, err)
+			}
+		}
 		if err := s.Attempts.SetRefs(ctx, tx, taskID, attemptNo, "", "", deployStateRef); err != nil {
 			return fmt.Errorf("store: record deploy %s: set deploy_state_ref: %w", taskID, err)
 		}

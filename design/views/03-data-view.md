@@ -615,6 +615,16 @@ v2 里平台**不再直连 Genet**（D-70）：部署动作由内置 service-dep
 > 卸载收口（v1 `deploy.uninstall`）由 service-clean runner 承载：clean 失败**不改 Task 终态**，只记
 > `cleanup_failed` 事件 + `CLEANUP_FAILED`，并进 §9.3 重放清单；`deploy-state.json` 副本与 exports 落档是重放的输入。
 
+> **归档与投影的实现口径**（C-5.3.2）：归档副本（`deploy_state_ref` 指向的文件）**无条件先落盘**——
+> `/deploy` 的 `pods[]` 与 `/deploy/logs` 的证据都读它；DB 摘要则经 `deploystate.Parse`（五值 phase 枚举
+> + 字段校验）+ `DeployState.Project` 投影后按 jsonb `||` 增量合并，**结构校验不过的快照不合并、
+> 下轮重读**（§9.5：坏文件不判 runner 失败）。投影侧三条约束：① `failure` 与 runner 记录落库
+> **同一套口径**（`deploystate.FailureFromState`：code 取 `FailureCode()`、`retryable` 取附录 D 码级默认、
+> `detail.reason` 保留归类 token）——归档副本与 `task_runners.error` 不得各说一套；
+> ② `namespace` / `release_name` 是 **runner 报告的定位键**，随快照刷新（release_name 逐 attempt 派生，
+> 提交时冻结的只是 attempt 1 的值；namespace 由 Genet API Key 绑定、提交时平台未知）；
+> ③ 提交冻结键（`runner` / `version` / `input` / `spec_digest`）投影**不输出**，不会被快照冲掉。
+
 > §4.2 的 `tasks.resolved.precheck.injected` 判据不受本节影响：`precheck.injected` 表示"平台是否注入了 pre_check runner"，与部署无关。
 
 ### 4.5 attempt 与重试（v2，取代 `retry_policy`）
