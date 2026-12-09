@@ -1,5 +1,5 @@
 name: mock-deploy
-version: 1.2.6
+version: 1.2.8
 display_name: Mock 服务接入（内置）
 description: |
   内置 deploy Runner（D-80）：`exist-deploy` 的**预设条目**——同一镜像、同一实现，
@@ -27,6 +27,7 @@ description: |
   **恢复独立镜像**（D-85 用户裁决：解除 D-80「同镜像」约束——mock 仅仅只是预填，
   不该与通用 runner 版本互相绑架）。逻辑拷贝自 exist-deploy@1.0.3 按预设裁剪
   （无 --list-models 模式），独立版本线：exist-deploy 升级不再牵动本 Runner 重发。
+  1.2.7 资源清理：去掉装饰性 shm 声明（shell+curl 不用共享内存，tmpfs 用量反而计入容器内存 limit）。
 
 role: deploy                    # 仅内置：用户目录声明 role: deploy 一律拒绝注册（§5.1）
 on_failure: abort_task          # 内置 deploy 必须声明（§7.3 / 注册校验强制）
@@ -36,12 +37,11 @@ input_format: jsonl             # 空输入合法：全部走 env 缺省
 
 # 独立镜像（1.2.5 起解除 D-80「同镜像」约束，D-85）：CI 由 runner.yml 按
 # runner.yaml.version 自动构建发布；本地联调 tag：build-push.ps1 -Component runner:mock-deploy。
-image: ghcr.io/ucm-system/argus-runner-mock-deploy:1.2.6
+image: ghcr.io/ucm-system/argus-runner-mock-deploy:1.2.8
 
 resources:
   cpu: "100m"
   memory: "64Mi"
-  shm: "8Gi"               # /dev/shm 大小（memory-backed 卷，docker --shm-size 语义；附录 C）
   gpu: { resource: nvidia.com/gpu, count: 0 }
 
 concurrency:

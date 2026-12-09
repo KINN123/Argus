@@ -55,7 +55,7 @@
 # =============================================================================
 set -uo pipefail   # 不用 -e：任何一步失败也要把 result.json 写出来（§5.9）
 
-VERSION="0.8.2"
+VERSION="0.8.3"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 LOG_DIR="${OUT}/logs"
 RAW_DIR="${OUT}/raw"

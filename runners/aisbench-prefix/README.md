@@ -56,6 +56,28 @@ JSONL 的每一行是一个**独立实验组**：各组有自己的负载口径�
 - 端点抓不到/没有对应计数器时渲染 `—`，不记 0（`external_prefix_cache_*` 多数 vLLM 没有）。
 - 离线冒烟有两个端点用例：`tests/smoke.sh` 的 A1.5（两个 mock 服务，stub 同时往两边推流量）。
 
+## ⚠️ 内存按数据集规模给（长上下文会 OOMKilled）
+
+`runner.yaml` 的 `memory` 是容器硬顶（requests=limits 同值，Guaranteed QoS）。ais_bench 在
+**进程内** tokenize 整个数据集：Python `list[int]` ≈36B/token、原文 ≈4B/token，多进程分发再
+放大；镜像基线（torch + transformers + tokenizer）约 1.5Gi。
+
+**经验公式**：`memory ≥ 1.5Gi + input_len × data_num × 150B`
+
+多组实验按**最大的那组**估（数据集逐组生成、生成完即压测，峰值取最大组；`seed_per_point`
+关闭、各组复用同一份数据集时按 Σ 各组累加）。示例 placeholder 的 `input_len:131072 ×
+data_num:128` 一组就有约 1700 万 token（≈3.9Gi 峰值）——0.2.9 起 memory 从 4Gi 提到 8Gi，
+旧 4Gi 配置按公式会顶到 4Gi 上限（实测 OOM 证据目前只有 aisbench-sla）。
+
+内存不足的**现场特征**（真机实证）：某组日志里 `Task [...]` 之后一行 `Killed`（SIGKILL），
+主进程继续走完并打印 `Inference tasks completed`，汇总器随后报
+`SUMM-FILE-001 can't find detail perf data file`——表象是「该组汇总失败 / 指标无数据」，根因
+是**压测端容器 OOM**，与被测服务无关，调大 runner resources 才有效。
+
+注意 `resources.shm` 不是「额外内存」：它是 memory-backed 卷（tmpfs），用量**计入容器内存
+limit**（不进 requests/limits）。本 Runner 声明 2Gi 供 DataLoader/多进程 IPC 用；缺内存时调
+`memory`，不是调 `shm`。
+
 ## 目录结构
 
 ```text
@@ -565,3 +587,5 @@ input: {"concurrency":[2,4],"input_len":256,"output_len":16,"data_num":16,
 
 > 冒烟证明的是**链路与产物形态**（参数映射、退出码、seed、清理、零泄漏、schema），
 > 不是任何真实模型的性能数字——假 tokenizer 逐字符分词、假 ais_bench 用确定性公式打表。
+
+> **shm 不足时的现象是 SIGBUS，不是 OOMKilled**：`/dev/shm` 是 memory-backed 卷，写满时 mmap 写入会直接 SIGBUS（进程崩在共享内存写入处），而**不会**被 cgroup OOM killer 杀掉——两者在 `kubectl describe pod` 里的表现完全不同。排查 DataLoader / 多进程 IPC 崩溃时先看这个。

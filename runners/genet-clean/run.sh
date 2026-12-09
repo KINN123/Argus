@@ -29,7 +29,7 @@
 # =============================================================================
 set -euo pipefail
 
-VERSION="1.0.4"
+VERSION="1.0.6"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 mkdir -p "${OUT}/logs" "${OUT}/raw" 2>/dev/null || { echo "无法创建输出目录 ${OUT}" >&2; exit 2; }
 

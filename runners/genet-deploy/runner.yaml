@@ -1,5 +1,5 @@
 name: genet-deploy
-version: 1.0.6
+version: 1.0.8
 display_name: Genet 服务部署（内置）
 description: |
   内置 deploy Runner：读取 Genet 部署描述（params.yaml，语义原样透传，平台不解析），
@@ -9,6 +9,9 @@ description: |
   导出 AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH / AG_DEPLOY_REF 四件套。
   失败在 deploy-state.json 写明归类（DEPLOY_BLOCKED / DEPLOY_FAILED）后按退出码表达（§9.3）。
   平台只读 deploy-state.json 与 exports，不直连 Genet（D-70）。
+
+  1.0.7 资源微调：memory 256Mi→512Mi（helm 渲染大 values/chart 有内存尖峰，256Mi 偏紧）；
+  去掉装饰性 shm 声明（shell/helm/kubectl 不用共享内存，tmpfs 用量反而计入容器内存 limit）。
 
   1.0.6 values 预检（issue #244）：stack 缺 service.role、roles 无任何 ports 在 POST 前直接拒绝（此前表现为「Pod 全 Ready、release deployed、endpoint 永远 pending」空转到 72h 超窗）。预检由内置 `values-check`（Go YAML 子集解析器，多阶段构建编译进镜像，纯标准库零第三方依赖；构建期跑 --self-test 自检）做精确解析，解析不了的形态回退行级启发式；轮询期 deployed 但 endpoint 持续 pending 超 10 分钟开始节流告警；podsPerInstance>1 共端口与 engine/prefill/decode 未声明 Ascend910 打 WARN。
 
@@ -21,12 +24,11 @@ input_format: yaml              # 部署描述原文落盘 params.yaml；平台�
 
 # 镜像由 CI 构建产出（build/Dockerfile 与 README 构建节；§6.2）。平台不 build、不解析形态（§5.6）。
 # 本地联调 tag：argus-service-deploy:dev（见 run-local.sh）。
-image: ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.6
+image: ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.8
 
 resources:
   cpu: "1"                      # 只调 Genet OpenAPI 轮询，不消耗加速卡
-  memory: "256Mi"
-  shm: "8Gi"               # /dev/shm 大小（memory-backed 卷，docker --shm-size 语义；附录 C）
+  memory: "512Mi"               # helm 渲染大 values/chart 有内存尖峰；shell/helm 不用共享内存，不声明 shm
   gpu: { resource: nvidia.com/gpu, count: 0 }
 
 # deploy 阶段被测服务尚不存在，无从独占（§6.7；endpoint_exclusive 仅外接模式有效）。

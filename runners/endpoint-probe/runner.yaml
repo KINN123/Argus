@@ -1,5 +1,5 @@
 name: endpoint-probe
-version: 1.0.5
+version: 1.0.7
 display_name: 服务就绪探测
 description: |
   对已部署的 LLM 服务执行生成型探活：POST <url>/chat/completions，max_tokens=1、stream=true，
@@ -8,6 +8,7 @@ description: |
   输入要点：url / model_name 不在输入文件里——由平台以 AG_SERVED_URL / AG_SERVED_MODEL_NAME
   注入；探活路径由本 Runner 自行拼 /chat/completions 与 /models，不单独暴露 path 参数。
   1.0.3 起 placeholder 收敛为单行合法 JSONL（跨行美化 JSON 复制/填示例即报行号错误，D-67）。
+  1.0.6 资源清理：去掉装饰性 shm 声明（shell+curl+jq 不用共享内存，tmpfs 用量反而计入容器内存 limit）。
 
 role: pre_check
 
@@ -26,12 +27,11 @@ post_run: /runner/post_run.sh
 
 # 镜像由 CI 构建产出（见 build/Dockerfile 与 README 的构建节）。平台与任何运行环境都不 build（§6.2）。
 # 镜像引用形态不限（tag / digest 都行）：平台原样交给 K8s，不做解析也不强制钉版本（§5.6）。
-image: ghcr.io/ucm-system/argus-runner-endpoint-probe:1.0.5
+image: ghcr.io/ucm-system/argus-runner-endpoint-probe:1.0.7
 
 resources:
   cpu: "1"
   memory: "256Mi"
-  shm: "8Gi"               # /dev/shm 大小（memory-backed 卷，docker --shm-size 语义；附录 C）
   gpu: { resource: nvidia.com/gpu, count: 0 }
 
 # 必须独占该服务（§6.7）：

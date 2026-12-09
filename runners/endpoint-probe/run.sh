@@ -31,7 +31,7 @@
 # =============================================================================
 set -uo pipefail   # 不用 -e：探测失败也要把 result.json 写出来（本 Runner 的产物选择，D-74/§5.9）
 
-VERSION="1.0.0"
+VERSION="1.0.7"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 mkdir -p "${OUT}/logs" "${OUT}/raw" 2>/dev/null || { echo "无法创建 ${OUT}" >&2; exit 2; }
 
