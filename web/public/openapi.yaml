@@ -4372,7 +4372,7 @@ components:
             （可读布局在 Task 根目录，旧 attempt 在 `attempts/<n>/`）。
         deploy_timeout_seconds:
           type: integer
-          description: 部署总窗口（Profile `deploy_timeout_seconds` 覆盖，默认 72h；超窗判该 runner 失败 `DEPLOY_BLOCKED(detail.reason=timeout)`，§7.4、§12.7）
+          description: 部署总窗口（平台侧由 `AG_DEPLOY_TIMEOUT` 统一配置，默认 72h；本字段目前**只读**、不覆盖平台配置——超窗判该 runner 失败 `DEPLOY_BLOCKED(detail.reason=timeout)`，§7.4、§12.7）
           example: 259200
 
     DeployPod:

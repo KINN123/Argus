@@ -123,6 +123,11 @@ type Config struct {
 	// 只用于 RUNNER_TIMEOUT 的 Failure.detail.platform_max_seconds（#160：让用户看到
 	// 「到点的时限」与「平台上界」两个数，分清是自己设的还是平台默认的）。
 	RunnerTimeoutMax time.Duration
+	// DeployTimeout 是**部署总窗口**（AG_DEPLOY_TIMEOUT 投影，默认 72h，K-6）：
+	// role=deploy 的执行记录到期时限、deploy Job 的 activeDeadlineSeconds 与注入 runner 的
+	// AG_DEPLOY_TIMEOUT 都取它——deploy 行的 timeout_seconds 受列 CHECK 限制只能 ≤24h，
+	// 部署窗口不占本列（03 §4.2）。≤0 时退回该行冻结的 timeout_seconds（兼容未接线的装配）。
+	DeployTimeout time.Duration
 }
 
 func (c Config) withDefaults() Config {
@@ -634,6 +639,14 @@ func (s *Scheduler) JobFinished(ctx context.Context, o ports.JobOutcome) error {
 		//     ——executor 在两处以 INTERNAL_ERROR 前缀开头（messageFor / reasonCodeFromPods），
 		//     带着那道闸门会把 runner 自报的码丢掉，等于收窄 #236。
 		//  4. 兜底：outcome 相位归因（failureFromOutcome）。
+		// role=deploy 且 K8s 判定是 deadline 杀掉：Job 的 activeDeadlineSeconds 到点时容器被
+		// SIGKILL，observe.go 看到的是 phase=failed / K8sReason=DeadlineExceeded，轮不到下面的
+		// phase=="timeout" 分支——先按快照收口成部署超窗。
+		if rr.Role == domain.RoleDeploy && o.K8sReason == "DeadlineExceeded" {
+			if f := s.deployTimeoutFailure(rr, "executor"); f != nil {
+				return s.finishFailed(ctx, k, *f, exitCode)
+			}
+		}
 		if o.K8sReason == "" {
 			if o.Phase == "timeout" {
 				if f := s.deployTimeoutFailure(rr, "executor"); f != nil {
@@ -643,6 +656,13 @@ func (s *Scheduler) JobFinished(ctx context.Context, o ports.JobOutcome) error {
 				dir := s.runnerDir(k.TaskID, k.AttemptNo, k.Seq, artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name))
 				if f := s.validator.ClassifyRunnerFailure(ctx, k, rr.Role, dir, o.ExitCode); f != nil {
 					return s.finishFailed(ctx, k, *f, exitCode)
+				}
+				// 产物里没有自报失败、部署也没做完：平台侧终止（Job deadline / Pod 被杀）——
+				// 按部署超窗收口，而不是 RUNNER_NONZERO_EXIT（不可重试 → Task failed）。
+				if rr.Role == domain.RoleDeploy {
+					if f := s.deployTimeoutFailure(rr, "executor"); f != nil {
+						return s.finishFailed(ctx, k, *f, exitCode)
+					}
 				}
 			}
 		}
@@ -854,7 +874,8 @@ func (s *Scheduler) failureFromOutcome(rr *store.RunnerRun, o ports.JobOutcome) 
 //
 // 只对 role=deploy 生效；快照缺失 / 解析失败 / 快照已 ready（部署其实成了、只是 runner
 // 没来得及退出）一律返回 nil，调用方照旧落 RUNNER_TIMEOUT。source 标明是谁判的超窗
-// （watchdog 权威判定 / executor 侧 Job deadline 兜底），timeout_seconds 带冻结时限。
+// （watchdog 权威判定 / executor 侧 Job deadline 兜底）；timeout_seconds 是**实际到点的
+// 窗口**（部署总窗口），runner_timeout_seconds 是该行冻结的时限（受列 CHECK ≤24h）。
 func (s *Scheduler) deployTimeoutFailure(rr *store.RunnerRun, source string) *domain.Failure {
 	if rr == nil || rr.Role != domain.RoleDeploy || s.cfg.StorageRoot == "" {
 		return nil
@@ -872,12 +893,26 @@ func (s *Scheduler) deployTimeoutFailure(rr *store.RunnerRun, source string) *do
 	if f == nil {
 		return nil
 	}
+	window := s.deployWindowSeconds()
+	if window <= 0 {
+		window = rr.TimeoutSeconds // 未接线部署窗口：退回行冻结时限
+	}
 	f.Detail["source"] = source
-	f.Detail["timeout_seconds"] = rr.TimeoutSeconds
+	f.Detail["timeout_seconds"] = window
+	f.Detail["runner_timeout_seconds"] = rr.TimeoutSeconds
 	f.Detail["task_id"] = rr.TaskID
 	f.Detail["attempt_no"] = rr.AttemptNo
 	f.Detail["seq"] = rr.Seq
 	return f
+}
+
+// deployWindowSeconds 返回部署总窗口（AG_DEPLOY_TIMEOUT 投影，秒）；未接线（≤0）返回 0，
+// 调用方退回该行冻结的 timeout_seconds。
+func (s *Scheduler) deployWindowSeconds() int {
+	if s.cfg.DeployTimeout <= 0 {
+		return 0
+	}
+	return int(s.cfg.DeployTimeout / time.Second)
 }
 
 func (s *Scheduler) finishAt(o ports.JobOutcome) time.Time {
@@ -892,15 +927,17 @@ func (s *Scheduler) finishAt(o ports.JobOutcome) time.Time {
 // WatchdogOnce 扫描超时的活跃执行记录：先落库终态（RUNNER_TIMEOUT），再异步删 Job。
 // 权威判定在平台（Job 侧 activeDeadlineSeconds 只是兜底）。
 func (s *Scheduler) WatchdogOnce(ctx context.Context) error {
-	expired, err := s.st.RunnerRuns.ExpiredRunnerRuns(ctx, nil, s.now())
+	expired, err := s.st.RunnerRuns.ExpiredRunnerRuns(ctx, nil, s.now(), s.deployWindowSeconds())
 	if err != nil {
 		return fmt.Errorf("orchestrator: expired runner runs: %w", err)
 	}
 	for _, e := range expired {
-		f := s.timeoutFailure(e.TimeoutSeconds, "watchdog")
+		// 到点的时限用**本次判定实际用的**那个：deploy 行是部署总窗口（AG_DEPLOY_TIMEOUT，
+		// 默认 72h），其余是该行冻结的 timeout_seconds。
+		f := s.timeoutFailure(e.EffectiveTimeoutSeconds, "watchdog")
 		f.Detail["runner_seq"] = e.Key.Seq
 		// 部署超窗按 design 归类 DEPLOY_BLOCKED(reason=timeout)，不是 RUNNER_TIMEOUT
-		//（execution.md §9.3「超窗」；ExpiredRunnerRun 不带 role，按 key 补取执行行）。
+		//（execution.md §9.3「超窗」；按 key 补取执行行才能读到产物目录里的快照）。
 		if rr, err := s.st.RunnerRuns.Get(ctx, nil, e.Key); err == nil {
 			if df := s.deployTimeoutFailure(rr, "watchdog"); df != nil {
 				// 只把**归类**换成部署超窗；#160 契约里的字段（timeout_seconds /
@@ -970,9 +1007,16 @@ func humanDuration(seconds int) string {
 // （先落库者胜），按幂等忽略。
 func (s *Scheduler) MarkStaleRunnerTimeout(ctx context.Context, taskID string, attemptNo, seq int) error {
 	k := domain.RunnerKey{TaskID: taskID, AttemptNo: attemptNo, Seq: seq}
+	// deploy 行按快照归类部署超窗（DEPLOY_BLOCKED → service_unavailable），
+	// 而不是 RUNNER_TIMEOUT → failed——否则 GC 兜底会把部署窗口的语义改掉。
+	if rr, err := s.st.RunnerRuns.Get(ctx, nil, k); err == nil {
+		if df := s.deployTimeoutFailure(rr, "gc"); df != nil {
+			return s.finishFailed(ctx, k, *df, nil)
+		}
+	}
 	return s.finishFailed(ctx, k, domain.Failure{
 		Code:      domain.CodeRunnerTimeout,
-		Message:   "runner job 卡死（运行中超过 GC 上限 25h），由 GC 修复为超时失败",
+		Message:   "runner job 卡死（运行中超过 GC 年龄上限），由 GC 修复为超时失败",
 		Retryable: true,
 		Detail:    map[string]any{"runner_seq": seq, "source": "gc"},
 	}, nil)

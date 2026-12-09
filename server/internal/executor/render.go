@@ -94,6 +94,10 @@ const (
 	maxJobNameLen = 63
 	// maxTimeoutSeconds 是渲染期允许的最大超时（§12.7）。
 	maxTimeoutSeconds = 86400
+	// maxDeployTimeoutSeconds 是 role=deploy 的渲染上限：部署总窗口（AG_DEPLOY_TIMEOUT，
+	// 默认 72h，配置允许到 168h=7d，见 config.go 的范围校验）不占 task_runners.timeout_seconds
+	// 的 24h 上限，所以 deploy Job 的 activeDeadlineSeconds 可以更长（K-6）。
+	maxDeployTimeoutSeconds = 604800
 	// DefaultTZ 是强制注入的时区（§2.2）。
 	DefaultTZ = "Asia/Shanghai"
 	// DefaultStoragePVC 是产物 PVC 名（D-41：testplane-storage → argus-storage）。
@@ -338,6 +342,15 @@ func SpecHash(job *batchv1.Job) (string, error) {
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
+// maxTimeoutFor 返回该角色的渲染期超时上限：role=deploy 走部署总窗口上界
+// （AG_DEPLOY_TIMEOUT 最大 7d，K-6），其余角色仍是 §12.7 的 24h。
+func maxTimeoutFor(role string) int {
+	if role == domain.RoleDeploy {
+		return maxDeployTimeoutSeconds
+	}
+	return maxTimeoutSeconds
+}
+
 func validateSpec(spec ports.JobSpec) error {
 	switch {
 	case spec.SpecVersion != ports.JobSpecVersion2:
@@ -355,8 +368,8 @@ func validateSpec(spec ports.JobSpec) error {
 		return fmt.Errorf("%w: command (runner entry) is empty", ErrSpecInvalid)
 	case spec.Role == "" || !domain.ValidRole(spec.Role):
 		return fmt.Errorf("%w: role %q must be one of test|pre_check|deploy|clean", ErrSpecInvalid, spec.Role)
-	case spec.TimeoutSeconds <= 0 || spec.TimeoutSeconds > maxTimeoutSeconds:
-		return fmt.Errorf("%w: timeout_seconds %d out of (0, %d]", ErrSpecInvalid, spec.TimeoutSeconds, maxTimeoutSeconds)
+	case spec.TimeoutSeconds <= 0 || spec.TimeoutSeconds > maxTimeoutFor(spec.Role):
+		return fmt.Errorf("%w: timeout_seconds %d out of (0, %d]", ErrSpecInvalid, spec.TimeoutSeconds, maxTimeoutFor(spec.Role))
 	case spec.OutputDir == "":
 		return fmt.Errorf("%w: output_dir is required (§6.8: 输出就是最终落盘位置)", ErrSpecInvalid)
 	}

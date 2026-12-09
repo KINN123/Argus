@@ -452,7 +452,7 @@ RBAC（最小集，`Role` 限定在 `execution.namespace`）：
 | `AG_SESSION_COOKIE` / `_TTL` / `_KEY` | `ag_session` / `8h` / 必填 32B | `HttpOnly; Secure; SameSite=Lax; Path=/`；签名密钥轮换时新老共存 1 个 TTL |
 | `AG_AUTH_MODE` | `oidc`（chart 默认；代码默认 `dev`） | `dev` 仅在 dev 环境允许，**其他环境启动即拒绝**；`oidc` / `oauth2` 二选一 |
 | ~~`AG_GENET_BASE_URL` / `_TOKEN_FILE`~~ | - | **v2 移出平台配置（D-70）**：Genet OpenAPI 地址与 Open API Key 经 Task 级 `secret_env` 注入 service-deploy / service-clean runner；genet-local 地址在 dev values 经 runner env 传入 |
-| `AG_DEPLOY_TIMEOUT` | `72h` | 部署总窗口（= service-deploy runner 的执行时限，K-6）；排队计入窗口，取消不受限 |
+| `AG_DEPLOY_TIMEOUT` | `72h` | 部署总窗口（= service-deploy runner 的执行时限，K-6）；排队计入窗口，取消不受限。argusd 侧按 duration 解析；注入 deploy Job 的同名 env 是**整数秒** |
 | `AG_CLUSTERS_DIR` / `_DEFAULT_CLUSTER` / `_EXECUTOR_NAMESPACE` | `/etc/argus/clusters` / 空 / `argus` | 一集群一 `.kubeconfig`；未指定时用默认集群（生产建议显式）；Job 与 PVC 所在 namespace |
 | `AG_RUNNER_TIMEOUT` / `_MAX` | `4h` / `24h` | 默认 runner 超时；Manifest `runners[].timeout_seconds` 可覆盖，超上限拒绝 |
 | `AG_ATTEMPT_MAX` | `3` | 单 Task attempt 上限（重试超限 `ATTEMPT_EXHAUSTED`，§12.7） |

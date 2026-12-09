@@ -797,8 +797,10 @@ func (a *Assembler) buildPipeline(ctx context.Context, m *Manifest, users []reso
 		}
 	}
 
-	// 注入行的执行时限：平台 CHECK 上限（86400）。72h 部署总窗口由 runner 内部按
-	// AG_DEPLOY_TIMEOUT 自判（K-6），不是 runner 超时列的职责。
+	// 注入行的执行时限：平台 CHECK 上限（86400）。**部署总窗口（AG_DEPLOY_TIMEOUT，默认 72h，
+	// K-6）不占本列**——role=deploy 的到期判定、Job activeDeadlineSeconds 与注入 runner 的
+	// AG_DEPLOY_TIMEOUT 都按窗口走（Config.DeployTimeout，见 job.go jobTimeoutSeconds /
+	// orchestrator.go deployWindowSeconds）。
 	injectedTimeout := a.MaxTimeoutSeconds
 
 	rows := make([]ResolvedRunner, 0, len(users)+3)

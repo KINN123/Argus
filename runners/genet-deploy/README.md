@@ -158,5 +158,7 @@ bash runners/genet-deploy/tests/run_tests.sh
 
 - **网络**：Runner Job 必须能达 `AG_GENET_BASE_URL`；脚本 `--noproxy '*'` 直连（代理 502 会被误判成 Genet 故障）。
 - **凭据**：`GENET_API_KEY` 走 Task 级 `secret_env`（D-72），Runner 不绑 ServiceAccount、不直连 K8s（§12.2）。
-- **窗口**：平台 runner 超时上限（86400s）小于 72h 时，以平台 `runners[].timeout_seconds` 先到为准（§6.6）；
-  窗口被平台终止时平台按最近快照归类（C-5.3）。
+- **窗口**：平台按 role=deploy 用**部署总窗口**（`AG_DEPLOY_TIMEOUT`，默认 72h）判定到期——watchdog、Job
+  `activeDeadlineSeconds` 与注入本 Runner 的 `AG_DEPLOY_TIMEOUT`（**秒**）三处同一个数（execution §5.1、K-6）；
+  `runners[].timeout_seconds` 的 86400s 上限不适用于 deploy 行。窗口被平台终止时平台按最近快照归类
+  `DEPLOY_BLOCKED(reason=timeout)`（C-5.3）；本 Runner 自己到窗口也会写终态并退出 1（兜底）。

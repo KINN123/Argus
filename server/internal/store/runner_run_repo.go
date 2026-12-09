@@ -391,17 +391,31 @@ type ExpiredRunnerRun struct {
 	// AG_RUNNER_TIMEOUT）。带出来是为了让 RUNNER_TIMEOUT 的 Failure.detail 能说清
 	//「到点的是哪个时限」（#160：用户分不清是自己设的还是平台默认的）。
 	TimeoutSeconds int
+	// Role 是执行记录角色；deploy 行的到期时限由部署总窗口决定（见 ExpiredRunnerRuns）。
+	Role string
+	// EffectiveTimeoutSeconds 是**本次判定实际用的**时限：role=deploy 用部署总窗口
+	// （AG_DEPLOY_TIMEOUT，默认 72h），其余用冻结的 timeout_seconds。落库 detail 用它，
+	// 免得用户看到「24h 到点」而实际到点的是 72h 窗口。
+	EffectiveTimeoutSeconds int
 }
 
-// ExpiredRunnerRuns 返回 started_at + timeout_seconds 已到期的活跃执行记录。
-func (r *RunnerRunRepo) ExpiredRunnerRuns(ctx context.Context, tx pgx.Tx, now time.Time) ([]ExpiredRunnerRun, error) {
+// ExpiredRunnerRuns 返回已到期的活跃执行记录。role=deploy 的到期时限是**部署总窗口**
+// deployWindowSeconds（AG_DEPLOY_TIMEOUT 投影，K-6；≤0 时退回该行冻结的 timeout_seconds），
+// 其余角色用 started_at + timeout_seconds——deploy 行的 timeout_seconds 受列 CHECK 限制
+// 只能 ≤24h，部署窗口（默认 72h）不占本列（03 §4.2）。
+func (r *RunnerRunRepo) ExpiredRunnerRuns(ctx context.Context, tx pgx.Tx, now time.Time,
+	deployWindowSeconds int) ([]ExpiredRunnerRun, error) {
+
 	rows, err := r.s.db(tx).Query(ctx, `
-		SELECT task_id, attempt_no, seq, COALESCE(executor_ref->>'job', job_id, ''), started_at, timeout_seconds
+		SELECT task_id, attempt_no, seq, COALESCE(executor_ref->>'job', job_id, ''), started_at,
+		       timeout_seconds, role,
+		       CASE WHEN role = 'deploy' AND $2 > 0 THEN $2 ELSE timeout_seconds END
 		  FROM task_runners
 		 WHERE status IN ('preparing','running')
 		   AND started_at IS NOT NULL
-		   AND started_at + make_interval(secs => timeout_seconds) < $1
-		 LIMIT 100`, now)
+		   AND started_at + make_interval(secs =>
+		         CASE WHEN role = 'deploy' AND $2 > 0 THEN $2 ELSE timeout_seconds END) < $1
+		 LIMIT 100`, now, deployWindowSeconds)
 	if err != nil {
 		return nil, fmt.Errorf("store: expired task_runners: %w", err)
 	}
@@ -410,7 +424,8 @@ func (r *RunnerRunRepo) ExpiredRunnerRuns(ctx context.Context, tx pgx.Tx, now ti
 	for rows.Next() {
 		var e ExpiredRunnerRun
 		var k domain.RunnerKey
-		if err := rows.Scan(&k.TaskID, &k.AttemptNo, &k.Seq, &e.JobName, &e.StartedAt, &e.TimeoutSeconds); err != nil {
+		if err := rows.Scan(&k.TaskID, &k.AttemptNo, &k.Seq, &e.JobName, &e.StartedAt,
+			&e.TimeoutSeconds, &e.Role, &e.EffectiveTimeoutSeconds); err != nil {
 			return nil, fmt.Errorf("store: scan expired task_runner: %w", err)
 		}
 		e.Key = k

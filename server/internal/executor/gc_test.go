@@ -438,3 +438,22 @@ func TestCollectGarbageSweepsOrphanProbePods(t *testing.T) {
 		}
 	}
 }
+
+// K-6：role=deploy 的 Job 的"卡死"年龄上限用部署总窗口（默认 72h），不是 25h——
+// 否则健康排队中的部署 Job 会在 25h 被 GC 删掉并记成 RUNNER_TIMEOUT，72h 窗口永远到不了。
+func TestStaleRunningAgeFor(t *testing.T) {
+	opts := GCOptions{DeployStaleRunningAge: 73 * time.Hour}
+
+	if got := staleRunningAgeFor(map[string]string{LabelRole: "deploy"}, opts); got != 73*time.Hour {
+		t.Fatalf("role=deploy 应用部署总窗口，得到 %v", got)
+	}
+	if got := staleRunningAgeFor(map[string]string{LabelRole: "test"}, opts); got != GCStaleRunningAge {
+		t.Fatalf("非 deploy 角色仍用 25h，得到 %v", got)
+	}
+	if got := staleRunningAgeFor(map[string]string{LabelRole: "deploy"}, GCOptions{}); got != GCStaleRunningAge {
+		t.Fatalf("未接线部署窗口时退回 25h，得到 %v", got)
+	}
+	if got := staleRunningAgeFor(nil, opts); got != GCStaleRunningAge {
+		t.Fatalf("无标签时退回 25h，得到 %v", got)
+	}
+}

@@ -1023,7 +1023,7 @@ runner Job 的 env 由**同一套注入通道**合成（附录 B v2：env 全 `A
 | `AG_ATTEMPT_MAX` | `3` | 单 Task attempt 上限（重试拒绝超限，`ATTEMPT_EXHAUSTED`，§12.7） |
 | `AG_RUNNER_TIMEOUT` | `4h` | 默认 runner 超时（Manifest `runners[].timeout_seconds` 可覆盖） |
 | `AG_RUNNER_TIMEOUT_MAX` | `24h` | 覆盖上限 |
-| `AG_DEPLOY_TIMEOUT` | `72h` | 部署总窗口（= service-deploy runner 的执行时限；排队计入，K-6） |
+| `AG_DEPLOY_TIMEOUT` | `72h` | 部署总窗口（= service-deploy runner 的执行时限；排队计入，K-6）。**argusd 侧按 duration 解析**；平台注入 deploy Job 的同名 env 是**整数秒**（runner 侧 `env_int` 读），Task env / runner.yaml 里给这个键时必须写整数秒 |
 | `AG_RESULT_MAX_BYTES` | `100MiB` | `result.json` 技术上限（仅防 OOM；K-10 不设业务限制；html/csv 不受此限） |
 | `AG_ARTIFACT_MAX_BYTES` | `10GiB` | 单 attempt 产物配额 |
 | `AG_RUNNER_TMP_SIZE_LIMIT` | `20Gi` | Runner `/tmp` emptyDir 上限（D-86；K8s quantity，非法值渲染期拒绝；chart 顶层的 `tmpSizeLimit` 只作用于控制面 Pod 的 `/tmp`，与此无关） |

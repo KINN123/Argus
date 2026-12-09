@@ -12,6 +12,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/ucm-system/testplane/server/internal/executor"
 	"github.com/ucm-system/testplane/server/internal/registry"
@@ -133,6 +134,9 @@ type gcTicker struct {
 	st    *store.Store
 	exec  *executor.Executor
 	stale func(ctx context.Context, taskID string, attemptNo, seq int) error
+	// deployWindow 是部署总窗口（AG_DEPLOY_TIMEOUT）：role=deploy 的 Job 的"卡死"年龄上限
+	// 用它（+1h 余量），否则 25h 的 GCStaleRunningAge 会在窗口到点前把健康排队的部署 Job 删掉。
+	deployWindow time.Duration
 }
 
 // Tick 跑一轮 GC（execution §6.3）。返回错误只表示本轮 List/查库失败，调用方记日志。
@@ -155,8 +159,18 @@ func (g *gcTicker) Tick(ctx context.Context) error {
 			}
 			return g.stale(ctx, job.TaskID, job.AttemptNo, job.Seq)
 		},
+		DeployStaleRunningAge: deployStaleRunningAge(g.deployWindow),
 	})
 	return err
+}
+
+// deployStaleRunningAge 把部署总窗口换算成 GC 的"卡死"年龄上限（+1h 余量，给 watchdog
+// 与归档留出收口时间）；未接线（≤0）返回 0，GC 退回 25h 默认。
+func deployStaleRunningAge(window time.Duration) time.Duration {
+	if window <= 0 {
+		return 0
+	}
+	return window + time.Hour
 }
 
 func unmarshalInto(raw []byte, v any) error {

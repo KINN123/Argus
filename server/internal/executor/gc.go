@@ -142,11 +142,26 @@ type GCOptions struct {
 	// RunnerRunStates 批量查库；nil 表示"所有 Job 都当成有执行记录且终态随 Job"
 	// （只做年龄与守卫判定）。
 	RunnerRunStates RunnerRunStatesFunc
-	// OnStaleRunning 在"运行中但超过 25h"的 Job 上被调用：把状态修成
+	// OnStaleRunning 在"运行中但超过年龄上限"的 Job 上被调用：把状态修成
 	// FAILED(RUNNER_TIMEOUT)（§6.3）。
 	OnStaleRunning func(ctx context.Context, job ManagedJob) error
+	// DeployStaleRunningAge 是 role=deploy 的 Job 的"卡死"年龄上限（部署总窗口 + 余量）：
+	// 部署窗口默认 72h，而 GCStaleRunningAge 只有 25h——不按 role 区分的话，健康排队中的
+	// 部署 Job 会在 25h 被 GC 删掉并记成 RUNNER_TIMEOUT，72h 窗口永远到不了（K-6）。
+	// ≤0 时退回 GCStaleRunningAge。
+	DeployStaleRunningAge time.Duration
 	// Now 供测试注入时钟。
 	Now func() time.Time
+}
+
+// staleRunningAgeFor 返回该 Job 的"运行中卡死"年龄上限：role=deploy 用部署总窗口，其余用 25h。
+// role 取渲染时打在 Job 上的 `argus.io/role` 标签（render.go LabelRole）；这里不 import domain
+// ——executor 只依赖 ports/domain 的冻结接口，角色字面量与 LabelRole 的取值同源（"deploy"）。
+func staleRunningAgeFor(labels map[string]string, opts GCOptions) time.Duration {
+	if opts.DeployStaleRunningAge > 0 && labels[LabelRole] == "deploy" {
+		return opts.DeployStaleRunningAge
+	}
+	return GCStaleRunningAge
 }
 
 // CollectGarbage 回收"已结束但没人删"的 Job 与孤儿 Pod（execution §6.3）。
@@ -224,8 +239,8 @@ func (e *Executor) CollectGarbage(ctx context.Context, opts GCOptions) (GCReport
 			}
 		// 规则 3：终态 + 超过 1h 窗口 + 执行记录已终态。
 		case terminal && age >= GCTerminalAge && state.Terminal:
-		// 规则 4：运行中但超过 25h（卡死）。
-		case !terminal && age >= GCStaleRunningAge:
+		// 规则 4：运行中但超过年龄上限（卡死）。role=deploy 用部署总窗口（见 DeployStaleRunningAge）。
+		case !terminal && age >= staleRunningAgeFor(job.Labels, opts):
 			if opts.OnStaleRunning != nil {
 				if err := opts.OnStaleRunning(ctx, managedJobOf(job, terminal)); err != nil {
 					report.Errors = append(report.Errors, fmt.Sprintf("job %s: repair stale state: %v", job.Name, err))
