@@ -1,6 +1,29 @@
+# =============================================================================
+# genet-deploy · RunnerSpec（带参数说明的可注册版本）
+#
+# 这份文件做什么：把一个 Argus Task 的 `deploy.input`（一整份 uc-stack values 文本）
+# 原样交给 Genet 的 Helm uc-packages 接口，轮询到"服务真的能访问"为止，然后把地址
+# 交给下游 runner（precheck / 压测）。
+#
+# 谁读这份文件：Argus 控制面启动时扫描 runners 目录注册它；Pod 运行时执行 entry。
+#   · 注册是 name@version + 内容哈希双钉：同 name@version 内容变了 → 409
+#     RUNNER_VERSION_PINNED（server/internal/registry/registry.go）。**改任何一个字节
+#     （包括注释）都要把 version 抬一格**。
+#   · 内容哈希 = sha256(normalize(runner.yaml) + "\0" + normalize(entry 脚本))[:16]，
+#     normalize 只做 CRLF→LF。核对：DB `select name,version,content_sha from runners;`
+#
+# 版本说明：v1.0.9 = 官方 1.0.8 的等价副本，只加注释 / 扩写 description 与 placeholder。
+#   行为与 1.0.8 完全一致（含 issue #244 的 values 预检）；image 仍是 CI 发布的默认引用。
+#
+# 部署描述（values）怎么写：直接读下面 description 的「写 values 的要点」，示例见
+#   项目 genet-values/examples/（4 种带卡形态，全部实测跑通）。
+# =============================================================================
 name: genet-deploy
-version: 1.0.8
+version: 1.0.9
 display_name: Genet 服务部署（内置）
+
+# description：注册表里展示给人/Agent 看的说明。也是「写 values 的要点」的唯一权威副本，
+# 检出本文件就能照着写部署描述。注意它计入内容哈希。
 description: |
   内置 deploy Runner：读取 Genet 部署描述（params.yaml，语义原样透传，平台不解析），
   经 Genet OpenAPI 以确定性 releaseName 幂等拉起 Helm release（noWait=true），
@@ -10,80 +33,298 @@ description: |
   失败在 deploy-state.json 写明归类（DEPLOY_BLOCKED / DEPLOY_FAILED）后按退出码表达（§9.3）。
   平台只读 deploy-state.json 与 exports，不直连 Genet（D-70）。
 
-  1.0.7 资源微调：memory 256Mi→512Mi（helm 渲染大 values/chart 有内存尖峰，256Mi 偏紧）；
-  去掉装饰性 shm 声明（shell/helm/kubectl 不用共享内存，tmpfs 用量反而计入容器内存 limit）。
+  1.0.6 values 预检（issue #244）：stack 缺 service.role、roles 无任何 ports 在 POST 前直接拒绝（此前表现为「Pod 全 Ready、release deployed、endpoint 永远 pending」空转到 72h 超窗）。预检由内置 values-check（Go YAML 子集解析器，多阶段构建编译进镜像，纯标准库零第三方依赖；构建期跑 --self-test 自检）做精确解析，解析不了的形态回退行级启发式；轮询期 deployed 但 endpoint 持续 pending 超 10 分钟开始节流告警；podsPerInstance>1 共端口与 engine/prefill/decode 未声明 Ascend910 打 WARN。
 
-  1.0.6 values 预检（issue #244）：stack 缺 service.role、roles 无任何 ports 在 POST 前直接拒绝（此前表现为「Pod 全 Ready、release deployed、endpoint 永远 pending」空转到 72h 超窗）。预检由内置 `values-check`（Go YAML 子集解析器，多阶段构建编译进镜像，纯标准库零第三方依赖；构建期跑 --self-test 自检）做精确解析，解析不了的形态回退行级启发式；轮询期 deployed 但 endpoint 持续 pending 超 10 分钟开始节流告警；podsPerInstance>1 共端口与 engine/prefill/decode 未声明 Ascend910 打 WARN。
+  ────────────────────── 写 values 的要点（逐条自检） ──────────────────────
+  【A. 四条必写，缺一条就白等】
+  A1. service: {role: <角色名>, type: ClusterIP, port: 80}
+      Genet 只认它生成 <release>-api Service；没有就 callInfo.endpoint 永远 pending
+      （1.0.6 起本 runner 在 POST 前直接拒绝，退出码 2）。
+  A2. roles[].http.ports（hostNetwork 下就是节点端口）。direct 写 1 个，如 [8000]；
+      localDP 写 N 个（一进程一端口）；多实例同节点必须端口不同。
+  A3. roles[].resources —— 不写会继承 podDefaults 的 huawei.com/Ascend910: "8"。
+      推理角色就写整机：requests/limits {huawei.com/Ascend910: "8", cpu: "32", memory: 256Gi}。
+  A4. environment.queue —— Volcano 队列名（现场 genet-exclusive），队列不存在 Pod 永久 Pending。
 
-role: deploy                    # 仅内置：用户目录声明 role: deploy 一律拒绝注册（§5.1）
-clean_runner: genet-clean       # clean 配对由本 Runner 自己声明（deploy/clean 解耦）：平台按它注入 clean 行
-on_failure: abort_task          # 内置 deploy 必须声明（§7.3 / 注册校验强制）
+  【B. 按形态写】
+  B1. environment.nodeEnv.<节点名>：节点相关变量（LOCAL_IP / NIC_NAME / HCCL_SOCKET_IFNAME /
+      VLLM_USE_NETIF …）。chart 不自动生成这些；渲染成 ConfigMap /etc/uc-stack/<节点名>，
+      Pod 启动时若文件存在则 source（不存在会跳过，不报错）。
+      平台/Genet 已经注入的有：POD_NAME、POD_NAMESPACE、POD_IP、HOST_IP、NODE_NAME、
+      NODE_RANK、GROUP_SIZE、MASTER_ADDR（chart）；VLLM_HOST_IP(=RoCE IP)、VLLM_USE_NETIF、
+      VLLM_NETWORK_INTERFACE、VLLM_DETECT_MULTI_IP（Genet mutator）。
+      所以 LOCAL_IP 的解析顺序是 LOCAL_IP → VLLM_HOST_IP → POD_IP：
+      单机可以不写 nodeEnv；跨机/PD 建议显式写 RoCE IP(192.168.3.x) 与网卡名，别靠默认。
+  B2. 单机：replicas 1、podsPerInstance 1、launch 缺省 direct、nodeSelector 绑 kubernetes.io/hostname。
+  B3. 跨机合设（一个引擎跨节点）：podsPerInstance 2、http.servingPods: leaderOnly、
+      脚本里 --data-parallel-size $GROUP_SIZE --data-parallel-size-local 1，
+      worker 加 --headless --data-parallel-start-rank $NODE_RANK。
+  B4. PD 分离：prefill/decode 各一个角色（direct/TP8），第三个角色 proxy 写
+      launch: pdProxy + dependencies: [prefill, decode]，service.role 指向 proxy。
+      proxy 不能进 gang（会报 gang startup deadlock）。
+  B5. gang：只放必须同时启动的角色（跨机同引擎、PD 的 prefill+decode）。
 
-entry: ["/runner/run.sh"]       # exec form 数组；平台 exec 该数组、不经 shell、不追加 argv（§5.2）
-input_format: yaml              # 部署描述原文落盘 params.yaml；平台只做语法级校验（§5.4）
+  【C. Genet 侧硬约束（违反会被拒或调度失败）】
+  C1. compute 角色按名字判定：engine / prefill / decode 的 requests+limits 必须有加速卡，
+      否则 400 compute role requires an accelerator。纯 CPU 服务请换别的角色名。
+  C2. MutatingWebhook 强制 hostNetwork=true（ns 带 genet.io/managed=true），containerPort 自动
+      补 hostPort → 同节点两个 Pod 同端口必然调度失败（0/13 nodes … didn't have free ports）。
+  C3. podTemplate.spec 的 privileged、Ascend driver/firmware、/etc/hccn.conf 挂载是 NPU 必需项。
+  C4. PodGroup/queue 走 volcano；schedulerName 必须是 volcano，池节点带
+      genet.io/non-shared-pool=true:NoSchedule 污点，需对应 toleration。
 
-# 镜像由 CI 构建产出（build/Dockerfile 与 README 构建节；§6.2）。平台不 build、不解析形态（§5.6）。
-# 本地联调 tag：argus-service-deploy:dev（见 run-local.sh）。
-image: ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.8
+  【D. 探针与冷启】
+  D1. 默认三探针是 exec: [/bin/bash, /etc/uc-stack/check-http.sh]，脚本内部用 curl。镜像没有 curl
+      时必须换 httpGet，并且显式写 exec: null（否则与默认 exec 合并，仍是 exec 探针）。
+  D2. 大模型冷启 20~35 分钟：startupProbe failureThreshold×periodSeconds 要够（如 240×10s），
+      脚本里 VLLM_ENGINE_READY_TIMEOUT_S 也要放大（如 36000）。
 
+  【E. 本 Runner 额外读取的展示/路由字段（原文透传，不改 values）】
+      package_type: stack | pd（缺省 stack）；template_path（可选，charts/xxx）；
+      model（回退 AG_SERVED_MODEL_NAME）；model_path（导出 AG_MODEL_PATH）。
+      model_path 还支持两条启发式：roles 脚本体 MODEL_PATH= 赋值、vllm serve 的首个位置参数。
+
+  【F. 五个真实形态的可跑 values】见 runners 文档 / 项目 genet-values/examples/：
+      01 单机 V4.1 TP2+PCP4（8 卡）、02 单机 V4-Flash TP8（8 卡）、
+      03 PD 分离 prefill+decode+proxy（16 卡）、04 双机合设 DP2×TP8（16 卡）。
+
+# role: deploy —— 只有内置 runner 可以声明。用户目录里的 runner.yaml 写 role: deploy 会被拒绝。
+role: deploy
+
+# clean_runner: 部署成功后平台自动追加的清理 runner（deploy / clean 解耦）。
+# 它拿到 AG_DEPLOY_REF（"<ns>/<releaseName>"）后调 Genet DELETE。
+clean_runner: genet-clean
+
+# on_failure: abort_task —— 部署失败整条 Task 立刻收口；deploy 角色必填（注册强制）。
+on_failure: abort_task
+
+# entry: exec form。平台直接 exec 数组（不经 shell、不追加 argv），参数只能走环境变量。
+entry: ["/runner/run.sh"]
+
+# input_format: yaml —— deploy.input 落盘为 input/<runner>/params.yaml（runner 从三通道读：
+# --params-file > $AG_PARAMS_FILE > /workspace/input/params.yaml），并要求 parameters 为空。
+input_format: yaml
+
+# image: runner 容器镜像 —— **CI / release 发布的默认引用**（tag = 本文件 version）。
+# 集群拉不到 ghcr 时**不要改这里**：用 Helm values 换仓库（runners.imagePrefixMap /
+# runners.imageOverrides / AG_RUNNER_IMAGE_*）——那条路径不参与内容哈希，也不会撞版本钉。
+image: ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.9
+
+# resources: 只发 HTTP 轮询，不碰加速卡。
 resources:
-  cpu: "1"                      # 只调 Genet OpenAPI 轮询，不消耗加速卡
+  cpu: "1"
   memory: "512Mi"               # helm 渲染大 values/chart 有内存尖峰；shell/helm 不用共享内存，不声明 shm
   gpu: { resource: nvidia.com/gpu, count: 0 }
 
-# deploy 阶段被测服务尚不存在，无从独占（§6.7；endpoint_exclusive 仅外接模式有效）。
+# concurrency.endpoint_exclusive: 部署阶段服务还不存在，无独占语义。
 concurrency:
   endpoint_exclusive: false
 
+# mounts: 需额外挂 PVC 才写（[{name, mount_path, read_only, source}]，只能挂 PVC）。
 mounts: []
 
-# 内置导出契约（§5.12）：service-deploy 必须导出四件套。
+# exports: 部署成功后交给下游 runner 的四件套（KV 行、无换行、无凭据）。
+#   AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH / AG_DEPLOY_REF
 exports: [AG_SERVED_URL, AG_SERVED_MODEL_NAME, AG_MODEL_PATH, AG_DEPLOY_REF]
+
+# consumes: deploy 是管道第一步，不消费上游。
 consumes: []
 
-# input_format: yaml → parameters 必须为 []（附录 C / 注册校验 #12）；部署描述语义完全归本 Runner 与 Genet。
+# parameters: input_format: yaml 时必须为 []（整份文件透传）。
 parameters: []
 
-# 与 input_format 同格式的合法片段（§5.4），UI 输入框占位。
-# 说明：整个文件原文作为 Genet 的 values 透传；package_type / template_path /
-# model / model_path 是本 Runner 识别的少量展示与路由字段（不修改、仅读取）。
+# placeholder: UI 输入框示例 = 实测可跑的**单机 8 卡** values（DeepSeek-V4.1-Flash-1017-w4a8，
+# TP2 + PCP4，Argus Task t-20261207-G78J：deploy 34m51s 成功，prefix/sla 压测通过）。
+# 其余形态：双机合设 DP2×TP8（16 卡）、PD 分离 prefill+decode+proxy（16 卡）、
+#          单机 V4-Flash TP8（8 卡）见项目 genet-values/examples/。
 placeholder: |
-  # Genet 部署描述（原文透传为 UcStackInstallRequest.values；values 不能全空）
-  replicaCount: 1
-  model: Qwen3-32B
-  model_path: /models/Qwen3-32B
-  package_type: stack        # stack | pd（缺省 stack，D-53：本地/CI 一律 stack）
-  # template_path: charts/xxx  # 可选；values / templatePath / templateId 不能全空
+  environment:
+    queue: genet-exclusive
+    autoDetectInterface: false
+    forceInterface: ""
+    nodeEnv:
+      npu-7:
+        LOCAL_IP: 141.111.32.82
+        NIC_NAME: enp189s0f0
+        VLLM_USE_NETIF: enp189s0f0
+        VLLM_DETECT_MULTI_IP: "0"
+    podTemplate:
+      spec:
+        containers:
+          - name: main
+            securityContext:
+              privileged: true
+              capabilities: {add: [ALL]}
+              seccompProfile: {type: Unconfined}
+            volumeMounts:
+              - {mountPath: /etc/localtime, name: timezone-volume}
+              - {mountPath: /usr/local/Ascend/driver, name: ascend-driver, readOnly: true}
+              - {mountPath: /usr/local/Ascend/firmware, name: ascend-firmware, readOnly: true}
+              - {mountPath: /etc/hccn.conf, name: hccn-conf, readOnly: true}
+        dnsPolicy: ClusterFirstWithHostNet
+        hostIPC: true
+        hostNetwork: true
+        nodeSelector:
+          kubernetes.io/hostname: npu-7
+        schedulerName: volcano
+        terminationGracePeriodSeconds: 60
+        tolerations:
+          - {effect: NoSchedule, key: genet.io/non-shared-pool, operator: Equal, value: "true"}
+        volumes:
+          - {name: timezone-volume, hostPath: {path: /usr/share/zoneinfo/Asia/Shanghai, type: File}}
+          - {name: ascend-driver, hostPath: {path: /usr/local/Ascend/driver, type: Directory}}
+          - {name: ascend-firmware, hostPath: {path: /usr/local/Ascend/firmware, type: Directory}}
+          - {name: hccn-conf, hostPath: {path: /etc/hccn.conf, type: File}}
 
-# 运行期读取的环境变量（§12.4）。这里是声明，不是绑定：值由平台注入（AG_GENET_BASE_URL /
-# AG_DEPLOY_* 走 Task 级 env 或平台配置；GENET_API_KEY 走 Task 级 secrets 或平台默认绑定——
-# 管理员登记同名凭据引用后 Task 无须手填，§12.2 / D-72 / 提交期默认绑定）。
+  podDefaults:
+    resources:
+      requests: {huawei.com/Ascend910: "8", cpu: "32", memory: 256Gi}
+      limits: {huawei.com/Ascend910: "8", cpu: "32", memory: 256Gi}
+
+  roles:
+    - name: engine
+      image: registry.dev.huawei.com/flash_stor/vllm-ascend:v0.30.0-ucm-0.9.1
+      replicas: 1
+      podsPerInstance: 1
+      http:
+        ports: [8000]
+      resources:
+        requests: {huawei.com/Ascend910: "8", cpu: "32", memory: 256Gi}
+        limits: {huawei.com/Ascend910: "8", cpu: "32", memory: 256Gi}
+      storage:
+        - name: shm
+          mountPath: /dev/shm
+          emptyDir: {medium: Memory, sizeLimit: 512Gi}
+        - name: models
+          mountPath: /mnt/model
+          nfs: {server: 192.168.3.6, path: /public_model}
+      script: /uc-stack/engine.sh
+      files:
+        /uc-stack/engine.sh: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          unset https_proxy http_proxy HTTPS_PROXY HTTP_PROXY ftp_proxy FTP_PROXY
+          export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}/usr/local/lib/"
+          MODEL_PATH="/mnt/model/DeepSeek-V4.1-Flash-1017-w4a8"
+
+          export no_proxy="127.0.0.1,localhost,${LOCAL_IP}"
+          export HCCL_IF_IP="$LOCAL_IP"
+          export GLOO_SOCKET_IFNAME="$NIC_NAME"
+          export TP_SOCKET_IFNAME="$NIC_NAME"
+          export HCCL_SOCKET_IFNAME="$NIC_NAME"
+          export VLLM_USE_V2_MODEL_RUNNER=1
+          export VLLM_ENGINE_READY_TIMEOUT_S=36000
+          export HCCL_BUFFSIZE=1024
+          export HCCL_CONNECT_TIMEOUT=1200
+          export HCCL_INTRA_ROCE_ENABLE=1
+          export HCCL_OP_EXPANSION_MODE="AIV"
+          export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
+          export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
+
+          echo "[start] TP2 PCP4 port=$PORT len=262144 gmu=0.92 $(date -Is)"
+          exec vllm serve "$MODEL_PATH" \
+              --host 0.0.0.0 \
+              --port "$PORT" \
+              --tensor-parallel-size 2 \
+              --prefill-context-parallel-size 4 \
+              --enable-expert-parallel \
+              --seed 1024 \
+              --served-model-name dsv41 \
+              --max-model-len 262144 \
+              --max-num-batched-tokens 4096 \
+              --speculative-config '{"num_speculative_tokens":5,"method":"dspark"}' \
+              --trust-remote-code \
+              --block-size 128 \
+              --tokenizer-mode deepseek_v41 \
+              --reasoning-parser deepseek_v41 \
+              --tool-call-parser deepseek_v41 \
+              --enable-auto-tool-choice \
+              --safetensors-load-strategy lazy \
+              --gpu-memory-utilization 0.92 \
+              --quantization ascend \
+              --compilation-config '{"cudagraph_mode":"FULL_DECODE_ONLY"}' \
+              --engram-config '{"cpu_offload":true,"dp_shared_memory":true}' \
+              --additional-config '{
+                  "enable_cpu_binding":true,
+                  "enable_fused_mc2":1,
+                  "enable_flashcomm1":false,
+                  "enable_shared_expert_dp":true
+              }'
+
+  gang:
+    - engine
+
+  monitoring:
+    roles: [engine]
+    serviceMonitor:
+      enabled: false
+
+  service:
+    role: engine
+    type: ClusterIP
+    port: 80
+
+# ----------------------------------------------------------------------------
+# env：运行时读取的环境变量。这里是**声明**，不是绑定。
+#   注入来源优先级（server/internal/orchestrator/job.go）：
+#     Task 级 env > 上游 runner 的 exports > 本文件的 EnvDefaults > 平台配置
+#   secret: true 的变量只能走 Task 级 secrets（值为 "k8sSecret/key" 或 "k8sSecret:key"），
+#   平台渲染成 valueFrom.secretKeyRef；写错格式只会 WARN secret_env_unbound 并跳过。
+#   AG_GENET_BASE_URL 是平台给 deploy/clean 角色的兜底注入（chart 里 genet.baseURL）。
+# ----------------------------------------------------------------------------
 env:
   AG_GENET_BASE_URL:
     required: true
     secret: false
-    description: "Genet OpenAPI 基地址（如 http://genet-backend.genet.svc:8080 或 genet-local 地址）。缺失时本 Runner 以退出码 2 失败。"
+    description: "Genet OpenAPI 基地址。现场推荐集群内地址 http://genet-backend.genet.svc:8080（绕过 genet.dev.huawei.com 的自签证书，runner 的 curl 不带 --cacert）。缺失 → 退出码 2。"
+
   GENET_API_KEY:
     required: true
     secret: true
-    description: "Genet Open API Key（Bearer，scope read/write），由 API Key 绑定的 namespace 决定服务落地 ns。由 Task 级 secrets 或平台默认绑定（同名凭据引用）注入；Runner 只读不打印（§12.4）。"
+    description: "Genet Open API Key（Bearer，scope read/write）。它绑定的 namespace 决定服务落地到哪个 ns（现场 argus-genet → argus-genet 视角，推理落 genet-infer）。Task 级 secrets 写法：secrets: {GENET_API_KEY: argus-genet/api-key}（左=容器内 env 名，右=k8sSecret/key）。Runner 只读不打印。"
+
   AG_DEPLOY_TIMEOUT:
     required: false
     secret: false
-    description: "部署总窗口（秒），缺省 259200（72h，K-6）。排队计入窗口；超窗写 failure{code:DEPLOY_BLOCKED, reason:timeout} 并退出 1（平台映射 service_unavailable，可重试）。"
+    description: "部署总窗口（秒），缺省 259200（72h）。排队时间也计入。超窗写 failure{code:DEPLOY_BLOCKED, reason:timeout} 退出 1（平台映射 service_unavailable，可重试）。★ 现场建议调成 3600~7200：正常冷启 20~35 分钟，超窗只是白等。"
+
   AG_DEPLOY_POLL_FAST_INTERVAL:
     required: false
     secret: false
     description: "快速轮询间隔（秒），缺省 2。"
+
   AG_DEPLOY_POLL_FAST_WINDOW:
     required: false
     secret: false
-    description: "快速轮询窗口（秒），缺省 30；之后按指数退避到 AG_DEPLOY_POLL_SLOW_INTERVAL。"
+    description: "快速轮询窗口（秒），缺省 30；之后指数退避到 AG_DEPLOY_POLL_SLOW_INTERVAL。"
+
   AG_DEPLOY_POLL_SLOW_INTERVAL:
     required: false
     secret: false
-    description: "退避间隔上限（秒），缺省 15。"
+    description: "退避间隔上限（秒），缺省 15。即模型加载的 20 分钟里每 15 秒查一次，压力很小。"
+
   AG_DEPLOY_POLL_NOTFOUND_GRACE:
     required: false
     secret: false
-    description: "POST 受理后 GET 404 的宽限窗（秒），缺省 180（release 异步 apply 未可见，execution §9.2）。"
+    description: "POST 受理后 GET 404 的宽限窗（秒），缺省 180。Genet 是异步 apply，release 对象要过一会儿才可见，这段时间不算失败。"
+
+# =============================================================================
+# 附：这份 runner 的行为契约速查（与 1.0.8 一致，来自 runners/genet-deploy/run.sh）
+#
+# releaseName   = "arg-" + sha256("<taskID>:<attempt>")[:12]（确定性、幂等；重试换 attempt 就换名字）
+# 拉起           GET /api/open/helm/releases/<name>
+#                 200 → 恢复场景，直接轮询
+#                 404 → POST /api/open/helm/uc-packages/{stack|pd}/releases
+#                       body = {releaseName, noWait:true, values:<params.yaml 原文>}
+#                 202 → 轮询；400/409 且文案含 already has protected metadata → 视为已存在
+#                 401/403 → 凭据错误，退出 2
+#                 5xx/超时 → 不判定失败（可能是异步受理），继续轮询
+# 就绪两根轴     status=deployed 且 callInfo.endpoint.status=ready 且 url 非空 → 写 exports，退出 0
+# 失败           release ∈ {failed,superseded,uninstalling,uninstalled} 或 endpoint=blocked
+#                → failure{DEPLOY_BLOCKED}，退出 1
+# 退出码         0 就绪 / 1 未就绪或 Genet 调用失败 / 2 参数或输入错误（含 values 预检不通过）
+# 输入上限       values ≤ 100KB（R11）；空文件或只有注释 → 退出 2
+# 产出           $AG_OUTPUT_DIR/deploy-state.json（phase 五值 + pods[] + queue + exports + failure）
+#                $AG_OUTPUT_DIR/exports.env、logs/deploy.log、raw/body.json
+# 绝不打印       GENET_API_KEY（§12.4 / K-5）
+# =============================================================================
