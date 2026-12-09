@@ -40,7 +40,7 @@ agentx/
 读取优先级：`--params-file` > `$AG_PARAMS_FILE` > `/workspace/input/params.jsonl`。
 
 ```json
-{"concurrency":8,"benchmark_duration_seconds":1800,"dataset_dir":"cc-traces","offline":true}
+{"concurrency":8,"benchmark_duration_seconds":1800,"max_context_length":128000,"dataset_dir":"cc-traces","offline":true}
 ```
 
 ```bash
@@ -72,11 +72,12 @@ API key 以 `--api-key '${ENDPOINT_API_KEY}'` 的**引用**形式进 argv，明�
 | `concurrency` | **必填**（1.0.20 起无缺省） | 并发 session tree 数；subagent 并行时在飞请求可超过它。生产压测推荐 8~64 |
 | `benchmark_duration_seconds` | **必填**（1.0.20 起无缺省） | 测量时长（秒）；**< 900 必须配 `allow_short_run=true`**（见下），正式对比推荐 1800 |
 | `dataset_dir` | `""` | **本地语料目录**（数据集名相对 `/data`，或绝对路径）；设了就走本地语料，见下节 |
-| `max_context_length` | `0` | 客户端上下文过滤（0 = 不过滤），填服务真实上限 |
+| `max_context_length` | **必填**（1.0.21 起无缺省） | 客户端上下文过滤：丢掉超过该 token 数的 trace；**最小可用值 44048**（低于会把语料全部丢掉，`0 = 不过滤` 已不再支持），填服务真实上限，如 128000 |
 | `random_seed` | `42` | 起始 turn / 回绕顺序 / 重建缓存 key；固定才能复现与复用缓存 |
 
 必填项缺了会在解析期直接失败（exit 2 + VALIDATION_ERROR，报错列出缺哪些）——
-不再有「忘了填就静默按 8/1800 跑」的缺省兜底。
+不再有「忘了填就静默按 8/1800 跑」的缺省兜底。`max_context_length` 低于 44048（含 0）同样在
+参数预检阶段拒绝，不会跑到一半才发现语料被过滤光了。
 
 ### 高级参数：直接写进输入 JSONL
 
@@ -84,7 +85,7 @@ runner.yaml 不声明这些字段（少占提交页位置），但**写进输入
 放行，缺省值由 Runner 的 `DEFAULTS` 兜底。写成这里也没有的字段才会被 Runner 拒绝（退出码 2）。
 
 ```json
-{"concurrency":8,"benchmark_duration_seconds":1800,"dataset_dir":"cc-traces","offline":true,"num_dataset_entries":100}
+{"concurrency":8,"benchmark_duration_seconds":1800,"max_context_length":128000,"dataset_dir":"cc-traces","offline":true,"num_dataset_entries":100}
 ```
 
 | 参数 | 默认 | 说明 |
@@ -141,7 +142,7 @@ docker run --rm \
 ```
 
 ```json
-{"concurrency":8,"benchmark_duration_seconds":1800,"dataset_dir":"/data/cc-traces","offline":true}
+{"concurrency":8,"benchmark_duration_seconds":1800,"max_context_length":128000,"dataset_dir":"/data/cc-traces","offline":true}
 ```
 
 Runner 在 `dataset_dir` 下按顺序找语料：
@@ -221,7 +222,7 @@ Runner 在 `dataset_dir` 下按顺序找语料：
 
 ```bash
 export IMAGE=ghcr.io/ucm-system/argus-runner-agentx@sha256:<digest>
-echo '{"concurrency":8,"benchmark_duration_seconds":60,"allow_short_run":true,"dataset_dir":"/data/cc-traces","offline":true}' > /tmp/params.jsonl
+echo '{"concurrency":8,"benchmark_duration_seconds":60,"max_context_length":128000,"allow_short_run":true,"dataset_dir":"/data/cc-traces","offline":true}' > /tmp/params.jsonl
 docker run --rm \
   -v ~/code/cc-traces-weka-062126:/data/cc-traces \
   -v /host/weights/Qwen3-32B:/models/Qwen3-32B:ro \
@@ -240,7 +241,7 @@ jq . /tmp/out/result.json
 
 ```bash
 cd runners/agentx && mkdir -p .local
-echo '{"dataset_dir":"/data/cc-traces","concurrency":8,"benchmark_duration_seconds":1800,"offline":true}' > .local/params.jsonl
+echo '{"dataset_dir":"/data/cc-traces","concurrency":8,"benchmark_duration_seconds":1800,"max_context_length":128000,"offline":true}' > .local/params.jsonl
 IMAGE=ghcr.io/ucm-system/argus-runner-agentx:<version> \
 MODEL_PATH=/host/weights/Qwen3-32B DATASET_DIR=~/code/cc-traces-weka-062126 \
   ./run-local.sh --url=http://10.0.0.10:8000/v1 --model_name=Qwen3-32B
@@ -290,3 +291,11 @@ docker run --rm agentx-runner:stub                        # 容器内冒烟（st
 - `dataset_dir` 支持**数据集名**（相对平台挂载的 `/data`），不必再写死绝对路径；
   绝对路径（以 `/` 开头）仍然按原样使用。
 - `workload` / `metadata` 增补本次生效的缓存目录、`dataset_source`、`dataset_cache_kept` 与最终命令。
+
+## 变更说明（1.0.20 → 1.0.21）
+
+- **`max_context_length` 必填且最小可用值 44048**：低于该阈值的过滤会把语料全部丢掉，agentx
+  跑不出可用负载；`0 = 不过滤` 不再支持，缺省值 0 也去掉了（与 concurrency /
+  benchmark_duration_seconds 同样的理由：缺省会掩盖口径错误）。不填或填小于 44048 的值都在参数
+  预检阶段失败（exit 2 + VALIDATION_ERROR）；`--max-context-length` 与 `workload.max_context_length`
+  现在总是带上。
