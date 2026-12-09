@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 RUNNER_NAME = "agentx"
-RUNNER_VERSION = "1.0.20"
+RUNNER_VERSION = "1.0.21"
 
 OUT = Path(os.environ.get("AG_OUTPUT_DIR") or "/workspace/output")
 LOGS = OUT / "logs"
@@ -42,11 +42,12 @@ AGENTX_LOG = LOGS / "agentx.log"
 # 平台只校声明过的字段的类型与 required，未声明字段放行给 Runner，缺省值语义由本文件负责）。
 # 1.0.20 起 concurrency / benchmark_duration_seconds **必填、无缺省**（见 REQUIRED）：
 # 不再放这里——缺省会静默按 8/1800 跑，口径错了看不出来；但「已声明字段」白名单仍要含它们。
+# 1.0.21 起 max_context_length 也**必填、无缺省**：缺省 0（不过滤）和过小的阈值都跑不出可用负载
+# （见 MIN_CONTEXT_LENGTH），同样不再用缺省值兜底。
 DEFAULTS: dict[str, Any] = {
     "public_dataset": "semianalysis_cc_traces_weka_062126",
     "dataset_dir": "",
     "num_dataset_entries": 0,
-    "max_context_length": 0,
     "random_seed": 42,
     "scenario": "agentx",
     "warmup_requests_per_lane": 0,
@@ -63,7 +64,8 @@ DEFAULTS: dict[str, Any] = {
 # 必填项（输入文件里必须给出，缺了在解析期就拒绝）：负载口径不设默认——默认值会把
 # 「用户忘了填」掩盖成一次口径错误的实验（concurrency 静默按 8、时长静默按 1800 跑完，
 # 结果里根本看不出口径不是你想测的那个）。声明白名单 = DEFAULTS ∪ REQUIRED。
-REQUIRED: tuple[str, ...] = ("concurrency", "benchmark_duration_seconds")
+# 1.0.21 起 max_context_length 也是必填：它决定哪些 trace 会被丢掉，同样是负载口径的一部分。
+REQUIRED: tuple[str, ...] = ("concurrency", "benchmark_duration_seconds", "max_context_length")
 DECLARED: frozenset[str] = frozenset(DEFAULTS) | frozenset(REQUIRED)
 
 INT_KEYS = (
@@ -89,6 +91,9 @@ BOOL_KEYS = ("allow_short_run", "keep_cache", "offline", "use_server_token_count
 SCENARIOS = ("agentx", "inferencex-agentx-mvp")
 # scenario 的硬下限：稳态需要时间，短跑只是噪声（AgentX 场景规则，不是平台约束）。
 MIN_DURATION_SECONDS = 900
+# max_context_length 的硬下限（1.0.21，AgentX 场景规则，不是平台约束）：低于该值的过滤阈值会把
+# 语料全部丢掉，agentx 跑不出可用负载；0（不过滤）同样不再支持，必须给一个真实上限。
+MIN_CONTEXT_LENGTH = 44048
 
 
 class ParamError(Exception):
@@ -156,13 +161,15 @@ def load_params(path: str | None) -> dict[str, Any]:
             params.update(row)
             provided |= set(row)
 
-    # 必填项（1.0.20 起）：concurrency / benchmark_duration_seconds 必须来自输入文件。
-    # 一次把缺的列全，省得逐行补跑；缺省值兜底会掩盖口径错误，不再提供。
+    # 必填项（1.0.20 起 concurrency / benchmark_duration_seconds，1.0.21 起 max_context_length）：
+    # 必须来自输入文件。一次把缺的列全，省得逐行补跑；缺省值兜底会掩盖口径错误，不再提供。
     missing = [key for key in REQUIRED if key not in provided]
     if missing:
         raise ParamError(
             f"缺少必填参数：{', '.join(missing)}"
-            f"（1.0.20 起必填、无缺省值；其余参数仍有缺省，见 runner.yaml）"
+            f"（1.0.20 起 concurrency / benchmark_duration_seconds 必填，1.0.21 起 "
+            f"max_context_length 必填且最小 {MIN_CONTEXT_LENGTH}；均无缺省值，"
+            f"其余参数仍有缺省，见 runner.yaml）"
         )
     return params
 
@@ -183,8 +190,12 @@ def validate(params: dict[str, Any]) -> dict[str, Any]:
         raise ParamError("benchmark_duration_seconds 必须 >= 1")
     if clean["num_dataset_entries"] < 0:
         raise ParamError("num_dataset_entries 必须 >= 0（0 = 全量语料）")
-    if clean["max_context_length"] < 0:
-        raise ParamError("max_context_length 必须 >= 0（0 = 不过滤）")
+    if clean["max_context_length"] < MIN_CONTEXT_LENGTH:
+        raise ParamError(
+            f"max_context_length 最小可用值是 {MIN_CONTEXT_LENGTH}（收到 {clean['max_context_length']}）："
+            f"低于该阈值会把语料全部过滤掉，跑不出可用负载；0 = 不过滤也不再支持，"
+            f"请填被测服务真实的最大上下文，例如 128000"
+        )
     if clean["random_seed"] < 0:
         raise ParamError("random_seed 必须 >= 0")
     if clean["warmup_requests_per_lane"] < 0:
@@ -435,8 +446,8 @@ def build_command(
     ]
     if params["num_dataset_entries"]:
         cmd += ["--num-dataset-entries", str(params["num_dataset_entries"])]
-    if params["max_context_length"]:
-        cmd += ["--max-context-length", str(params["max_context_length"])]
+    # 1.0.21 起必填且 >= MIN_CONTEXT_LENGTH：validate 已保证有值，不再有「0 = 不传」的分支。
+    cmd += ["--max-context-length", str(params["max_context_length"])]
     if tokenizer:
         cmd += ["--tokenizer", tokenizer]
     if params["warmup_requests_per_lane"]:
@@ -855,8 +866,7 @@ def run(argv: list[str]) -> int:
         payload["workload"]["public_dataset"] = params["public_dataset"]
     if params["num_dataset_entries"]:
         payload["workload"]["num_dataset_entries"] = params["num_dataset_entries"]
-    if params["max_context_length"]:
-        payload["workload"]["max_context_length"] = params["max_context_length"]
+    payload["workload"]["max_context_length"] = params["max_context_length"]
     if tokenizer:
         payload["workload"]["tokenizer"] = tokenizer
     meta = export.get("metadata") if isinstance(export.get("metadata"), dict) else {}

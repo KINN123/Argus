@@ -1,5 +1,5 @@
 name: agentx
-version: 1.0.20
+version: 1.0.21
 display_name: AgentX 长上下文 agentic 压测
 description: |
   用 SemiAnalysis InferenceX 的真实 agentic coding trace 语料（393 条 Claude Code 会话，含
@@ -10,6 +10,10 @@ description: |
   缺省会静默按 8/1800 跑完，结果里根本看不出口径不是你想测的那个——缺了在解析期就拒绝，
   开跑前直接失败。其余参数仍有缺省。
 
+  **1.0.21 起 `max_context_length` 也必填，且最小可用值 44048**：低于该阈值的过滤会把语料全部
+  丢掉，agentx 跑不出可用负载；原来的 `0 = 不过滤` 不再支持，缺省 0 也不再兜底——请填被测服务
+  真实的最大上下文（例如 128000）。
+
   **被测服务硬要求（1.0.17 明示，#160）**：服务端必须暴露 profiling 指标（Configure Profiling
   阶段要等它上报）。mock LLM 不报这些指标，agentx 在 mock 上只会等到超时——不是时限配置的
   问题，加 timeout_seconds 只是延长等待；验证请接带 NPU / metrics exporter 的真实服务。
@@ -18,13 +22,13 @@ description: |
   Runner 兜底）。可用字段：scenario、public_dataset、num_dataset_entries、
   warmup_requests_per_lane、agentic_cache_warmup_duration、allow_short_run、offline、
   hf_cache_dir、mmap_cache_dir、keep_cache、use_server_token_count。
-  例：{"concurrency":8,"benchmark_duration_seconds":1800,"dataset_dir":"cc-traces","offline":true,"num_dataset_entries":100}
+  例：{"concurrency":8,"benchmark_duration_seconds":1800,"max_context_length":128000,"dataset_dir":"cc-traces","offline":true,"num_dataset_entries":100}
 
 role: test
 on_failure: continue
 entry: ["/runner/run.sh"]
 input_format: jsonl
-image: ghcr.io/ucm-system/argus-runner-agentx:1.0.20
+image: ghcr.io/ucm-system/argus-runner-agentx:1.0.21
 
 resources:
   cpu: "4"
@@ -39,7 +43,7 @@ mounts: []
 exports: []
 consumes: [AG_SERVED_URL, AG_SERVED_MODEL_NAME, AG_MODEL_PATH]
 
-placeholder: '{"concurrency":8,"benchmark_duration_seconds":1800,"dataset_dir": "cc-traces-weka-062126-256k","random_seed":42, "max_context_length": 0}'
+placeholder: '{"concurrency":8,"benchmark_duration_seconds":1800,"dataset_dir": "cc-traces-weka-062126-256k","random_seed":42, "max_context_length": 128000}'
 
 parameters:
   - name: concurrency
@@ -65,11 +69,11 @@ parameters:
 
   - name: max_context_length
     type: integer
-    required: false
-    default: 0
+    required: true
     description: |
-      客户端上下文过滤：丢掉超过该 token 数的 trace，0 = 不过滤。
-      推荐填被测服务真实的最大上下文，例如 128000。
+      客户端上下文过滤：丢掉超过该 token 数的 trace。**必填**（1.0.21 起无缺省值）。
+      **最小可用值 44048**：低于该阈值的过滤会把语料全部丢掉，跑不出可用负载；`0 = 不过滤`
+      不再支持。推荐填被测服务真实的最大上下文，例如 128000。
 
   - name: random_seed
     type: integer

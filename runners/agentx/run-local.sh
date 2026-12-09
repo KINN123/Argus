@@ -16,7 +16,7 @@
 #     --url=http://10.0.0.10:8000/v1 --model_name=Qwen3-32B
 #   业务参数走输入文件（JSONL）：.local/params.jsonl 存在时自动挂载为
 #   /workspace/input/params.jsonl:ro，也可以用 --params-file 指别的路径：
-#     echo '{"concurrency":8,"benchmark_duration_seconds":1800,"allow_short_run":false}' > .local/params.jsonl
+#     echo '{"concurrency":8,"benchmark_duration_seconds":1800,"max_context_length":128000,"allow_short_run":false}' > .local/params.jsonl
 #   产物默认写到 ./.local/out（可用 AG_OUTPUT_DIR 覆盖）
 #
 # 环境变量：IMAGE / MODEL_PATH / AG_OUTPUT_DIR / ENDPOINT_API_KEY / HF_TOKEN / HF_ENDPOINT /

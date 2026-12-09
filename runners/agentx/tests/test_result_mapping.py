@@ -93,9 +93,9 @@ def expect_param_error(name: str, fn) -> None:
 
 
 def params(**overrides) -> dict:
-    # 必填项（1.0.20 起 concurrency / benchmark_duration_seconds）不在 DEFAULTS 里——
-    # 它们必须来自输入文件；单元测试统一模拟「输入已给全」，个别用例再覆盖。
-    base = {"concurrency": 8, "benchmark_duration_seconds": 1800}
+    # 必填项（1.0.20 起 concurrency / benchmark_duration_seconds，1.0.21 起 max_context_length）
+    # 不在 DEFAULTS 里——它们必须来自输入文件；单元测试统一模拟「输入已给全」，个别用例再覆盖。
+    base = {"concurrency": 8, "benchmark_duration_seconds": 1800, "max_context_length": 128000}
     base.update(runner.DEFAULTS)
     base.update(overrides)
     return base
@@ -147,6 +147,24 @@ check(
 )
 expect_param_error("concurrency=0 被拒", lambda: runner.validate(params(concurrency=0)))
 expect_param_error("未知 scenario 被拒", lambda: runner.validate(params(scenario="oops")))
+
+# max_context_length（1.0.21）：最小可用值 44048，0 = 不过滤不再支持。
+check("MIN_CONTEXT_LENGTH 是 44048", runner.MIN_CONTEXT_LENGTH == 44048)
+check(
+    "max_context_length=44048 放行（最小可用值）",
+    runner.validate(params(max_context_length=44048))["max_context_length"] == 44048,
+)
+for _bad_ctx in (0, 1, 44047):
+    expect_param_error(
+        f"max_context_length={_bad_ctx} 被拒（< 44048）",
+        lambda value=_bad_ctx: runner.validate(params(max_context_length=value)),
+    )
+expect_param_error(
+    "max_context_length 非整数被拒",
+    lambda: runner.validate(params(max_context_length="128000")),
+)
+check("max_context_length 不再有缺省值", "max_context_length" not in runner.DEFAULTS)
+check("max_context_length 是必填项", "max_context_length" in runner.REQUIRED)
 expect_param_error(
     "两种预热互斥",
     lambda: runner.validate(params(warmup_requests_per_lane=3, agentic_cache_warmup_duration=60)),
@@ -231,7 +249,8 @@ check("hf_cache_dir/mmap_cache_dir 参数生效",
 tmp_params = scratch_dir("agentx-runner-params-")
 good = tmp_params / "good.jsonl"
 good.write_text(
-    '{"concurrency": 4}\n\n{"benchmark_duration_seconds": 1200, "allow_short_run": true}\n',
+    '{"concurrency": 4}\n\n{"benchmark_duration_seconds": 1200, "allow_short_run": true,'
+    ' "max_context_length": 128000}\n',
     encoding="utf-8",
 )
 merged = runner.load_params(str(good))
@@ -245,6 +264,10 @@ missing_required = tmp_params / "missing-required.jsonl"
 missing_required.write_text('{"dataset_dir": "cc-traces"}\n', encoding="utf-8")
 expect_param_error("缺必填项被拒（1.0.20 起 concurrency/duration 无缺省）",
                   lambda: runner.load_params(str(missing_required)))
+missing_ctx = tmp_params / "missing-max-context.jsonl"
+missing_ctx.write_text('{"concurrency": 4, "benchmark_duration_seconds": 1800}\n', encoding="utf-8")
+expect_param_error("缺 max_context_length 被拒（1.0.21 起必填）",
+                  lambda: runner.load_params(str(missing_ctx)))
 expect_param_error("无输入文件也缺必填项", lambda: runner.load_params(None))
 
 bad_json = tmp_params / "bad-json.jsonl"
@@ -264,6 +287,8 @@ cmd = runner.build_command(params(), "http://svc:8000/v1", "Qwen3-32B")
 check("命令含 profile 与端点类型", cmd[0] == "agentx" and "--endpoint-type" in cmd and "chat" in cmd)
 check("命令固定 --ui none", "--ui" in cmd and cmd[cmd.index("--ui") + 1] == "none")
 check("命令带语料与并发", "semianalysis_cc_traces_weka_062126" in cmd and "8" in cmd)
+check("命令总是带 --max-context-length",
+      "--max-context-length" in cmd and cmd[cmd.index("--max-context-length") + 1] == "128000")
 check("输出目录指向 agentx/", str(runner.ARTIFACTS) in cmd)
 check("默认不加 --unsafe-override", "--unsafe-override" not in cmd)
 
@@ -364,6 +389,7 @@ check("失败结果含必填字段", all(k in failed for k in
 stub_cmd = f'"{sys.executable}" "{STUB}"'
 e2e_params = tmp_params / "e2e.jsonl"
 e2e_params.write_text(json.dumps({"concurrency": 4, "benchmark_duration_seconds": 1800,
+                                  "max_context_length": 128000,
                                   "num_dataset_entries": 8,
                                   "agentx_cmd": stub_cmd}), encoding="utf-8")
 
@@ -381,6 +407,7 @@ check("runner 元信息正确",
       e2e["runner"]["name"] == "agentx" and e2e["runner"]["version"] == runner.RUNNER_VERSION)
 check("workload 带并发与模型", e2e["workload"]["concurrency"] == 4
       and e2e["workload"]["model_name"] == "mock-llm")
+check("workload 带 max_context_length", e2e["workload"].get("max_context_length") == 128000)
 check("临时缓存已清理（产物配额）", not (OUT_DIR / ".cache").exists())
 check("结果里没有密钥明文", "supersecret-value" not in json.dumps(e2e, ensure_ascii=False))
 check("日志里没有密钥明文",
@@ -398,14 +425,26 @@ check("agentx 非零退出 → 退出码 1", code == 1, str(code))
 check("agentx 非零退出 → RUNNER_NONZERO_EXIT", failed["error"]["code"] == "RUNNER_NONZERO_EXIT")
 
 bad = tmp_params / "short.jsonl"
-bad.write_text(json.dumps({"benchmark_duration_seconds": 30, "agentx_cmd": stub_cmd}), encoding="utf-8")
+bad.write_text(json.dumps({"concurrency": 4, "benchmark_duration_seconds": 30,
+                           "max_context_length": 128000, "agentx_cmd": stub_cmd}), encoding="utf-8")
 code = runner.run(["--params-file", str(bad), "--url", "http://127.0.0.1:8000/v1",
                    "--model_name", "mock-llm"])
 check("参数错误 → 退出码 2", code == 2, str(code))
 check("参数错误 → VALIDATION_ERROR", read_result()["error"]["code"] == "VALIDATION_ERROR")
 
+bad_ctx = tmp_params / "small-ctx.jsonl"
+bad_ctx.write_text(json.dumps({"concurrency": 4, "benchmark_duration_seconds": 1800,
+                               "max_context_length": 0, "agentx_cmd": stub_cmd}), encoding="utf-8")
+code = runner.run(["--params-file", str(bad_ctx), "--url", "http://127.0.0.1:8000/v1",
+                   "--model_name", "mock-llm"])
+check("max_context_length=0 → 退出码 2", code == 2, str(code))
+check("max_context_length=0 → 报错写明 44048",
+      "44048" in read_result()["error"]["message"], read_result()["error"]["message"])
+
 missing = tmp_params / "no-url.jsonl"
-missing.write_text(json.dumps({"agentx_cmd": stub_cmd}), encoding="utf-8")
+missing.write_text(json.dumps({"concurrency": 4, "benchmark_duration_seconds": 1800,
+                               "max_context_length": 128000, "agentx_cmd": stub_cmd}),
+                   encoding="utf-8")
 code = runner.run(["--params-file", str(missing), "--model_name", "mock-llm"])
 check("缺 AG_SERVED_URL → 退出码 2", code == 2, str(code))
 

@@ -61,7 +61,7 @@ export AG_RUNNER_SEQ="7"
 
 PARAMS="${WORK}/params.jsonl"
 cat > "${PARAMS}" <<EOF
-{"concurrency":4,"benchmark_duration_seconds":1800,"num_dataset_entries":8,"agentx_cmd":"${PYTHON} ${STUB}"}
+{"concurrency":4,"benchmark_duration_seconds":1800,"max_context_length":128000,"num_dataset_entries":8,"agentx_cmd":"${PYTHON} ${STUB}"}
 EOF
 
 OUT_OK="${WORK}/out-ok"
@@ -117,16 +117,28 @@ AG_OUTPUT_DIR="${WORK}/out-bad-param" bash "${RUNNER_DIR}/run.sh" --params-file 
 [ $? -eq 2 ] && pass "参数文件里写公共参数（tokenizer）→ 退出码 2" \
   || fail "参数文件里写公共参数没有被拒（应退出 2）"
 
-# 1.0.20 起 concurrency / benchmark_duration_seconds 必填：缺了在解析期拒绝（不静默按 8/1800 跑）
+# 1.0.20 起 concurrency / benchmark_duration_seconds 必填，1.0.21 起 max_context_length 必填：
+# 缺了在解析期拒绝（不静默按缺省跑）
 REQ_PARAMS="${WORK}/missing-required.jsonl"
 echo '{"dataset_dir":"cc-traces"}' > "${REQ_PARAMS}"
 OUT_REQ="${WORK}/out-missing-required"
 AG_OUTPUT_DIR="${OUT_REQ}" bash "${RUNNER_DIR}/run.sh" --params-file "${REQ_PARAMS}" \
   --url=http://127.0.0.1:8000/v1 --model_name=mock-llm >/dev/null 2>&1
-[ $? -eq 2 ] && pass "缺必填项（concurrency/duration）→ 退出码 2" \
+[ $? -eq 2 ] && pass "缺必填项（concurrency/duration/max_context_length）→ 退出码 2" \
   || fail "缺必填项没有被拒（应退出 2）"
 grep -q "缺少必填参数" "${OUT_REQ}/logs/runner.log" 2>/dev/null \
   && pass "报错写明缺哪些必填项" || fail "报错没写明缺哪些必填项"
+
+# max_context_length 最小可用值 44048：0（不过滤）与过小的阈值都在参数预检阶段拒绝
+SMALL_CTX_PARAMS="${WORK}/small-ctx.jsonl"
+echo '{"concurrency":4,"benchmark_duration_seconds":1800,"max_context_length":0}' > "${SMALL_CTX_PARAMS}"
+OUT_SMALL_CTX="${WORK}/out-small-ctx"
+AG_OUTPUT_DIR="${OUT_SMALL_CTX}" bash "${RUNNER_DIR}/run.sh" --params-file "${SMALL_CTX_PARAMS}" \
+  --url=http://127.0.0.1:8000/v1 --model_name=mock-llm >/dev/null 2>&1
+[ $? -eq 2 ] && pass "max_context_length=0 → 退出码 2" \
+  || fail "max_context_length=0 没有被拒（应退出 2）"
+grep -q "44048" "${OUT_SMALL_CTX}/logs/runner.log" 2>/dev/null \
+  && pass "报错写明最小可用值 44048" || fail "报错没写明最小可用值 44048"
 
 # agentx 失败 → 退出码 1 + 错误码（取消/失败都要留下可读结果，§5.9）
 OUT_FAIL="${WORK}/out-fail"
