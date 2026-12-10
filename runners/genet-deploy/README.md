@@ -37,12 +37,19 @@ genet-deploy/
 |---|---|
 | 输入文件 | 部署描述原文（`input_format: yaml`）。读取优先级：`--params-file` > `$AG_PARAMS_FILE` > `/workspace/input/params.yaml`（§5.3）。**语义原样透传 Genet**（作为 `UcStackInstallRequest.values`），本 Runner 只解析少量展示/路由字段：`package_type`（stack\|pd，缺省 stack，D-53）、`template_path`、`model`、`model_path`；**roles 模板启发式**（新版 unified-cache-stack，§9.3）：顶层键缺省时从 `roles[].files` 脚本体提取——`MODEL_PATH="…"` 赋值（可带 export 前缀）→ `vllm serve` 首参回退（`$MODEL_PATH` 引用用前者解析，其它变量宁缺勿错）与 `--served-model-name`（仅当 Genet 的 `callInfo.model` 只是 release 兜底时采用）。全部 best-effort：找不到保持空值/回退链，解析失败不影响部署 |
 | env（必需） | `AG_GENET_BASE_URL`（Genet OpenAPI 基地址）、`GENET_API_KEY`（Bearer；Task 级 secrets 或平台默认绑定注入，§12.4） |
-| env（可选） | `AG_DEPLOY_TIMEOUT`（部署总窗口秒，缺省 259200=72h）、`AG_DEPLOY_POLL_FAST_INTERVAL=2` / `AG_DEPLOY_POLL_FAST_WINDOW=30` / `AG_DEPLOY_POLL_SLOW_INTERVAL=15` / `AG_DEPLOY_POLL_NOTFOUND_GRACE=180` |
+| env（可选） | `AG_DEPLOY_TIMEOUT`（部署总窗口秒，缺省 259200=72h）、`AG_DEPLOY_PRECHECK=warn\|block`（values 预检模式，缺省 `warn`：只告警继续部署；`block`：缺 service.role / roles 无 ports 在 POST 前退出 2）、`AG_DEPLOY_POLL_FAST_INTERVAL=2` / `AG_DEPLOY_POLL_FAST_WINDOW=30` / `AG_DEPLOY_POLL_SLOW_INTERVAL=15` / `AG_DEPLOY_POLL_NOTFOUND_GRACE=180` |
 | env（元信息） | `AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ`（缺省 `local`/`1`/`1`） |
 | 输出目录 | `$AG_OUTPUT_DIR`（缺省 `/workspace/output`）：`deploy-state.json`、`exports.env`、`logs/`、`raw/` |
 
 部署描述为**必要业务输入**：三通道皆无、或 values/templatePath 全空（Genet 实测会 400，
 §9.2）、或超 100KB（R11）→ 参数预检期退出码 2，不发任何请求。
+
+**values 预检（issue #244 / #303）**：stack 缺 `service.role` 或 roles 没有任何
+`ports/http.ports` 时，缺省只打 WARN 并继续部署（`AG_DEPLOY_PRECHECK=warn`），由
+「deployed 但 endpoint 持续 pending」的节流告警与部署超窗兜底；确定 values 形态受控时可设
+`AG_DEPLOY_PRECHECK=block` 在 POST 前直接退出 2。预检由镜像内的 `values-check`（受限 YAML
+子集解析器）做精确解析：支持与父键同列的无缩进块序列；锚点/别名、非常规缩进等不支持形态
+返回 `ok:false` 并回退行级启发式，**不会静默截断后误杀合法 values**（1.0.11 修复）。
 
 ## 行为要点
 

@@ -50,12 +50,21 @@
 # =============================================================================
 set -euo pipefail
 
-VERSION="1.0.10"
+VERSION="1.0.11"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 mkdir -p "${OUT}/logs" "${OUT}/raw" 2>/dev/null || { echo "无法创建输出目录 ${OUT}" >&2; exit 2; }
 
 LOG="${OUT}/logs/deploy.log"
 log() { printf '[%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" | tee -a "${LOG}"; }
+
+# values 预检模式（issue #303）：warn（默认，只告警）/ block（缺 service.role、roles 无
+# ports 直接退出 2）。误杀比漏报贵：预检漏报只是回到旧行为（endpoint pending 告警 +
+# 超窗收尾），误杀会让合法 values 完全无法部署。非法值按 warn 处理，不拖垮部署。
+PRECHECK_MODE="${AG_DEPLOY_PRECHECK:-warn}"
+case "${PRECHECK_MODE}" in
+  warn|block) : ;;
+  *) log "WARN: AG_DEPLOY_PRECHECK=${PRECHECK_MODE} 非法（warn|block），按 warn 处理"; PRECHECK_MODE="warn" ;;
+esac
 
 # 凭据不出现在任何日志/exports（§12.4）：API_KEY 只进 Authorization 头。
 command -v curl >/dev/null 2>&1 || { log "缺少 curl"; exit 2; }
@@ -193,14 +202,26 @@ case "${PACKAGE_TYPE}" in
        DEPLOY_FAILED invalid_input "package_type must be stack|pd, got: ${PACKAGE_TYPE}" ;;
 esac
 
-# --- values 预检（issue #244：POST 之前拦住「endpoint 永远不会 ready」的空转配置）----
+# --- values 预检（issue #244 / #303：POST 之前提示/拦住「endpoint 永远不会 ready」的配置）----
 # Genet 的就绪判据是 genet_status=deployed 且 callInfo.endpoint.status=ready（D-45），
 # endpoint 由 Genet 从 <release>-api Service 推导——values 不声明 service.role / HTTP
 # 端口时该 Service 根本不会生成，表现为「Pod 全 Ready、release deployed、endpoint
 # 永远 pending」，一路空转到 AG_DEPLOY_TIMEOUT（缺省 72h，现场空转 75 分钟）。
-# 行级启发式（镜像里没有 YAML 解析器）：只拦能确定拦的，漏报的代价是回到旧行为，不会误杀。
+#
+# 但预检是启发式：误杀比漏报贵（issue #303）。默认 AG_DEPLOY_PRECHECK=warn 只告警，
+# 继续部署；block 模式才把下列问题当参数错误退出 2。values-check 解析不了的形态
+# （锚点/别名、非常规缩进）返回 ok=false 时回退行级启发式，不会把合法 values 判死。
 values_precheck() {
   local f="$1" ptype="$2"
+
+  # precheck_fail MSG CODE REASON DETAIL —— block 模式退出 2；warn 模式（默认）只告警继续。
+  precheck_fail() {
+    local msg="$1" fcode="$2" freason="$3" detail="$4"
+    if [ "${PRECHECK_MODE}" = "block" ]; then
+      finish 2 blocked "${msg}" "${fcode}" "${freason}" "${detail}"
+    fi
+    log "WARN: ${msg}（AG_DEPLOY_PRECHECK=warn，继续部署；需要硬拦请设 block）"
+  }
 
   # 精确路径：镜像里编译了 values-check（Go YAML 子集解析器，多阶段构建注入）。
   # 行级启发式有确定性的误放行路径——service 块里嵌套的 annotations.role、脚本体
@@ -215,23 +236,33 @@ values_precheck() {
     local vc
     vc="$("${vc_bin}" "${f}" 2>/dev/null || true)"
     if [ -n "${vc}" ] && printf '%s' "${vc}" | jq -e '(.ok == true)' >/dev/null 2>&1; then
-      if [ "${ptype}" = "stack" ]; then
-        if [ "$(jq -r '.service_present' <<<"${vc}")" != "true" ] || [ -z "$(jq -r '.service_role' <<<"${vc}")" ]; then
-          finish 2 blocked "values 未声明 service.role：Genet 不会生成 <release>-api Service，callInfo.endpoint 永远不会 ready（D-45），部署只会空转到超窗。请补 service: {role: <角色名>, type: ClusterIP, port: <端口>}（现场：官方 uc-stack a2-1e2.yaml 缺这 3 行，补后 20 分钟部署成功）"             DEPLOY_FAILED invalid_values "stack values missing service.role (Genet will never expose an endpoint; issue #244)"
+      local svc_present roles_present
+      svc_present="$(jq -r '.service_present' <<<"${vc}")"
+      roles_present="$(jq -r '.roles_present' <<<"${vc}")"
+      # 自相矛盾：正常 stack values 至少能解析出 service 或 roles 之一；两者都缺说明
+      # 解析器在某个不支持的结构处提前收工了（1.0.10 的静默截断）。按解析失败回退启发式。
+      if [ "${ptype}" = "stack" ] && [ "${svc_present}" != "true" ] && [ "${roles_present}" != "true" ]; then
+        log "WARN: values-check 结果自相矛盾（service/roles 都未命中）→ 回退行级启发式（issue #303）"
+      else
+        if [ "${ptype}" = "stack" ]; then
+          if [ "${svc_present}" != "true" ] || [ -z "$(jq -r '.service_role' <<<"${vc}")" ]; then
+            precheck_fail "values 未声明 service.role：Genet 不会生成 <release>-api Service，callInfo.endpoint 永远不会 ready（D-45），部署只会空转到超窗。请补 service: {role: <角色名>, type: ClusterIP, port: <端口>}（现场：官方 uc-stack a2-1e2.yaml 缺这 3 行，补后 20 分钟部署成功）"             DEPLOY_FAILED invalid_values "stack values missing service.role (Genet will never expose an endpoint; issue #244)"
+          fi
         fi
+        if [ "${roles_present}" = "true" ] && [ "$(jq -r '.any_role_ports' <<<"${vc}")" != "true" ]; then
+          precheck_fail "values 的 roles 未声明任何 ports/http.ports：Genet 没有可暴露的 HTTP Service，endpoint 永远不会 ready（issue #244）。请给角色补 http.ports，并确认 service.role 指向暴露该端口的角色"           DEPLOY_FAILED invalid_values "roles declare no ports (Genet will never expose an endpoint; issue #244)"
+        fi
+        if [ "$(jq -r '.max_pods_per_instance' <<<"${vc}")" -gt 1 ]; then
+          log "WARN: podsPerInstance > 1 时多个实例共用同一 http.ports；Genet mutating webhook 会强制 hostNetwork=true，同节点同端口会调度失败（issue #244）"
+        fi
+        if [ "$(jq -r '.has_engine_like_role' <<<"${vc}")" = "true" ] && [ "$(jq -r '.pod_defaults_accelerator_declared' <<<"${vc}")" != "true" ]; then
+          log "WARN: values 未声明 huawei.com/Ascend910：engine/prefill/decode 角色默认按 8 卡继承（podDefaults.resources），确认这是想要的口径（issue #244）"
+        fi
+        return 0
       fi
-      if [ "$(jq -r '.roles_present' <<<"${vc}")" = "true" ] && [ "$(jq -r '.any_role_ports' <<<"${vc}")" != "true" ]; then
-        finish 2 blocked "values 的 roles 未声明任何 ports/http.ports：Genet 没有可暴露的 HTTP Service，endpoint 永远不会 ready（issue #244）。请给角色补 http.ports，并确认 service.role 指向暴露该端口的角色"           DEPLOY_FAILED invalid_values "roles declare no ports (Genet will never expose an endpoint; issue #244)"
-      fi
-      if [ "$(jq -r '.max_pods_per_instance' <<<"${vc}")" -gt 1 ]; then
-        log "WARN: podsPerInstance > 1 时多个实例共用同一 http.ports；Genet mutating webhook 会强制 hostNetwork=true，同节点同端口会调度失败（issue #244）"
-      fi
-      if [ "$(jq -r '.has_engine_like_role' <<<"${vc}")" = "true" ] && [ "$(jq -r '.pod_defaults_accelerator_declared' <<<"${vc}")" != "true" ]; then
-        log "WARN: values 未声明 huawei.com/Ascend910：engine/prefill/decode 角色默认按 8 卡继承（podDefaults.resources），确认这是想要的口径（issue #244）"
-      fi
-      return 0
+    else
+      log "WARN: values-check 未能解析该 values（$(jq -r '.reason // "unknown"' <<<"${vc}" 2>/dev/null)）→ 回退行级启发式（issue #244）"
     fi
-    log "WARN: values-check 未能解析该 values（$(jq -r '.reason // "unknown"' <<<"${vc}" 2>/dev/null)）→ 回退行级启发式（issue #244）"
   fi
 
   if [ "${ptype}" = "stack" ]; then
@@ -245,13 +276,15 @@ values_precheck() {
       inblk == 1 && /^[[:space:]]+role[[:space:]]*[:=]/ { print "yes"; exit }
     ' "${f}" 2>/dev/null | head -n 1)"
     if [ "${declared}" != "yes" ]; then
-      finish 2 blocked "values 未声明 service.role：Genet 不会生成 <release>-api Service，callInfo.endpoint 永远不会 ready（D-45），部署只会空转到超窗。请补 service: {role: <角色名>, type: ClusterIP, port: <端口>}（现场：官方 uc-stack a2-1e2.yaml 缺这 3 行，补后 20 分钟部署成功）"         DEPLOY_FAILED invalid_values "stack values missing service.role (Genet will never expose an endpoint; issue #244)"
+      precheck_fail "values 未声明 service.role：Genet 不会生成 <release>-api Service，callInfo.endpoint 永远不会 ready（D-45），部署只会空转到超窗。请补 service: {role: <角色名>, type: ClusterIP, port: <端口>}（现场：官方 uc-stack a2-1e2.yaml 缺这 3 行，补后 20 分钟部署成功）"         DEPLOY_FAILED invalid_values "stack values missing service.role (Genet will never expose an endpoint; issue #244)"
     fi
   fi
 
   if grep -qE '^roles[[:space:]]*:' "${f}"; then
-    grep -qE 'ports[[:space:]]*:' "${f}" ||       finish 2 blocked "values 的 roles 未声明任何 ports/http.ports：Genet 没有可暴露的 HTTP Service，endpoint 永远不会 ready（issue #244）。请给角色补 http.ports，并确认 service.role 指向暴露该端口的角色"         DEPLOY_FAILED invalid_values "roles declare no ports (Genet will never expose an endpoint; issue #244)"
-    grep -qE 'podsPerInstance[[:space:]]*:[[:space:]]*([2-9]|[1-9][0-9])' "${f}" &&       log "WARN: podsPerInstance > 1 时多个实例共用同一 http.ports；Genet mutating webhook 会强制 hostNetwork=true，同节点同端口会调度失败（issue #244）"
+    if ! grep -qE 'ports[[:space:]]*:' "${f}"; then
+      precheck_fail "values 的 roles 未声明任何 ports/http.ports：Genet 没有可暴露的 HTTP Service，endpoint 永远不会 ready（issue #244）。请给角色补 http.ports，并确认 service.role 指向暴露该端口的角色"         DEPLOY_FAILED invalid_values "roles declare no ports (Genet will never expose an endpoint; issue #244)"
+    fi
+    grep -qE 'podsPerInstance[[:space:]]*:[[:space:]]*([2-9]|[1-9][0-9])' "${f}"       &&       log "WARN: podsPerInstance > 1 时多个实例共用同一 http.ports；Genet mutating webhook 会强制 hostNetwork=true，同节点同端口会调度失败（issue #244）"
     grep -qE '^[[:space:]]*(name|role)[[:space:]]*:[[:space:]]*(engine|prefill|decode)([[:space:]]|$)' "${f}"       && ! grep -q 'huawei.com/Ascend910' "${f}"       && log "WARN: values 未声明 huawei.com/Ascend910：engine/prefill/decode 角色默认按 8 卡继承（podDefaults.resources），确认这是想要的口径（issue #244）"
   fi
 }

@@ -142,7 +142,22 @@ func parseFirstDoc(raw string) (*node, error) {
 	if p.atEnd() {
 		return &node{kind: kindMap}, nil
 	}
-	return p.parseBlock(p.lines[p.i].indent)
+	root, err := p.parseBlock(p.lines[p.i].indent)
+	if err != nil {
+		return nil, err
+	}
+	// 关键（issue #303）：解析器只支持 YAML 子集；如果还有非空行没被消费，说明
+	// 遇到了不支持的结构（锚点/别名、异常缩进……）。以前这里静默返回半截文档 +
+	// ok:true，run.sh 会把「没解析到 service.role」当成「values 没写」而误杀。
+	// 现在统一 ok=false，run.sh 回退行级启发式，不会把合法 values 判死。
+	p.skipIgnorable()
+	if !p.atEnd() {
+		l := p.lines[p.i]
+		return nil, &parseError{fmt.Sprintf(
+			"YAML 结构不在支持子集内（第 %d 行未解析：%q；锚点/别名与非常规缩进不支持）",
+			p.i+1, strings.TrimSpace(l.raw))}
+	}
+	return root, nil
 }
 
 func (p *parser) skipIgnorable() {
@@ -216,6 +231,9 @@ func (p *parser) parseItemMap(firstIndent int, first string) (*node, error) {
 	n := &node{kind: kindMap}
 	rest := first
 	for {
+		if isAnchorOrAlias(rest) {
+			return nil, &parseError{"YAML 锚点/别名（&/*）不在支持子集内（issue #303）"}
+		}
 		key, val, hasColon := splitKey(rest)
 		if !hasColon {
 			return &node{kind: kindScalar, scalar: strings.TrimSpace(stripComment(rest))}, nil
@@ -268,6 +286,18 @@ func (p *parser) parseMap(indent int) (*node, error) {
 	}
 }
 
+// isSeqItem 报告一行 body 是否是块序列项（"- " 或单独的 "-"）。
+func isSeqItem(body string) bool {
+	return body == "-" || strings.HasPrefix(body, "- ")
+}
+
+// isAnchorOrAlias 报告标量是否以 YAML 锚点 / 别名标记开头（&name / *name）。
+// 解析器明确不支持锚点/别名（issue #303）：碰到就 ok=false，回退行级启发式。
+func isAnchorOrAlias(s string) bool {
+	s = strings.TrimSpace(s)
+	return strings.HasPrefix(s, "&") || strings.HasPrefix(s, "*")
+}
+
 // valueFor 解析 "key:" 之后的值：块标量 / 嵌套块 / flow / 纯标量。
 func (p *parser) valueFor(keyIndent int, rest string) (*node, error) {
 	rest = strings.TrimSpace(stripComment(rest))
@@ -279,7 +309,12 @@ func (p *parser) valueFor(keyIndent int, rest string) (*node, error) {
 			return &node{kind: kindScalar}, nil
 		}
 		l := p.lines[p.i]
-		if l.indent > keyIndent {
+		// YAML 允许块序列与父键同缩进（issue #303 的现场写法）：
+		//   roles:
+		//   - name: engine
+		// 此时 l.indent == keyIndent，但它是序列项，必须按子块解析；否则游标会停在
+		// '- ' 行，parseMap 直接收工，后面的所有顶层键被静默丢弃。
+		if l.indent > keyIndent || (l.indent == keyIndent && isSeqItem(l.body)) {
 			child, err := p.parseBlock(l.indent)
 			if err != nil {
 				return nil, err
@@ -288,6 +323,9 @@ func (p *parser) valueFor(keyIndent int, rest string) (*node, error) {
 		}
 		p.i = save
 		return &node{kind: kindScalar}, nil
+	}
+	if isAnchorOrAlias(rest) {
+		return nil, &parseError{"YAML 锚点/别名（&/*）不在支持子集内（issue #303）"}
 	}
 	switch rest[0] {
 	case '|', '>':
@@ -498,7 +536,11 @@ func (fp *flowParser) parseMap() (*node, error) {
 				if err != nil {
 					return nil, err
 				}
-				val = &node{kind: kindScalar, scalar: unquote(strings.TrimSpace(sv))}
+				sv = strings.TrimSpace(sv)
+				if isAnchorOrAlias(sv) {
+					return nil, &parseError{"YAML 锚点/别名（&/*）不在支持子集内（issue #303）"}
+				}
+				val = &node{kind: kindScalar, scalar: unquote(sv)}
 			}
 		} else {
 			val = &node{kind: kindScalar}
@@ -524,6 +566,9 @@ func (fp *flowParser) parseSeq() (*node, error) {
 			return nil, err
 		}
 		s = strings.TrimSpace(s)
+		if isAnchorOrAlias(s) {
+			return nil, &parseError{"YAML 锚点/别名（&/*）不在支持子集内（issue #303）"}
+		}
 		if strings.HasPrefix(s, "{") {
 			sub, err := parseFlowMap(s)
 			if err != nil {

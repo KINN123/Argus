@@ -23,6 +23,53 @@ func selfTest() error {
 			want: facts{ServicePresent: true, ServiceRole: "engine"},
 		},
 		{
+			// issue #303 现场：官方样例允许块序列与父键同列（dash 不缩进）。
+			// 修前解析器在 "- name" 处静默收工，service/roles 全丢 → 误杀。
+			name: "无缩进块序列（roles/containers 与父键同列）",
+			yaml: "environment:\n" +
+				"  podTemplate:\n" +
+				"    spec:\n" +
+				"      containers:\n" +
+				"      - name: main\n" +
+				"roles:\n" +
+				"- name: engine\n" +
+				"  http:\n" +
+				"    ports:\n" +
+				"    - port: 80\n" +
+				"service:\n" +
+				"  role: engine\n" +
+				"  type: ClusterIP\n" +
+				"  port: 80\n",
+			want: facts{
+				ServicePresent: true, ServiceRole: "engine",
+				RolesPresent: true, RoleCount: 1, AnyRolePorts: true,
+				HasEngineLikeRole: true,
+				Roles:             []roleFacts{{Name: "engine", HasPorts: true}},
+			},
+		},
+		{
+			// 锚点/别名不在子集内：必须 ok=false（回退行级启发式），不能静默截断。
+			name: "锚点/别名 → ok=false",
+			yaml: "podDefaults:\n" +
+				"  resources: &r\n" +
+				"    cpu: '1'\n" +
+				"roles:\n" +
+				"  - name: engine\n" +
+				"    resources: *r\n" +
+				"service:\n" +
+				"  role: engine\n",
+			wantErr: true,
+		},
+		{
+			name: "锚点在 service 之前 → ok=false（不静默丢 service）",
+			yaml: "podDefaults:\n" +
+				"  resources: &r\n" +
+				"    cpu: '1'\n" +
+				"service:\n" +
+				"  role: engine\n",
+			wantErr: true,
+		},
+		{
 			name: "单行 flow service",
 			yaml: "package_type: stack\nservice: {role: engine, type: ClusterIP, port: 80}\n",
 			want: facts{ServicePresent: true, ServiceRole: "engine"},

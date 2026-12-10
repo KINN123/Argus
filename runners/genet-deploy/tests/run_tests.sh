@@ -13,8 +13,12 @@
 #   —   S6 窗口用尽        ：Genet 不可达/未就绪 + AG_DEPLOY_TIMEOUT 用尽 → DEPLOY_BLOCKED(timeout)，exit 1
 #   S7 缺部署描述      ：三通道皆无 → 退出码 2（§5.3/§5.8）
 #   S8 空部署描述      ：values/templatePath 全空 → 退出码 2（参数预检，不发请求）
-#   S11 缺 service.role ：stack values 缺 service.role → 退出码 2（issue #244 预检，不发请求）
-#   S12 roles 无 ports  ：roles 未声明任何 ports → 退出码 2（issue #244 预检，不发请求）
+#   S11 缺 service.role ：stack values 缺 service.role → block 模式 exit 2（issue #244 预检）
+#   S12 roles 无 ports  ：roles 未声明任何 ports → block 模式 exit 2（issue #244 预检）
+#   S13 嵌套 role 诱饵  ：values-check 精确解析（docker）；native 回退启发式
+#   S14 缺 service.role + 默认 warn → 告警继续（issue #303）
+#   S15/16 无缩进块序列  ：默认 warn / block 都正常解析（issue #303）
+#   S17/18 锚点/别名    ：values-check ok=false → 回退启发式（issue #303）
 #
 # 每个 case 断言 deploy-state.json：
 #   1. python -c "import json;json.load(...)" 可解析（任务验收口径）；
@@ -319,7 +323,7 @@ gang:
 EOF
 CASE="s11"; start_stub "${CASE}"
 if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
-run_deploy "${CASE}" "${NOSVC_PARAMS}" "t-s11" "AG_DEPLOY_TIMEOUT=10"; RC=$?
+run_deploy "${CASE}" "${NOSVC_PARAMS}" "t-s11" "AG_DEPLOY_TIMEOUT=10" "AG_DEPLOY_PRECHECK=block"; RC=$?
 check_eq "S11: exit=2" "2" "${RC}"
 check_eq "S11: 未发任何请求（POST 之前拦截）" "0" "$(counter post_install)"
 assert_state "${CASE}" "blocked" "DEPLOY_FAILED"
@@ -339,7 +343,7 @@ service:
 EOF
 CASE="s12"; start_stub "${CASE}"
 if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
-run_deploy "${CASE}" "${NOPORT_PARAMS}" "t-s12" "AG_DEPLOY_TIMEOUT=10"; RC=$?
+run_deploy "${CASE}" "${NOPORT_PARAMS}" "t-s12" "AG_DEPLOY_TIMEOUT=10" "AG_DEPLOY_PRECHECK=block"; RC=$?
 check_eq "S12: exit=2" "2" "${RC}"
 check_eq "S12: 未发任何请求（POST 之前拦截）" "0" "$(counter post_install)"
 assert_state "${CASE}" "blocked" "DEPLOY_FAILED"
@@ -365,7 +369,7 @@ roles:
 EOF
 CASE="s13"; start_stub "${CASE}"
 if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
-run_deploy "${CASE}" "${DECOY_PARAMS}" "t-s13" "AG_DEPLOY_TIMEOUT=10"; RC=$?
+run_deploy "${CASE}" "${DECOY_PARAMS}" "t-s13" "AG_DEPLOY_TIMEOUT=10" "AG_DEPLOY_PRECHECK=block"; RC=$?
 if [ "${MODE}" = "docker" ]; then
   check_eq "S13(docker): exit=2" "2" "${RC}"
   check_eq "S13(docker): 未发任何请求" "0" "$(counter post_install)"
@@ -373,6 +377,92 @@ if [ "${MODE}" = "docker" ]; then
 else
   check_eq "S13(native): 启发式回退放行 → exit 0（记录在案，不视为缺陷）" "0" "${RC}"
 fi
+stop_stub
+
+# ============== S14 默认 warn：缺 service.role 只告警，不拦截（issue #303）==============
+echo "-- S14 缺 service.role + 默认 warn → 告警但继续部署（exit 0）"
+CASE="s14"; start_stub "${CASE}"
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${NOSVC_PARAMS}" "t-s14" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S14: exit=0（默认 warn 不拦）" "0" "${RC}"
+check_eq "S14: 已发 POST（继续部署）" "1" "$(counter post_install)"
+check_contains "S14: 日志有 warn 提示" "AG_DEPLOY_PRECHECK=warn" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+assert_state "${CASE}" "ready" "none"
+stop_stub
+
+# ============== S15 无缩进块序列：默认 warn 不误杀（issue #303）==============
+echo "-- S15 roles/containers 与父键同列 → 默认 warn 正常解析（exit 0）"
+UNINDENTED_PARAMS="${WORK}/params-unindented.yaml"
+cat > "${UNINDENTED_PARAMS}" <<'EOF'
+environment:
+  podTemplate:
+    spec:
+      containers:
+      - name: main
+roles:
+- name: engine
+  http:
+    ports:
+    - port: 80
+service:
+  role: engine
+  type: ClusterIP
+  port: 80
+EOF
+CASE="s15"; start_stub "${CASE}"
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${UNINDENTED_PARAMS}" "t-s15" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S15: exit=0" "0" "${RC}"
+check_eq "S15: 已发 POST" "1" "$(counter post_install)"
+check_eq "S15: 不应误报缺 service.role" "0" "$(grep -c 'values 未声明 service.role' "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null || true)"
+assert_state "${CASE}" "ready" "none"
+stop_stub
+
+# ============== S16 无缩进块序列 + block：解析器必须支持（issue #303）==============
+echo "-- S16 无缩进块序列 + AG_DEPLOY_PRECHECK=block → 仍 exit 0（不误杀）"
+CASE="s16"; start_stub "${CASE}"
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${UNINDENTED_PARAMS}" "t-s16" "AG_DEPLOY_TIMEOUT=60" "AG_DEPLOY_PRECHECK=block"; RC=$?
+check_eq "S16: exit=0（block 模式也不误杀）" "0" "${RC}"
+check_eq "S16: 已发 POST" "1" "$(counter post_install)"
+assert_state "${CASE}" "ready" "none"
+stop_stub
+
+# ============== S17 锚点/别名：默认 warn 回退启发式（issue #303）==============
+echo "-- S17 锚点/别名 → values-check ok=false，回退启发式（exit 0）"
+ANCHOR_PARAMS="${WORK}/params-anchor.yaml"
+cat > "${ANCHOR_PARAMS}" <<'EOF'
+package_type: stack
+podDefaults:
+  resources: &r
+    cpu: '1'
+roles:
+- name: engine
+  http:
+    ports:
+    - port: 80
+service:
+  role: engine
+  type: ClusterIP
+  port: 80
+EOF
+CASE="s17"; start_stub "${CASE}"
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${ANCHOR_PARAMS}" "t-s17" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S17: exit=0" "0" "${RC}"
+check_eq "S17: 已发 POST" "1" "$(counter post_install)"
+check_eq "S17: 不应误报缺 service.role" "0" "$(grep -c 'values 未声明 service.role' "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null || true)"
+assert_state "${CASE}" "ready" "none"
+stop_stub
+
+# ============== S18 锚点/别名 + block：回退启发式仍能放行（issue #303）==============
+echo "-- S18 锚点/别名 + AG_DEPLOY_PRECHECK=block → 回退启发式（exit 0）"
+CASE="s18"; start_stub "${CASE}"
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${ANCHOR_PARAMS}" "t-s18" "AG_DEPLOY_TIMEOUT=60" "AG_DEPLOY_PRECHECK=block"; RC=$?
+check_eq "S18: exit=0" "0" "${RC}"
+check_eq "S18: 已发 POST" "1" "$(counter post_install)"
+assert_state "${CASE}" "ready" "none"
 stop_stub
 
 # ============== S9 roles 模板启发式：脚本体里的模型路径与服务名 ==============
