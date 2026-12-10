@@ -76,6 +76,10 @@ func TestLoad_Defaults(t *testing.T) {
 	if c.SessionCookie != "ag_session" {
 		t.Errorf("SessionCookie = %q, 期望 ag_session", c.SessionCookie)
 	}
+	// #299：默认隐藏 buildkit 构建缓存仓库（.../cache）。
+	if len(c.HarborExcludeRepositories) != 1 || c.HarborExcludeRepositories[0] != "*/cache" {
+		t.Errorf("HarborExcludeRepositories = %v, 期望 [*/cache]", c.HarborExcludeRepositories)
+	}
 }
 
 func TestLoad_Overrides(t *testing.T) {
@@ -368,5 +372,31 @@ func TestEnvBytes(t *testing.T) {
 				t.Fatalf("envBytes(%q) 错误文案缺少 %q: %v", raw, want, err)
 			}
 		}
+	}
+}
+
+// TestLoad_HarborExcludeRepositories 覆盖 #299 的配置口径：
+// 缺省 [*/cache]；逗号/空白分隔；显式空串 = 关闭过滤。
+func TestLoad_HarborExcludeRepositories(t *testing.T) {
+	clearArgusEnv(t)
+	t.Setenv("AG_DB_DSN", "postgres://u:p@localhost:5432/argus")
+	t.Setenv("AG_HARBOR_EXCLUDE_REPOSITORIES", "*/cache,  */buildcache")
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(c.HarborExcludeRepositories) != 2 ||
+		c.HarborExcludeRepositories[0] != "*/cache" ||
+		c.HarborExcludeRepositories[1] != "*/buildcache" {
+		t.Fatalf("HarborExcludeRepositories = %v", c.HarborExcludeRepositories)
+	}
+
+	t.Setenv("AG_HARBOR_EXCLUDE_REPOSITORIES", "")
+	c, err = Load()
+	if err != nil {
+		t.Fatalf("Load(空串): %v", err)
+	}
+	if len(c.HarborExcludeRepositories) != 0 {
+		t.Fatalf("显式空串应关闭过滤，得到 %v", c.HarborExcludeRepositories)
 	}
 }

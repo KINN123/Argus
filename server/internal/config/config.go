@@ -166,6 +166,10 @@ type Config struct {
 	HarborTimeout time.Duration
 	// HarborCacheTTL 是目录缓存 TTL（AG_HARBOR_CACHE_TTL，默认 5m）。
 	HarborCacheTTL time.Duration
+	// HarborExcludeRepositories 是镜像仓库树里要隐藏的仓库名 glob
+	// （AG_HARBOR_EXCLUDE_REPOSITORIES，逗号/空白分隔；缺省 ["*/cache"]，
+	// 显式设为空串 = 不隐藏）。`*` 可跨 `/`，大小写不敏感（#299：buildkit 构建缓存仓库）。
+	HarborExcludeRepositories []string
 
 	// ---- 观测层（资源池/服务/阻塞诊断，观测指南 §3.5）----
 
@@ -355,6 +359,13 @@ func Load() (*Config, error) {
 		return nil, err
 	} else {
 		c.HarborCacheTTL = harborTTL
+	}
+	// 构建缓存仓库（如 <project>/<repo>/cache）的 tag 是 sha256，不是可拉取版本；
+	// 默认从仓库树里隐藏。显式设空串（AG_HARBOR_EXCLUDE_REPOSITORIES=）可关闭过滤。
+	if raw, ok := os.LookupEnv("AG_HARBOR_EXCLUDE_REPOSITORIES"); ok {
+		c.HarborExcludeRepositories = splitList(raw)
+	} else {
+		c.HarborExcludeRepositories = []string{"*/cache"}
 	}
 
 	if raw := env("AG_SESSION_TTL", ""); raw != "" {

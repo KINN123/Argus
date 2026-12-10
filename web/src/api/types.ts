@@ -727,11 +727,13 @@ export interface ModelListing {
 export interface ImageTreeNode {
   key: string
   title: string
-  /** `namespace` = 可展开目录；`image` = 叶子（带完整仓库名） */
+  /** `namespace` = 可展开目录；`image` = 仓库（带完整仓库名，可选择） */
   type: 'namespace' | 'image'
   /** 仅 `type=image`：`project/repository` 形态的完整仓库名（`/images/tags` 的入参） */
   image?: string
+  /** `type=image` 且没有子仓库时为 true；namespace 恒为 false */
   is_leaf: boolean
+  /** 子节点；`type=image` 且同时是其他仓库路径前缀时也可能有 */
   children?: ImageTreeNode[]
 }
 
@@ -747,6 +749,8 @@ export interface ImageTree {
   limit?: number
   /** `true` = 命中 limit 或扫描页数上限仍有更多结果，应提示收窄关键字 */
   truncated?: boolean
+  /** 被 `AG_HARBOR_EXCLUDE_REPOSITORIES` 过滤掉、未出现在树里的仓库数（如构建缓存仓库） */
+  excluded_count?: number
   probed_at?: Timestamp | null
 }
 

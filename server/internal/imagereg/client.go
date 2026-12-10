@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -84,6 +85,14 @@ type Repository struct {
 	Description string `json:"description,omitempty"`
 }
 
+// RepositoryList 是仓库列举结果（含过滤计数，供前端提示“隐藏了多少”）。
+type RepositoryList struct {
+	Repositories []Repository
+	Truncated    bool
+	// Excluded 是命中排除规则、未返回的仓库数（#299：构建缓存仓库）。
+	Excluded int
+}
+
 // Options 是客户端构造参数。
 type Options struct {
 	// BaseURL 例如 https://harbor.example.com，末尾斜杠自行裁剪。
@@ -97,14 +106,18 @@ type Options struct {
 	Insecure bool
 	// Timeout 默认 15s；0 取默认。
 	Timeout time.Duration
+	// ExcludeRepositories 是要从列表里剔除的仓库名 glob（空 = 不剔除）。
+	// `*` 匹配任意字符（含 `/`），`?` 匹配单字符；大小写不敏感。
+	ExcludeRepositories []string
 }
 
 // Client 是 Harbor v2.0 的只读 HTTP 客户端。
 type Client struct {
-	base string
-	user string
-	pass string
-	http *http.Client
+	base    string
+	user    string
+	pass    string
+	http    *http.Client
+	exclude []*regexp.Regexp
 }
 
 // pageSize 是 Harbor 分页大小（v2.0 上限 100）。
@@ -143,9 +156,10 @@ func NewClient(o Options) (*Client, error) {
 		tlsCfg.RootCAs = pool
 	}
 	return &Client{
-		base: base,
-		user: o.Username,
-		pass: o.Password,
+		base:    base,
+		user:    o.Username,
+		pass:    o.Password,
+		exclude: compileExcludeRepositories(o.ExcludeRepositories),
 		http: &http.Client{
 			Timeout: timeout,
 			Transport: &http.Transport{
@@ -154,6 +168,48 @@ func NewClient(o Options) (*Client, error) {
 			},
 		},
 	}, nil
+}
+
+// compileExcludeRepositories 把仓库名 glob 编译成大小写不敏感的正则。
+// `*` 允许跨 `/`（`*/cache` 要命中 `ai-dailybuild/<repo>/cache`），`?` 匹配单字符；
+// 其余字符按字面量处理，模式里出现正则元字符不会改变语义。
+func compileExcludeRepositories(patterns []string) []*regexp.Regexp {
+	out := make([]*regexp.Regexp, 0, len(patterns))
+	for _, raw := range patterns {
+		pattern := strings.TrimSpace(raw)
+		if pattern == "" {
+			continue
+		}
+		var b strings.Builder
+		b.WriteString("(?i)^")
+		for _, r := range pattern {
+			switch r {
+			case '*':
+				b.WriteString(".*")
+			case '?':
+				b.WriteString(".")
+			default:
+				b.WriteString(regexp.QuoteMeta(string(r)))
+			}
+		}
+		b.WriteString("$")
+		re, err := regexp.Compile(b.String())
+		if err != nil {
+			continue // 构建出来的模式不会失败；防御一下不让配置拖垮启动
+		}
+		out = append(out, re)
+	}
+	return out
+}
+
+// excludedRepo 报告仓库名是否命中排除规则（#299：构建缓存仓库）。
+func (c *Client) excludedRepo(name string) bool {
+	for _, re := range c.exclude {
+		if re.MatchString(name) {
+			return true
+		}
+	}
+	return false
 }
 
 // Host 返回配置里的 registry host（scheme://host），供 API 层回显（不含任何凭据）。
@@ -268,17 +324,18 @@ func (h harborRepo) fullName() string {
 }
 
 // Repositories 列出仓库（可带关键字做**客户端**子串过滤，大小写不敏感，匹配
-// 仓库名与描述）。返回 (仓库, 是否截断, error)：
-//   - 截断 = 命中 limit 或扫描页数上限时仍有更多结果，前端应提示收窄关键字；
+// 仓库名与描述；命中 ExcludeRepositories 的仓库被剔除并计入 Excluded）：
+//   - Truncated = 命中 limit 或扫描页数上限时仍有更多结果，前端应提示收窄关键字；
 //   - 全局仓库接口失败且给了关键字时，回退 /api/v2.0/search。
-func (c *Client) Repositories(ctx context.Context, keyword string, limit int) ([]Repository, bool, error) {
+//
+// 剔除发生在 limit 截断之前：构建缓存仓库不占前端的名额（#299）。
+func (c *Client) Repositories(ctx context.Context, keyword string, limit int) (RepositoryList, error) {
 	if limit <= 0 {
 		limit = 200
 	}
 	kw := strings.ToLower(strings.TrimSpace(keyword))
 	seen := map[string]bool{}
-	out := make([]Repository, 0, min(limit, pageSize))
-	truncated := false
+	res := RepositoryList{Repositories: make([]Repository, 0, min(limit, pageSize))}
 
 	for page := 1; page <= maxScanPages; page++ {
 		path := fmt.Sprintf("/api/v2.0/repositories?page=%d&page_size=%d", page, pageSize)
@@ -287,14 +344,14 @@ func (c *Client) Repositories(ctx context.Context, keyword string, limit int) ([
 			if page == 1 && kw != "" {
 				// 老 Harbor 的全局仓库接口可能不可用；有关键字时用 search 兜底。
 				if repos, sErr := c.searchRepositories(ctx, keyword, limit); sErr == nil {
-					return repos, false, nil
+					return repos, nil
 				}
 			}
-			return nil, false, err
+			return RepositoryList{}, err
 		}
 		var items []harborRepo
 		if err := json.Unmarshal(body, &items); err != nil {
-			return nil, false, fmt.Errorf("%w: 解码仓库列表失败: %v", ErrBadResponse, err)
+			return RepositoryList{}, fmt.Errorf("%w: 解码仓库列表失败: %v", ErrBadResponse, err)
 		}
 		for _, it := range items {
 			name := it.fullName()
@@ -306,47 +363,55 @@ func (c *Client) Repositories(ctx context.Context, keyword string, limit int) ([
 				!strings.Contains(strings.ToLower(it.Description), kw) {
 				continue
 			}
-			out = append(out, Repository{Name: name, Description: it.Description})
-			if len(out) >= limit {
-				truncated = true
-				return out, truncated, nil
+			if c.excludedRepo(name) {
+				res.Excluded++
+				continue
+			}
+			res.Repositories = append(res.Repositories, Repository{Name: name, Description: it.Description})
+			if len(res.Repositories) >= limit {
+				res.Truncated = true
+				return res, nil
 			}
 		}
 		if len(items) < pageSize {
 			break // 末页
 		}
 		if page == maxScanPages {
-			truncated = true
+			res.Truncated = true
 		}
 	}
-	return out, truncated, nil
+	return res, nil
 }
 
 // searchRepositories 是 /api/v2.0/search?q= 的兜底（只取 repository 结果）。
-func (c *Client) searchRepositories(ctx context.Context, keyword string, limit int) ([]Repository, error) {
+func (c *Client) searchRepositories(ctx context.Context, keyword string, limit int) (RepositoryList, error) {
 	path := "/api/v2.0/search?q=" + url.QueryEscape(keyword)
 	body, _, err := c.get(ctx, path)
 	if err != nil {
-		return nil, err
+		return RepositoryList{}, err
 	}
 	var payload struct {
 		Repository []harborRepo `json:"repository"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, fmt.Errorf("%w: 解码搜索结果失败: %v", ErrBadResponse, err)
+		return RepositoryList{}, fmt.Errorf("%w: 解码搜索结果失败: %v", ErrBadResponse, err)
 	}
-	out := make([]Repository, 0, len(payload.Repository))
+	res := RepositoryList{Repositories: make([]Repository, 0, len(payload.Repository))}
 	for _, it := range payload.Repository {
 		name := it.fullName()
 		if name == "" {
 			continue
 		}
-		out = append(out, Repository{Name: name, Description: it.Description})
-		if len(out) >= limit {
+		if c.excludedRepo(name) {
+			res.Excluded++
+			continue
+		}
+		res.Repositories = append(res.Repositories, Repository{Name: name, Description: it.Description})
+		if len(res.Repositories) >= limit {
 			break
 		}
 	}
-	return out, nil
+	return res, nil
 }
 
 // harborArtifact 是 /artifacts?with_tag=true 的一项。
@@ -366,8 +431,14 @@ func (c *Client) Tags(ctx context.Context, image string, page int) ([]string, in
 	if page <= 0 {
 		page = 1
 	}
+	// Harbor 的 gin 路由会先把 URL 解码一次再按 `/` 切路由，所以多级仓库名
+	// （`project/repo/cache`）里的 `/` 必须编码**两次**（`%252F`）才能命中：
+	//   /repositories/a%2Fb/artifacts  → 解码成 /repositories/a/b/artifacts → 404
+	//   /repositories/a%252Fb/artifacts → 解码一次仍是 a%2Fb，handler 再解码 → a/b
+	// 单级仓库名 double-escape 后不变。
+	repo = url.PathEscape(url.PathEscape(repo))
 	path := fmt.Sprintf("/api/v2.0/projects/%s/repositories/%s/artifacts?page=%d&page_size=%d&with_tag=true&q=tags=*",
-		url.PathEscape(project), url.PathEscape(repo), page, pageSize)
+		url.PathEscape(project), repo, page, pageSize)
 	body, _, err := c.get(ctx, path)
 	if err != nil {
 		return nil, 0, err

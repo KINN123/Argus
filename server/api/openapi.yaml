@@ -2577,6 +2577,10 @@ paths:
         匹配仓库名与描述），按 `(keyword, limit)` 缓存 `AG_HARBOR_CACHE_TTL`（默认 5m）+ 单飞。
         标签**不在**树里（按 image 懒加载，见 `/images/tags`）。
 
+        仓库名命中 `AG_HARBOR_EXCLUDE_REPOSITORIES`（逗号分隔 glob，默认 `*/cache`）时
+        不进入树、也不占 `limit` 名额——构建缓存仓库的 tag 是 sha256，不是可拉取版本（#299）。
+        被隐藏的数量在 `excluded_count` 回显。
+
         `available:false` **不是错误**：未配置 Harbor（`registry_not_configured`）、凭据无效
         （`auth_failed`）、证书校验失败（`tls_error`）、不可达 / 超时（`unreachable`）、
         上游异常（`upstream_error`）都返回 200——镜像选择器是增强，前端拿不到列表就退回手填，
@@ -7679,7 +7683,10 @@ components:
       type: object
       description: |
         镜像仓库树的一个节点（D-90）：`namespace` 是可展开的目录（`team/base` 这种多级前缀），
-        `image` 是叶子（带完整仓库名 `project/.../repo`）。标签不在树里，按 image 懒加载。
+        `image` 是一个仓库（带完整仓库名 `project/.../repo`，可作为 `/images/tags` 的入参）。
+        一个仓库名同时是其他仓库路径的前缀时，节点保持 `type=image` 且带 `children`
+        （`is_leaf=false`）——前缀仓库仍可选择（#299，与 Genet 的 Registry 树一致）。
+        标签不在树里，按 image 懒加载。
       required: [key, title, type, is_leaf]
       additionalProperties: true
       properties:
@@ -7700,11 +7707,12 @@ components:
           example: flash_stor/vllm-ascend
         is_leaf:
           type: boolean
+          description: '`type=image` 且没有子仓库时为 true；namespace 恒为 false'
         children:
           type: array
           items:
             $ref: '#/components/schemas/ImageTreeNode'
-          description: 仅 `type=namespace`：子节点（按 key 升序）
+          description: 子节点（按 key 升序）；`type=image` 且是其他仓库前缀时也可能有
 
     ImageTree:
       type: object
@@ -7742,6 +7750,9 @@ components:
         truncated:
           type: boolean
           description: '`true` = 命中 limit 或扫描页数上限仍有更多结果，应提示收窄 `keyword`'
+        excluded_count:
+          type: integer
+          description: 本次扫描中被 `AG_HARBOR_EXCLUDE_REPOSITORIES` 过滤掉、未出现在树里的仓库数（如构建缓存仓库；命中 limit 后不再继续扫描）
         probed_at:
           type: string
           format: date-time

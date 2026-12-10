@@ -69,7 +69,8 @@ func TestListImages_Tree(t *testing.T) {
 			Total:     1,
 			Limit:     200,
 			Truncated: false,
-			ProbedAt:  time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC),
+			Excluded:  4,
+			ProbedAt:  time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC),
 		},
 	}
 	e := newAdminTestEnvWith(t, func(d *Deps) { d.ImageCatalog = fake })
@@ -85,6 +86,9 @@ func TestListImages_Tree(t *testing.T) {
 	}
 	if got["truncated"] != false {
 		t.Fatalf("truncated 应为 false: %v", got["truncated"])
+	}
+	if got["excluded_count"] != float64(4) {
+		t.Fatalf("excluded_count 应回显 4: %v", got["excluded_count"])
 	}
 	if fake.lastLimit != imageTreeDefaultLimit {
 		t.Fatalf("缺省 limit 应为 %d, got %d", imageTreeDefaultLimit, fake.lastLimit)

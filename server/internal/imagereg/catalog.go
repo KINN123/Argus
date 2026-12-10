@@ -15,7 +15,9 @@ type TreeResult struct {
 	Total     int
 	Limit     int
 	Truncated bool
-	ProbedAt  time.Time
+	// Excluded 是被排除规则隐藏的仓库数（#299：构建缓存仓库），供前端提示。
+	Excluded int
+	ProbedAt time.Time
 }
 
 // TagsResult 是一次标签分页的结果。NextPage 为 0 表示没有下一页。
@@ -80,15 +82,16 @@ func (c *Catalog) Tree(ctx context.Context, keyword string, limit int) (TreeResu
 	c.mu.Unlock()
 
 	v, err := c.single(ctx, key, func(ctx context.Context) (any, error) {
-		repos, truncated, err := c.client.Repositories(ctx, keyword, limit)
+		repos, err := c.client.Repositories(ctx, keyword, limit)
 		if err != nil {
 			return nil, err
 		}
 		res := TreeResult{
-			Nodes:     BuildRepositoryTree(repos),
-			Total:     len(repos),
+			Nodes:     BuildRepositoryTree(repos.Repositories),
+			Total:     len(repos.Repositories),
 			Limit:     limit,
-			Truncated: truncated,
+			Truncated: repos.Truncated,
+			Excluded:  repos.Excluded,
 			ProbedAt:  c.now().UTC(),
 		}
 		c.mu.Lock()

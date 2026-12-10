@@ -14,8 +14,16 @@ import (
 // newTestClient 起一个假 Harbor，返回客户端与关闭函数。
 func newTestClient(t *testing.T, h http.HandlerFunc) (*Client, func()) {
 	t.Helper()
+	return newTestClientWithOptions(t, Options{Username: "robot", Password: "secret"}, h)
+}
+
+// newTestClientWithOptions 是带额外 Options 的构造（排除规则等）。
+func newTestClientWithOptions(t *testing.T, opts Options, h http.HandlerFunc) (*Client, func()) {
+	t.Helper()
 	srv := httptest.NewServer(h)
-	c, err := NewClient(Options{BaseURL: srv.URL, Username: "robot", Password: "secret", Timeout: 5 * time.Second})
+	opts.BaseURL = srv.URL
+	opts.Timeout = 5 * time.Second
+	c, err := NewClient(opts)
 	if err != nil {
 		srv.Close()
 		t.Fatalf("NewClient: %v", err)
@@ -57,18 +65,18 @@ func TestRepositoriesPaginatesFiltersAndDedupes(t *testing.T) {
 	})
 	defer closeFn()
 
-	repos, truncated, err := c.Repositories(context.Background(), "VLLM", 10)
+	res, err := c.Repositories(context.Background(), "VLLM", 10)
 	if err != nil {
 		t.Fatalf("Repositories: %v", err)
 	}
-	if truncated {
+	if res.Truncated {
 		t.Fatalf("未命中 limit 不应截断")
 	}
-	if len(repos) != 2 {
-		t.Fatalf("关键字过滤 + 去重后应剩 2 条, got %d: %+v", len(repos), repos)
+	if len(res.Repositories) != 2 {
+		t.Fatalf("关键字过滤 + 去重后应剩 2 条, got %d: %+v", len(res.Repositories), res.Repositories)
 	}
-	if repos[0].Name != "flash_stor/vllm-ascend" || repos[1].Name != "flash_stor/vllm-ascend-dup" {
-		t.Fatalf("结果不符: %+v", repos)
+	if res.Repositories[0].Name != "flash_stor/vllm-ascend" || res.Repositories[1].Name != "flash_stor/vllm-ascend-dup" {
+		t.Fatalf("结果不符: %+v", res.Repositories)
 	}
 	if len(pages) != 2 {
 		t.Fatalf("应翻两页, got %v", pages)
@@ -88,12 +96,12 @@ func TestRepositoriesTruncatesAtLimit(t *testing.T) {
 	})
 	defer closeFn()
 
-	repos, truncated, err := c.Repositories(context.Background(), "", 5)
+	res, err := c.Repositories(context.Background(), "", 5)
 	if err != nil {
 		t.Fatalf("Repositories: %v", err)
 	}
-	if len(repos) != 5 || !truncated {
-		t.Fatalf("命中 limit 应截断: len=%d truncated=%v", len(repos), truncated)
+	if len(res.Repositories) != 5 || !res.Truncated {
+		t.Fatalf("命中 limit 应截断: len=%d truncated=%v", len(res.Repositories), res.Truncated)
 	}
 }
 
@@ -118,12 +126,87 @@ func TestRepositoriesFallsBackToSearch(t *testing.T) {
 	})
 	defer closeFn()
 
-	repos, truncated, err := c.Repositories(context.Background(), "vllm", 10)
+	res, err := c.Repositories(context.Background(), "vllm", 10)
 	if err != nil {
 		t.Fatalf("应回退 search: %v", err)
 	}
-	if !searchHit || len(repos) != 1 || truncated {
-		t.Fatalf("search 兜底不符: hit=%v repos=%+v truncated=%v", searchHit, repos, truncated)
+	if !searchHit || len(res.Repositories) != 1 || res.Truncated {
+		t.Fatalf("search 兜底不符: hit=%v repos=%+v truncated=%v", searchHit, res.Repositories, res.Truncated)
+	}
+}
+
+// #299：构建缓存仓库（*/cache）默认不进仓库树，且不占 limit 名额。
+func TestRepositoriesExcludesBuildCache(t *testing.T) {
+	repos := []map[string]any{
+		{"name": "ai-dailybuild/ucm-sglang.a2"},
+		{"name": "ai-dailybuild/ucm-sglang.a2/cache"},
+		{"name": "ai-dailybuild/ucm-vllm/cache"},
+		{"name": "flash_stor/vllm-ascend"},
+		{"name": "flash_stor/vllm-ascend/cache"},
+	}
+	c, closeFn := newTestClientWithOptions(t,
+		Options{ExcludeRepositories: []string{"*/cache"}},
+		func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(repos)
+		})
+	defer closeFn()
+
+	res, err := c.Repositories(context.Background(), "", 10)
+	if err != nil {
+		t.Fatalf("Repositories: %v", err)
+	}
+	if len(res.Repositories) != 2 || res.Excluded != 3 {
+		t.Fatalf("应剩 2 个真仓库、隐藏 3 个 cache，得到 repos=%+v excluded=%d",
+			res.Repositories, res.Excluded)
+	}
+	if res.Repositories[0].Name != "ai-dailybuild/ucm-sglang.a2" ||
+		res.Repositories[1].Name != "flash_stor/vllm-ascend" {
+		t.Fatalf("剩余仓库不符: %+v", res.Repositories)
+	}
+	if res.Truncated {
+		t.Fatalf("未命中 limit 不应截断")
+	}
+
+	// limit 只数真实仓库：cache 不能把名额吃掉。命中 limit 后不再继续扫描，
+	// 所以 excluded 只统计扫描过的 cache（这里 2 个）。
+	res, err = c.Repositories(context.Background(), "", 2)
+	if err != nil {
+		t.Fatalf("Repositories(limit=2): %v", err)
+	}
+	if len(res.Repositories) != 2 || !res.Truncated || res.Excluded != 2 {
+		t.Fatalf("limit=2 应返回 2 个真仓库并截断，得到 %+v", res)
+	}
+
+	// 没有排除规则时全部返回。
+	all, closeAll := newTestClientWithOptions(t, Options{}, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(repos)
+	})
+	defer closeAll()
+	res, err = all.Repositories(context.Background(), "", 10)
+	if err != nil {
+		t.Fatalf("Repositories(no exclude): %v", err)
+	}
+	if len(res.Repositories) != 5 || res.Excluded != 0 {
+		t.Fatalf("未配置排除规则时不应过滤，得到 %+v", res)
+	}
+}
+
+// #299：多级仓库名在 Harbor API 路径里要编码两次（%252F），否则 Harbor 会 404。
+func TestTagsDoubleEscapesMultiLevelRepository(t *testing.T) {
+	var gotPath string
+	c, closeFn := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.EscapedPath()
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{"tags": []map[string]any{{"name": "c07711f5fa7c"}}},
+		})
+	})
+	defer closeFn()
+
+	if _, _, err := c.Tags(context.Background(), "ai-dailybuild/ucm-sglang.a2/cache", 1); err != nil {
+		t.Fatalf("Tags: %v", err)
+	}
+	if !strings.Contains(gotPath, "ucm-sglang.a2%252Fcache") {
+		t.Fatalf("多级仓库名应双重编码成 %%252F，实际路径 %s", gotPath)
 	}
 }
 
@@ -211,6 +294,28 @@ func TestBuildRepositoryTreeNestsAndSorts(t *testing.T) {
 	}
 	if base.Children[0].Image != "team/base/cuda" {
 		t.Fatalf("三层镜像叶子不符: %+v", base.Children[0])
+	}
+}
+
+// #299（参考 Genet）：一个仓库名同时是其他仓库路径的前缀时，该节点仍必须
+// type=image 可选，不能退化成不可点的 namespace。
+func TestBuildRepositoryTreePrefixRepoStaysSelectable(t *testing.T) {
+	nodes := BuildRepositoryTree([]Repository{
+		{Name: "ai-dailybuild/ucm-sglang.a2"},
+		{Name: "ai-dailybuild/ucm-sglang.a2/cache"},
+	})
+	if len(nodes) != 1 || nodes[0].Key != "ai-dailybuild" {
+		t.Fatalf("顶层应只有 project 节点: %+v", nodes)
+	}
+	img := nodes[0].Children[0]
+	if img.Type != NodeImage || img.Image != "ai-dailybuild/ucm-sglang.a2" {
+		t.Fatalf("前缀仓库应保持 type=image/image=完整名，得到 %+v", img)
+	}
+	if img.IsLeaf {
+		t.Fatalf("有子仓库时 is_leaf 应为 false: %+v", img)
+	}
+	if len(img.Children) != 1 || img.Children[0].Image != "ai-dailybuild/ucm-sglang.a2/cache" {
+		t.Fatalf("应保留 cache 子仓库: %+v", img.Children)
 	}
 }
 

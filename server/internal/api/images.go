@@ -74,13 +74,14 @@ func (s *Server) handleListImages(w http.ResponseWriter, r *http.Request) {
 		res.Nodes = []imagereg.Node{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"available": true,
-		"registry":  s.imageCatalog.Host(),
-		"nodes":     res.Nodes,
-		"total":     res.Total,
-		"limit":     res.Limit,
-		"truncated": res.Truncated,
-		"probed_at": res.ProbedAt,
+		"available":      true,
+		"registry":       s.imageCatalog.Host(),
+		"nodes":          res.Nodes,
+		"total":          res.Total,
+		"limit":          res.Limit,
+		"truncated":      res.Truncated,
+		"excluded_count": res.Excluded,
+		"probed_at":      res.ProbedAt,
 	})
 }
 

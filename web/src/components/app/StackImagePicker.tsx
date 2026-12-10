@@ -125,6 +125,7 @@ export function StackImagePicker({
           <>
             <p className="text-2xs text-fg-3">
               {tree.registry ? `来源：${tree.registry} · ` : ''}共 {tree.total ?? rows.length} 个仓库
+              {tree.excluded_count ? ` · 已隐藏 ${tree.excluded_count} 个构建缓存仓库` : ''}
               {tree.truncated ? ' · 结果已截断，请用关键字收窄' : ''}
             </p>
             <div className="flex min-h-0 flex-1 gap-3 overflow-hidden">

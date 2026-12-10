@@ -184,6 +184,11 @@ harbor:
     key: password
   timeout: 15s         # 单次 Harbor 请求超时（AG_HARBOR_TIMEOUT）
   cacheTTL: 5m         # 目录缓存 TTL（AG_HARBOR_CACHE_TTL）
+  # 仓库树里隐藏的仓库名 glob（AG_HARBOR_EXCLUDE_REPOSITORIES，逗号分隔）。
+  # 默认隐藏 buildkit/构建缓存仓库（`.../cache`，tag 是 64 位 sha256，不是可拉取版本）；
+  # `*` 可跨 `/`，大小写不敏感。设为 [] 可关闭过滤。
+  excludeRepositories:
+    - "*/cache"
 
 # ---- 观测层（资源池 / 服务 / 阻塞诊断，只读）----
 # 与上面的 genet 块**相互独立**（观测红线 #13：deploy runner 的 CA/Key 与

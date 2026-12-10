@@ -56,6 +56,8 @@ data:
   {{- end }}
   AG_HARBOR_TIMEOUT: {{ .Values.harbor.timeout | quote }}
   AG_HARBOR_CACHE_TTL: {{ .Values.harbor.cacheTTL | quote }}
+  # 构建缓存仓库过滤（#299）：逗号分隔的 glob；空 = 不过滤。
+  AG_HARBOR_EXCLUDE_REPOSITORIES: {{ join "," .Values.harbor.excludeRepositories | quote }}
   {{- end }}
   {{- /* 观测层（观测指南 §3.5）：与 genet 块相互独立（红线 #12/#13）。
        API Key 是敏感项，走 deployment 的 secretKeyRef，不进 ConfigMap。

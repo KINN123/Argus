@@ -244,12 +244,13 @@ func run() error {
 	if cfg.HarborURL == "" {
 		logger.Info("镜像目录未配置（AG_HARBOR_URL 为空，GET /images 降级 available:false）")
 	} else if imgClient, err := imagereg.NewClient(imagereg.Options{
-		BaseURL:  cfg.HarborURL,
-		Username: cfg.HarborUsername,
-		Password: cfg.HarborPassword,
-		CAFile:   cfg.HarborCAFile,
-		Insecure: cfg.HarborInsecure,
-		Timeout:  cfg.HarborTimeout,
+		BaseURL:             cfg.HarborURL,
+		Username:            cfg.HarborUsername,
+		Password:            cfg.HarborPassword,
+		CAFile:              cfg.HarborCAFile,
+		Insecure:            cfg.HarborInsecure,
+		Timeout:             cfg.HarborTimeout,
+		ExcludeRepositories: cfg.HarborExcludeRepositories,
 	}); err != nil {
 		logger.Warn("镜像目录未接线（GET /images 降级 available:false）", "err", err)
 	} else {
@@ -258,7 +259,8 @@ func run() error {
 		}
 		imageCatalog = imagereg.NewCatalog(imgClient, cfg.HarborCacheTTL, logger)
 		logger.Info("镜像目录就绪", "registry", imgClient.Host(), "ttl", cfg.HarborCacheTTL,
-			"authenticated", cfg.HarborUsername != "")
+			"authenticated", cfg.HarborUsername != "",
+			"exclude_repositories", cfg.HarborExcludeRepositories)
 	}
 
 	// ---- 观测层（资源池 / 服务 / 阻塞诊断；观测指南 §3.5）----
