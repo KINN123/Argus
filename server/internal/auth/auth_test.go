@@ -328,3 +328,22 @@ func TestFromRequestPATBranch(t *testing.T) {
 		t.Fatalf("dev 模式 PAT 前缀就是普通 subject: %+v %v", id, err)
 	}
 }
+
+// TestNormalizeSubject 覆盖身份边界的归一规则（#297）：
+// 只剥重复的 user: 前缀，正常 subject 与其它 actor 形态不受影响。
+func TestNormalizeSubject(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"alice", "alice"},
+		{" 00943866 ", "00943866"},
+		{"user:alice", "alice"},
+		{"user:user:alice", "alice"},
+		{"system:orchestrator", "system:orchestrator"},
+		{"anonymous", "anonymous"},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := NormalizeSubject(tc.in); got != tc.want {
+			t.Fatalf("NormalizeSubject(%q) = %q，期望 %q", tc.in, got, tc.want)
+		}
+	}
+}

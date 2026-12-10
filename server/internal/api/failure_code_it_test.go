@@ -10,6 +10,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -241,5 +242,68 @@ func TestIT_FailureCodeImagePullLands(t *testing.T) {
 	}
 	if !runnerFailure(t, rr).Retryable {
 		t.Fatal("IMAGE_PULL_FAILED 应可重试（附录 D）")
+	}
+}
+
+// TestIT_RunnerSelfReportedCodeWithStringDetailLands 是 #295 的端到端验收：
+// result.json 的 `error.detail` 按附录 A 写**字符串**时，runner 自报码与 retryable
+// 必须落库；修前 json.Unmarshal 因 detail 类型不匹配整体失败，码被静默丢成
+// RUNNER_NONZERO_EXIT（不可重试）。
+func TestIT_RunnerSelfReportedCodeWithStringDetailLands(t *testing.T) {
+	srv, st, src, root := newCollectEnv(t)
+	orch := newFailureCodeScheduler(t, st, src, root)
+
+	const manifest = `{"task":{"name":"it-295","service":{"url":"http://10.0.0.10:8000/v1","model_name":"Qwen3-32B"},` +
+		`"precheck":"off","runners":[{"name":"acc","runner":"aisbench-acc","version":"1.0.0",` +
+		`"execution":{"profile":"k8s-npu"},"input":"{\"dataset\":\"/data/a\"}\n"}]}}`
+	rec := srv.do(t, http.MethodPost, "/api/v1/tasks", manifest)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("提交应 202: %d %s", rec.Code, rec.Body.String())
+	}
+	taskID, _ := decodeBody(t, rec)["task"].(map[string]any)["id"].(string)
+	if err := orch.DispatchOnce(context.Background()); err != nil {
+		t.Fatalf("DispatchOnce: %v", err)
+	}
+	rr := collectRun(t, st, taskID, domain.RoleTest)
+	if rr.Status != string(domain.RunnerRunning) {
+		t.Fatalf("test 行 = %s，应为 running", rr.Status)
+	}
+
+	// 产物：status=failed + 自报 VALIDATION_ERROR + detail 是字符串（附录 A 的写法）。
+	dir := filepath.Join(root, taskID,
+		filepath.FromSlash(artifactpath.RunnerDir(artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name))))
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"schema_version":"2.0","task_id":%q,"attempt_no":%d,"runner_seq":%d,`+
+		`"runner":{"name":"aisbench-acc","version":"1.0.0"},"status":"failed",`+
+		`"started_at":"2026-12-10T00:00:00Z","finished_at":"2026-12-10T00:00:01Z","metrics":[],`+
+		`"error":{"code":"VALIDATION_ERROR","message":"数据集配置目录里没有任何 *.py",`+
+		`"detail":"请检查 datasets_dir","retryable":false}}`,
+		taskID, rr.AttemptNo, rr.Seq)
+	if err := os.WriteFile(filepath.Join(dir, "result.json"), []byte(body), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	two := int32(2)
+	if err := orch.JobFinished(context.Background(), ports.JobOutcome{
+		Handle:   ports.JobHandle{Namespace: "argus", JobName: rr.JobID},
+		Phase:    "failed",
+		ExitCode: &two,
+		Message:  "RUNNER_NONZERO_EXIT: Error (exit code 2)",
+	}); err != nil {
+		t.Fatalf("JobFinished: %v", err)
+	}
+
+	got := collectRun(t, st, taskID, domain.RoleTest)
+	if got.ErrorCode == nil || *got.ErrorCode != domain.CodeValidationError {
+		t.Fatalf("应采纳自报 VALIDATION_ERROR，得到 %v（detail=%s）", got.ErrorCode, got.Error)
+	}
+	f := runnerFailure(t, got)
+	if f.Retryable {
+		t.Fatalf("VALIDATION_ERROR 应不可重试，得到 %+v", f)
+	}
+	if f.Detail["message"] != "请检查 datasets_dir" {
+		t.Fatalf("字符串 detail 应归一成 detail.message，得到 %#v", f.Detail)
 	}
 }

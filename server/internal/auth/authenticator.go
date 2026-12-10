@@ -209,9 +209,10 @@ func (a *Authenticator) Complete(ctx context.Context, r *http.Request, code, sta
 		if g := groupsFrom(rawClaims(identity.Raw), a.roles.Claim); len(g) > 0 {
 			groups = g
 		}
+		subject := NormalizeSubject(identity.Subject)
 		sess := Session{
-			Sub: identity.Subject, Email: identity.Email,
-			Role: a.roles.RoleForSubject(identity.Subject, groups, a.adminUsers), Groups: groups,
+			Sub: subject, Email: identity.Email,
+			Role: a.roles.RoleForSubject(subject, groups, a.adminUsers), Groups: groups,
 			Exp: a.now().Add(a.TTL).Unix(),
 		}
 		sess.CSRF = a.codec.CSRFToken(sess)
@@ -239,9 +240,10 @@ func (a *Authenticator) Complete(ctx context.Context, r *http.Request, code, sta
 	if len(groups) == 0 {
 		groups = claims.Groups
 	}
+	subject := NormalizeSubject(claims.Subject)
 	sess := Session{
-		Sub: claims.Subject, Email: claims.Email,
-		Role: a.roles.RoleForSubject(claims.Subject, groups, a.adminUsers), Groups: groups,
+		Sub: subject, Email: claims.Email,
+		Role: a.roles.RoleForSubject(subject, groups, a.adminUsers), Groups: groups,
 		Exp: a.now().Add(a.TTL).Unix(),
 	}
 	sess.CSRF = a.codec.CSRFToken(sess)
@@ -277,7 +279,8 @@ func (a *Authenticator) FromRequest(r *http.Request) (*Identity, error) {
 				user = sub
 			}
 		}
-		return &Identity{User: user, Role: RoleAdmin, Via: "dev"}, nil
+		// dev 模式的 Bearer 值就是 subject；历史调用方可能传 `user:<sub>`。
+		return &Identity{User: NormalizeSubject(user), Role: RoleAdmin, Via: "dev"}, nil
 	}
 
 	// 1) 会话 Cookie
@@ -285,7 +288,7 @@ func (a *Authenticator) FromRequest(r *http.Request) (*Identity, error) {
 		var s Session
 		if err := a.codec.Open(c.Value, &s); err == nil && s.Valid(now) && s.Sub != "" {
 			return &Identity{
-				User: s.Sub, Email: s.Email, Role: s.Role,
+				User: NormalizeSubject(s.Sub), Email: s.Email, Role: s.Role,
 				Groups: s.Groups, Via: "cookie",
 			}, nil
 		}
@@ -312,9 +315,10 @@ func (a *Authenticator) FromRequest(r *http.Request) (*Identity, error) {
 		if len(groups) == 0 {
 			groups = claims.Groups
 		}
+		subject := NormalizeSubject(claims.Subject)
 		return &Identity{
-			User: claims.Subject, Email: claims.Email,
-			Role: a.roles.RoleForSubject(claims.Subject, groups, a.adminUsers), Groups: groups, Via: "bearer",
+			User: subject, Email: claims.Email,
+			Role: a.roles.RoleForSubject(subject, groups, a.adminUsers), Groups: groups, Via: "bearer",
 		}, nil
 	}
 	return nil, fmt.Errorf("%w: 缺少会话或承载令牌", ErrUnauthenticated)

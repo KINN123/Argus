@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -189,6 +190,10 @@ func (v *Validator) ClassifyRunnerFailure(ctx context.Context, k domain.RunnerKe
 	}
 	var res Result
 	if err := json.Unmarshal(data, &res); err != nil {
+		// 以前这里静默返回 nil，runner 自报码被丢后落 RUNNER_NONZERO_EXIT 且没有任何线索
+		// （#295）。失败归类是"能归则归"的软路径，不因此判 RESULT_INVALID，但必须留痕。
+		slog.Warn("report: result.json 解析失败，失败码将回退到执行器归因",
+			"path", filepath.Join(outputDir, "result.json"), "err", err)
 		return nil
 	}
 	// 标识不一致 = 残留产物，自报码不可信 → 回退相位归因。
@@ -202,11 +207,11 @@ func (v *Validator) ClassifyRunnerFailure(ctx context.Context, k domain.RunnerKe
 	if res.Error == nil || res.Error.Code == "" || !domain.KnownCode(res.Error.Code) {
 		return nil
 	}
-	f := *res.Error
+	f := res.Error.toFailure()
 	f.Detail = mergeDetail(f.Detail, map[string]any{
 		"exit_code": *exitCode, "task_id": k.TaskID, "attempt_no": k.AttemptNo, "seq": k.Seq,
 	})
-	return &f
+	return f
 }
 
 // classifyDeployStateFailure 是 deploy/clean 失败路径的归类（issue #253）：读
@@ -267,11 +272,11 @@ func (v *Validator) classifyNonzero(k domain.RunnerKey, exitCode *int32, res *Re
 		return nil
 	}
 	if res != nil && res.Error != nil && res.Error.Code != "" && domain.KnownCode(res.Error.Code) {
-		f := *res.Error
+		f := res.Error.toFailure()
 		f.Detail = mergeDetail(f.Detail, map[string]any{
 			"exit_code": *exitCode, "task_id": k.TaskID, "attempt_no": k.AttemptNo, "seq": k.Seq,
 		})
-		return &f
+		return f
 	}
 	return &domain.Failure{
 		Code:    domain.CodeRunnerNonzeroExit,
@@ -325,21 +330,81 @@ func isNotDir(dir string) bool {
 
 // Result 是 result.json 的解析结果。未知字段忽略（前向兼容，K-10）。
 type Result struct {
-	SchemaVersion string          `json:"schema_version"`
-	TaskID        string          `json:"task_id"`
-	AttemptNo     int             `json:"attempt_no"`
-	RunnerSeq     int             `json:"runner_seq"`
-	Runner        RunnerRef       `json:"runner"`
-	Status        string          `json:"status"`
-	StartedAt     string          `json:"started_at"`
-	FinishedAt    string          `json:"finished_at"`
-	DurationMS    *int64          `json:"duration_ms,omitempty"`
-	Workload      map[string]any  `json:"workload,omitempty"`
-	Metrics       []Metric        `json:"metrics"`
-	Error         *domain.Failure `json:"error"`
-	Artifacts     []ArtifactRef   `json:"artifacts,omitempty"`
-	Notes         string          `json:"notes,omitempty"`
-	Metadata      map[string]any  `json:"metadata,omitempty"`
+	SchemaVersion string           `json:"schema_version"`
+	TaskID        string           `json:"task_id"`
+	AttemptNo     int              `json:"attempt_no"`
+	RunnerSeq     int              `json:"runner_seq"`
+	Runner        RunnerRef        `json:"runner"`
+	Status        string           `json:"status"`
+	StartedAt     string           `json:"started_at"`
+	FinishedAt    string           `json:"finished_at"`
+	DurationMS    *int64           `json:"duration_ms,omitempty"`
+	Workload      map[string]any   `json:"workload,omitempty"`
+	Metrics       []Metric         `json:"metrics"`
+	Error         *resultWireError `json:"error"`
+	Artifacts     []ArtifactRef    `json:"artifacts,omitempty"`
+	Notes         string           `json:"notes,omitempty"`
+	Metadata      map[string]any   `json:"metadata,omitempty"`
+}
+
+// resultWireError 是 result.json 里 error 对象的**线上形态**（附录 A schema 2.0）。
+//
+// 不能直接复用 domain.Failure：附录 A 把 `error.detail` 定义为**自由字符串**
+// （runner 侧一律写 `"detail": ""`），而 domain.Failure.Detail 是 map[string]any；
+// 直接按 domain.Failure 解析会得到
+//
+//	json: cannot unmarshal string into Go struct field Failure.error.detail of type map[string]interface {}
+//
+// 整个 unmarshal 失败 → 自报码被丢弃 → 落 RUNNER_NONZERO_EXIT（#295）。
+// 这里把 detail 保留成原始 JSON，归类时再规范化成 map（字符串 → {"message": s}）。
+type resultWireError struct {
+	Code      string          `json:"code"`
+	Message   string          `json:"message"`
+	Detail    json.RawMessage `json:"detail,omitempty"`
+	Retryable bool            `json:"retryable"`
+}
+
+// toFailure 把 wire error 转成平台内部 Failure（detail 归一成对象）。
+func (e *resultWireError) toFailure() *domain.Failure {
+	if e == nil {
+		return nil
+	}
+	return &domain.Failure{
+		Code:      e.Code,
+		Message:   e.Message,
+		Detail:    decodeResultDetail(e.Detail),
+		Retryable: e.Retryable,
+	}
+}
+
+// decodeResultDetail 把附录 A 的 detail（自由字符串；历史也有对象）归一成平台
+// Failure.detail 的对象形态：
+//   - 字符串非空 → {"message": <s>}
+//   - 对象       → 原样
+//   - ""/null/缺失 → {}
+//   - 其它（数字/数组）→ {"value": <v>}，不丢信息
+func decodeResultDetail(raw json.RawMessage) map[string]any {
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return map[string]any{}
+	}
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		// 父 JSON 已经解析通过，这里理论上是不可达的；保留原文便于排查。
+		return map[string]any{"raw": string(raw)}
+	}
+	switch d := v.(type) {
+	case nil:
+		return map[string]any{}
+	case map[string]any:
+		return d
+	case string:
+		if d == "" {
+			return map[string]any{}
+		}
+		return map[string]any{"message": d}
+	default:
+		return map[string]any{"value": d}
+	}
 }
 
 // RunnerRef 是 result.json 里的 Runner 自述。

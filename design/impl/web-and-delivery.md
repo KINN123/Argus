@@ -462,7 +462,7 @@ RBAC（最小集，`Role` 限定在 `execution.namespace`）：
 | `AG_ATTEMPT_MAX` | `3` | 单 Task attempt 上限（重试超限 `ATTEMPT_EXHAUSTED`，§12.7） |
 | `AG_CONCURRENCY_MAX` / `TASK_MAX_RUNNERS` | `20` / `200` | 全局并发 runner 上限 / 单 Task runner 数上限（§12.7）；超出 `TASK_TOO_LARGE` |
 | `AG_ARTIFACT_MAX_BYTES` / `LOG_SEGMENT_MAX_BYTES` / `RETENTION_DAYS` | `10GiB` / `200MiB` / `30` | 单 attempt 产物上限（`ARTIFACT_QUOTA_EXCEEDED`）；部署 Pod 日志分段；产物保留期（v2 `cleanup.policy` 取消，保留期只由本配置决定，D-70） |
-| `AG_RESULT_MAX_BYTES` | `100MiB` | `result.json` 技术上限（仅防 OOM；K-10 不设业务限制） |
+| `AG_RESULT_MAX_BYTES` | `104857600`（100 MiB） | `result.json` 技术上限（仅防 OOM；K-10 不设业务限制）。接受纯数字或 `KiB/MiB/GiB/KB/MB/GB` 后缀；chart 渲染期归一并校验（#296） |
 | `AG_SSE_HEARTBEAT` | `15s` | 心跳间隔；客户端 3× 判假活 |
 
 **OIDC 参数**：只用标准 discovery（`<issuer>/.well-known/openid-configuration`），JWKS 缓存 10min；服务调用走 `Authorization: Bearer <JWT>`，`aud` 必须等于 `clientId`，`exp/nbf` 容许 60s 偏移；不实现密码模式、不实现 token 透传到 Runner。

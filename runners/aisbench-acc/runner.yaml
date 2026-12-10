@@ -1,5 +1,5 @@
 name: aisbench-acc
-version: 1.6.0
+version: 1.6.1
 display_name: AISBench 精度测试
 description: |
   用 AISBench（ais_bench）对一个已在线的 OpenAI 兼容服务做**精度评测**：逐个数据集跑
@@ -10,8 +10,13 @@ description: |
   一次 Task 跑哪些数据集由输入文件给（`datasets` 数组，元素是 ais_bench 数据集配置名，
   如 `gsm8k_gen_0_shot_cot_str`），逐个串行执行、每个数据集单独一份 ais_bench 输出目录。
   与旧平台一致的口径：
-    - 数据集配置目录由**容器挂载**提供，默认 `/benchmark/ais_bench/datasets`
-      （对应旧流水线 `ais_bench_configs/datasets/**/*.py` 那一份 NFS 内容）；
+    - 数据集配置目录由**容器挂载**提供，默认 `/data/aisbench_configs/datasets`
+      （chart 的统一共享挂载把 dataset 卷挂到 `/data`；对应旧流水线
+      `aisbench_configs/datasets/**/*.py` 那一份内容）。`/benchmark/ais_bench/datasets`
+      是旧平台兼容路径（镜像内默认是空目录），需要时用 `datasets_dir` 显式覆盖；
+    - 数据集名必须是**配置名**（`<datasets_dir>` 下 `**/<名字>.py`），不是数据集目录名：
+      `gsm8k` 会报 `UTILS-MATCH-001 match config file failed`，正确写法是
+      `gsm8k_gen_0_shot_cot_str`（`<数据集>_<变体>_<shot>_<cot>`）；
     - 被测地址、模型名、权重路径是公共参数（§5.4.1），由平台以
       AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH 注入，**不进输入文件**；
     - ais_bench 的模型配置**不改镜像里的文件**（旧实现用 sed 就地改，只读根文件系统下不可行）：
@@ -20,6 +25,10 @@ description: |
 
   本 Runner 只回答「这套服务在各数据集上的精度分数是多少」，**不判定达标与否**——阈值由
   下游消费 `metrics`（`unit=score`，`labels.dataset` 区分场景）自行比较。
+
+  **不要用内置 mock-llm 出精度**：它返回固定/随机文本，判分必然不对（OpenICLEval 会失败或
+  分数全空），这是预期行为，不是 Runner 坏了。mock-llm 只适合验证链路（能起、能跑、能出
+  summary 文件）；真实精度需要接真实推理服务。
 
   相对旧实现的四处修正：
    1. **数据集配置缺失提前报错**：ais_bench 找不到配置会在跑完模型加载后才失败，白烧一次
@@ -44,7 +53,7 @@ input_format: jsonl
 # 按 ais_bench 官方 ubuntu Dockerfile 的思路自打：python:3.10-slim（多架构）+ CPU torch
 # + pip `ais-bench-benchmark==3.1.20260630`。官方 ghcr 镜像是单架构 tag，过不了发版的
 # 双架构清单校验；而本 Runner 走 API 评测路径，不需要官方镜像里的 NPU/CANN 栈。
-image: ghcr.io/ucm-system/argus-runner-aisbench-acc:0.1.0
+image: ghcr.io/ucm-system/argus-runner-aisbench-acc:1.6.1
 
 resources:
   cpu: "4"
@@ -60,7 +69,8 @@ concurrency:
 
 # 数据集**由 Execution Profile 挂载**提供，路径是不透明字符串（§10.4）：Runner 不声明 mounts，
 # 因为把某个 Profile 的目录布局写死进契约等于禁止其他部署形态。约定容器内路径：
-#   aisbench datasets 配置目录：/benchmark/ais_bench/datasets（与旧平台一致，可被参数 datasets_dir 覆盖）
+#   aisbench datasets 配置目录：/data/aisbench_configs/datasets（chart 默认把 dataset 卷挂到
+#     /data；可被参数 datasets_dir 覆盖。旧平台的 /benchmark/ais_bench/datasets 仍兼容）
 #   model_path：走 AG_MODEL_PATH（D-63 统一共享挂载，如 /models/Qwen3-32B）
 mounts: []
 
@@ -77,21 +87,25 @@ parameters:
     type: array
     required: true
     description: |
-      ais_bench 数据集配置名数组（元素为 string），如
-      `["gsm8k_gen_0_shot_cot_str","aime2024_gen"]`。名字对应数据集配置目录下的
-      `<名字>.py`（ais_bench 自己的查找规则）；本 Runner 逐个串行评测，结果用
-      `labels.dataset` 区分。**只接受非空字符串**，重复项会去重并记日志。
+      ais_bench 数据集**配置名**数组（元素为 string），如
+      `["gsm8k_gen_0_shot_cot_str","aime2024_gen"]`。名字对应数据集配置目录下
+      `**/<名字>.py`（ais_bench 自己的查找规则），**不是数据集目录名**：
+      `gsm8k` 这种裸名会报 `UTILS-MATCH-001 match config file failed`，必须写
+      `<数据集>_<变体>_<shot>_<cot>` 形式的完整配置名。本 Runner 逐个串行评测，
+      结果用 `labels.dataset` 区分。**只接受非空字符串**，重复项会去重并记日志。
     example: ["gsm8k_gen_0_shot_cot_str"]
 
   - name: datasets_dir
     type: string
     required: false
-    default: /benchmark/ais_bench/datasets
+    default: /data/aisbench_configs/datasets
     description: |
-      ais_bench 数据集配置目录（容器内绝对路径）。默认值与旧平台一致：流水线把 NFS 上的
-      `aisbench_configs/datasets/**/*.py` 挂到这里。Runner 会预检该目录存在且含 `*.py`，
+      ais_bench 数据集配置目录（容器内绝对路径）。默认值跟随 chart 的统一共享挂载：
+      dataset 卷挂在 `/data`，配置放在 `aisbench_configs/datasets/**/*.py`。
+      `/benchmark/ais_bench/datasets` 是旧平台兼容路径（镜像内默认空目录），
+      只有集群确实把配置挂到那里时才用。Runner 会预检该目录存在且含 `*.py`，
       不满足直接 VALIDATION_ERROR（退出码 2），不会白烧一次权重加载。
-    example: /benchmark/ais_bench/datasets
+    example: /data/aisbench_configs/datasets
 
   - name: datasets_root
     type: string
@@ -102,9 +116,10 @@ parameters:
       （如 `ais_bench/datasets/gsm8k`），最终落到 `<datasets_root>/ais_bench/datasets/gsm8k`。
       不设置时 ais_bench 会去 site-packages 里找，必然 FileExistsError。
 
-      留空则自动取 `datasets_dir` 的上一级（默认 `/benchmark/ais_bench/datasets` →
-      `/benchmark`），一般不用显式指定；只有当数据布局与配置目录不在同一父目录下时才需要填。
-    example: /benchmark
+      留空则按 `datasets_dir` 推导：`.../ais_bench/datasets` 取它的上一级；
+      `.../aisbench_configs/datasets` 取 `/data`（配置目录与数据目录不同父，见 #298）。
+      若真实数据布局不是 `<root>/ais_bench/datasets`，请显式指定本项。
+    example: /data
 
   - name: max_out_len
     type: integer

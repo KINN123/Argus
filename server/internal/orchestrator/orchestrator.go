@@ -647,7 +647,11 @@ func (s *Scheduler) JobFinished(ctx context.Context, o ports.JobOutcome) error {
 				return s.finishFailed(ctx, k, *f, exitCode)
 			}
 		}
-		if o.K8sReason == "" {
+		// Pod 异常的事实可能只留在 message 前缀里（K8sReason 需要观测到 Pod 终止态；
+		// 控制器重启/Job 先被删时可能拿不到）。两者任一命中都按"平台侧终止"处理：
+		// 不查产物，避免残留 result.json 把节点故障改写成 runner 自报码（#259 家族）。
+		podAbnormal := o.K8sReason != "" || executor.OutcomeCode(o) == domain.CodeExecutorPodError
+		if !podAbnormal {
 			if o.Phase == "timeout" {
 				if f := s.deployTimeoutFailure(rr, "executor"); f != nil {
 					return s.finishFailed(ctx, k, *f, exitCode)

@@ -65,6 +65,16 @@ func TestFailureFromOutcomeCodes(t *testing.T) {
 			wantCode: domain.CodeExecutorPodError, wantRetry: true, wantReason: "Evicted", wantExit: -1,
 		},
 		{
+			// 控制器重启/Job 先被删时可能拿不到 K8sReason，但执行器已把码写进 message
+			// 前缀；必须按 Pod 异常处理，不能被残留 result.json 改写成 runner 自报码。
+			name: "只有 message 前缀 EXECUTOR_POD_ERROR → EXECUTOR_POD_ERROR",
+			out: ports.JobOutcome{
+				Phase: "failed", ExitCode: ec(128),
+				Message: "EXECUTOR_POD_ERROR: failed to create containerd task: unable to freeze",
+			},
+			wantCode: domain.CodeExecutorPodError, wantRetry: true, wantExit: 128,
+		},
+		{
 			// 同族缺口：执行器只把码写进 message 前缀，编排层必须还原（否则落 INTERNAL_ERROR）。
 			name: "镜像拉取失败 → IMAGE_PULL_FAILED",
 			out: ports.JobOutcome{

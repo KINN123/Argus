@@ -67,7 +67,8 @@ data:
   AG_TASK_TIMEOUT: "4h"
   AG_TASK_TIMEOUT_MAX: "24h"
   AG_DEPLOY_TIMEOUT: "72h"
-  AG_RESULT_MAX_BYTES: "100MiB"
+  # 纯字节数（100 MiB）；带单位写法也接受，但默认值保持无歧义（#296）。
+  AG_RESULT_MAX_BYTES: "104857600"
 
   # ---- SSE ----
   AG_SSE_HEARTBEAT: "15s"

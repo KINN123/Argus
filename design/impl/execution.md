@@ -343,7 +343,7 @@ GC 只删 Job/Pod/NetworkPolicy/Lease，不碰 NFS；`argus-` 前缀但 label �
 | 同 `labels` 下 `name+statistic` 唯一 | 必须 |
 | `metrics` 为空时 `notes` 非空；`status=failed` 时 `error` 非空 | 建议（warning，不判失败） |
 | 未知字段 **允许**（前向兼容），顶层未知 key 记 `detail.extra_keys` | — |
-| 文件 ≤ `AG_RESULT_MAX_BYTES`（默认 100MiB，仅防 OOM 的技术上限） | 必须（超限 `RESULT_INVALID`，`detail=too_large`；K-10 不设业务限制） |
+| 文件 ≤ `AG_RESULT_MAX_BYTES`（默认 `104857600` = 100 MiB，仅防 OOM 的技术上限） | 必须（超限 `RESULT_INVALID`，`detail=too_large`；K-10 不设业务限制） |
 
 ### 8.3 配额（单 attempt 10 GiB）
 collector 每 60s 对 Task 的 `input/`、`exports/`、`runners/` 全量 walk（按 inode 去重硬链接，单次 < 50ms 量级），超 `artifact_quota_bytes`（默认 10 GiB）→ 复用取消路径删 Job → 终态 `FAILED(ARTIFACT_QUOTA_EXCEEDED)`，**不可重试**。结束后再算一次精确值，已结束但超限同样改判（在落库前完成，不产生两次状态转移）。walk 失败（NFS 超时）只记 `quota_check_skipped`，不判失败。

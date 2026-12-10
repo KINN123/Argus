@@ -84,7 +84,10 @@ func (s *Server) identityFromPAT(ctx context.Context, plaintext string) (*auth.I
 	// 角色 = 创建时会话的最终角色快照（D-83）：D-82 下 IdP 可能不带 groups、admin 走
 	// AG_ADMIN_USERS 白名单——快照"当时解析出的最终角色"对两种形态都成立；
 	// 角色变化需重建令牌，快照腐化由 TTL 上界兜底。
-	return &auth.Identity{User: tok.UserSub, Role: tok.Role, Via: "pat"}, nil
+	//
+	// user_sub 归一成裸 subject（#297）：历史令牌可能存成 user:<sub>，不归一的话
+	// Actor() 会再拼一次前缀。迁移 0009 会清理历史行，这里同时兜底运行期。
+	return &auth.Identity{User: auth.NormalizeSubject(tok.UserSub), Role: tok.Role, Via: "pat"}, nil
 }
 
 // ---- DTO（openapi Token / TokenCreated）-----------------------------------
@@ -172,7 +175,8 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		TokenHash: hashPATToken(plaintext),
 		Preview:   plaintext[:12],
 		Name:      name,
-		UserSub:   User(r.Context()),
+		// user_sub 存**裸 subject**：actor 前缀只由 api.Actor 在写出时加一次（#297）。
+		UserSub:   auth.NormalizeSubject(User(r.Context())),
 		Role:      Role(r.Context()), // 创建时会话的最终角色快照（D-83；dev 模式为 admin）
 		CreatedAt: now,
 		ExpiresAt: now.AddDate(0, 0, days),

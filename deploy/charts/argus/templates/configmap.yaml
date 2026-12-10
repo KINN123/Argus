@@ -26,7 +26,9 @@ data:
   AG_TASK_TIMEOUT: {{ .Values.config.taskTimeout | quote }}
   AG_TASK_TIMEOUT_MAX: {{ .Values.config.taskTimeoutMax | quote }}
   AG_DEPLOY_TIMEOUT: {{ .Values.config.deployTimeout | quote }}
-  AG_RESULT_MAX_BYTES: {{ .Values.config.resultMaxBytes | quote }}
+  # #296：渲染期解析成纯字节数（默认 104857600 = 100 MiB）。带单位写法
+  # （100MiB / 10GiB）也接受；非法值在 helm template 阶段直接报错，不留到容器 CrashLoop。
+  AG_RESULT_MAX_BYTES: {{ include "argus.bytes" .Values.config.resultMaxBytes | quote }}
   AG_STORAGE_ROOT: {{ .Values.config.storageRoot | quote }}
   AG_STORAGE_PVC: {{ default (include "argus.storageClaim" .) .Values.config.storagePVC | quote }}
   # D-86：Runner Job 的 /tmp emptyDir 上限（渲染进 Runner Pod；顶层 tmpSizeLimit

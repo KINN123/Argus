@@ -82,6 +82,72 @@ persistence.existingClaim 优先，其次本 chart 创建的 PVC 名。
 {{- end }}
 
 {{/*
+字节数配置（config.resultMaxBytes 等）的渲染期解析与校验（#296）。
+接受三类写法，统一渲染成**纯十进制字节数**：
+  - values.yaml 里未加引号的数字（Helm 会解成 float64）
+  - 纯数字字符串          "104857600"
+  - 带单位的字符串        "100MiB" / "100MIB" / "10GiB"（大小写不敏感，KiB/MiB/GiB/KB/MB/GB）
+非法值在 `helm template` / `helm upgrade` 阶段直接 fail，并给出可操作的错误文案，
+而不是把原样字符串塞进容器、等 argusd 启动时才报 config 解析失败（CrashLoopBackOff）。
+*/}}
+{{- define "argus.bytes" -}}
+{{- $raw := . -}}
+{{- if or (kindIs "int" $raw) (kindIs "int64" $raw) (kindIs "float64" $raw) -}}
+  {{- $n := int64 $raw -}}
+  {{- if lt $n 1 -}}
+    {{- fail (printf "字节数必须是正整数，实际 %v" $raw) -}}
+  {{- end -}}
+  {{- $n -}}
+{{- else if kindIs "string" $raw -}}
+  {{- $s := trim $raw -}}
+  {{- /* 防御：values 被多包一层引号（"100MiB"）时先剥掉，别把它当成非法值。 */ -}}
+  {{- if and (hasPrefix "\"" $s) (hasSuffix "\"" $s) -}}
+    {{- $s = trimSuffix "\"" (trimPrefix "\"" $s) -}}
+  {{- else if and (hasPrefix "'" $s) (hasSuffix "'" $s) -}}
+    {{- $s = trimSuffix "'" (trimPrefix "'" $s) -}}
+  {{- end -}}
+  {{- $s = lower $s -}}
+  {{- if regexMatch "^[0-9]+$" $s -}}
+    {{- $n := int64 $s -}}
+    {{- if lt $n 1 -}}
+      {{- fail (printf "字节数必须 >0，实际 %q" $raw) -}}
+    {{- end -}}
+    {{- $n -}}
+  {{- else if regexMatch "^[0-9]+(\\.[0-9]+)?[[:space:]]*(kib|mib|gib|kb|mb|gb)$" $s -}}
+    {{- $mult := 1.0 -}}
+    {{- if hasSuffix "kib" $s -}}
+      {{- $mult = 1024.0 -}}
+      {{- $s = trimSuffix "kib" $s -}}
+    {{- else if hasSuffix "mib" $s -}}
+      {{- $mult = 1048576.0 -}}
+      {{- $s = trimSuffix "mib" $s -}}
+    {{- else if hasSuffix "gib" $s -}}
+      {{- $mult = 1073741824.0 -}}
+      {{- $s = trimSuffix "gib" $s -}}
+    {{- else if hasSuffix "kb" $s -}}
+      {{- $mult = 1000.0 -}}
+      {{- $s = trimSuffix "kb" $s -}}
+    {{- else if hasSuffix "mb" $s -}}
+      {{- $mult = 1000000.0 -}}
+      {{- $s = trimSuffix "mb" $s -}}
+    {{- else -}}
+      {{- $mult = 1000000000.0 -}}
+      {{- $s = trimSuffix "gb" $s -}}
+    {{- end -}}
+    {{- $n := int64 (mulf (float64 (trim $s)) $mult) -}}
+    {{- if lt $n 1 -}}
+      {{- fail (printf "字节数必须 >0，实际 %q" $raw) -}}
+    {{- end -}}
+    {{- $n -}}
+  {{- else -}}
+    {{- fail (printf "字节数 %q 不合法：允许纯数字，或带单位 KiB/MiB/GiB/KB/MB/GB（大小写不敏感），如 104857600 / 100MiB" $raw) -}}
+  {{- end -}}
+{{- else -}}
+  {{- fail (printf "字节数类型不支持（%T）：请给数字或字符串，如 104857600 / 100MiB" $raw) -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 必填项校验（渲染期就失败，而不是等 Pod CrashLoop）。
 */}}
 {{- define "argus.validate" -}}

@@ -74,7 +74,7 @@ func (s *Server) middlewareAuth(next http.Handler) http.Handler {
 		if isUnsafeMethod(r.Method) && !s.authn.CheckCSRF(r, id) {
 			// 拒绝也要留痕（PR #33 #6）：身份有效，缺的是防伪令牌。
 			// #40-6：异步有界投递，响应路径不等 DB。
-			s.auditRejectedAsync("user:"+id.User, id.Role, actionCSRFRejected, objectHTTPRequest, r.URL.Path,
+			s.auditRejectedAsync(ActorFor(id.User), id.Role, actionCSRFRejected, objectHTTPRequest, r.URL.Path,
 				map[string]any{
 					"result": "rejected", "code": domain.CodeForbidden,
 					"method": r.Method, "path": r.URL.Path,

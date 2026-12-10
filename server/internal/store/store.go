@@ -6,6 +6,7 @@ import (
 	"encoding/base32"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -289,9 +290,27 @@ func JobName(k domain.RunnerKey) string {
 	return fmt.Sprintf("argus-%s-%d-%d", strings.ToLower(k.TaskID), k.AttemptNo, k.Seq)
 }
 
+// actorOf 是写库前的最后一道归一（#297）：
+//   - 空值兜底成 system:api（系统写入没有调用方身份）；
+//   - 历史数据/第三方调用可能把已带 user: 前缀的值再拼一次，这里剥到只留一个前缀。
+//
+// api 层已在身份边界归一，正常路径不会触发；触发时打 WARN 便于定位残留调用方。
 func actorOf(actor string) string {
 	if actor == "" {
 		return "system:api"
+	}
+	if normalized := collapseUserPrefix(actor); normalized != actor {
+		slog.Warn("actor 前缀重复，已归一（调用方不应重复拼 user:）",
+			"before", actor, "after", normalized)
+		return normalized
+	}
+	return actor
+}
+
+// collapseUserPrefix 把 user:user:...:<sub> 压成 user:<sub>；其它形态原样返回。
+func collapseUserPrefix(actor string) string {
+	for strings.HasPrefix(actor, "user:user:") {
+		actor = strings.TrimPrefix(actor, "user:")
 	}
 	return actor
 }

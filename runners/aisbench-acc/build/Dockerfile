@@ -95,7 +95,7 @@ RUN set -eux; \
 # 运行期需要的目录：
 #   /workspace/output      产物（平台挂载，必须可写）
 #   /workspace/input       输入（平台挂载）
-#   /benchmark/ais_bench/datasets  数据集配置目录（Execution Profile 挂载）
+#   /benchmark/ais_bench/datasets  旧平台兼容的配置目录（默认走 /data，见 runner.yaml）
 #   /tmp/aisbench-ws       work_path 默认值
 #   /tmp/aisbench-state    其他可写状态
 RUN set -eux; \

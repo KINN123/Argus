@@ -4,7 +4,7 @@
 # 不是仓库根——这是发版路径：.github/workflows/runner.yml 给每个 Runner 的 context 就是
 # `runners/<name>`、dockerfile 是 `runners/<name>/build/Dockerfile`。
 #   docker build -f runners/aisbench-perf/build/Dockerfile \
-#     -t ghcr.io/ucm-system/argus-runner-aisbench-perf:0.1.0 runners/aisbench-perf
+#     -t ghcr.io/ucm-system/argus-runner-aisbench-perf:1.6.1 runners/aisbench-perf
 #
 # ---------------------------------------------------------------------------
 # 为什么不 FROM 官方 AISBench 镜像（与 aisbench-acc / aisbench-prefix 同款取舍）
@@ -67,7 +67,7 @@ RUN apt-get update \
 
 # 非 root（§13.2：平台按 10001:10001 + fsGroup 挂产物卷；PSA restricted 要求 runAsNonRoot）。
 # /models 建出来只是给 D-63 的统一共享挂载一个落脚处（内容由 PVC 提供）。
-# /benchmark/ais_bench/datasets 是数据集配置目录的默认挂载点（与旧平台一致）。
+# /benchmark/ais_bench/datasets 是旧平台兼容路径（默认配置目录走 /data，见 runner.yaml）。
 RUN groupadd -g ${RUNNER_GID} runner \
  && useradd -u ${RUNNER_UID} -g ${RUNNER_GID} -M -d /tmp -s /bin/bash runner \
  && mkdir -p /runner /models /workspace/output /benchmark/ais_bench/datasets \

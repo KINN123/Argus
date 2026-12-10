@@ -13,6 +13,8 @@ ais_bench 的精度汇总（`--mode all`），产出各数据集的分数。
 - **不测性能**：那是 [`aisbench-perf`](../aisbench-perf/README.md)。
 - **不推 Mongo、不 `--merge-ds`**：结果进 `result.json` + `accuracy_result.csv`（D-74）。
 - **不改镜像里的文件**：旧实现用 `sed -i` 就地改模型配置，只读根文件系统下不可行。
+- **不用 mock-llm 出精度**：内置 mock-llm 返回固定/随机文本，判分必然不对（评测报错或分数
+  全空是预期行为）。mock-llm 只适合验证链路；真实精度需要接真实推理服务。
 
 ---
 
@@ -32,6 +34,14 @@ env:
 > **`AG_MODEL_PATH` 是硬要求。** ais_bench 要用它加载 tokenizer 做判分与长度控制；
 > 缺了或路径不存在，真跑时会在**跑完之后**才报错。本 Runner 开跑前就拦下（退出码 2）。
 
+> **数据集名要写配置名。** `datasets` 的元素是 `<datasets_dir>` 下 `**/<名字>.py` 的
+> **配置名**（如 `gsm8k_gen_0_shot_cot_str`），不是数据集目录名。写裸名 `gsm8k` 会报
+> `UTILS-MATCH-001 match config file failed`。
+>
+> **默认路径跟随 chart。** dataset 卷默认挂在 `/data`，配置目录默认
+> `/data/aisbench_configs/datasets`。`/benchmark/ais_bench/datasets` 是镜像内空目录，
+> 只有集群仍按旧平台布局挂载时才需要显式指定。
+
 ### `ignore_eos` 的警告
 
 精度场景**不要**设 `ignore_eos: true`：它会把输出硬截到 `max_out_len`，答案被截断后判分
@@ -43,8 +53,8 @@ env:
 
 | 参数 | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| `datasets` | array | **必填** | ais_bench 数据集名列表，逐个评测 |
-| `datasets_dir` | string | `/benchmark/ais_bench/datasets` | 数据集配置目录（Execution Profile 挂载） |
+| `datasets` | array | **必填** | ais_bench 数据集**配置名**列表（如 `gsm8k_gen_0_shot_cot_str`；裸名 `gsm8k` 会 `UTILS-MATCH-001`），逐个评测 |
+| `datasets_dir` | string | `/data/aisbench_configs/datasets` | 数据集配置目录（chart 的 dataset 卷挂在 `/data`；`/benchmark/...` 是旧平台兼容路径） |
 | `max_out_len` | int | `1024` | 每题最大输出 tokens |
 | `batch_size` | int | `64` | 并发批大小 |
 | `num_prompts` | int | `0` | 限制抽样题数；0 = 跑完整数据集 |
@@ -166,8 +176,10 @@ Dockerfile 用官方多架构基础镜像 `python:3.10-slim-bookworm` + pip 装 
 
 | 现象 | 原因 / 处理 |
 |---|---|
-| `VALIDATION_ERROR: 数据集配置目录不存在` | Execution Profile 没挂 `datasets_dir`，或路径不对 |
-| 警告「没有同名 *.py」 | 数据集名与文件名不 1:1（有的配置一个 py 注册多个 dataset）；不拦截，若 ais_bench 报 unknown dataset 再核对 |
+| `VALIDATION_ERROR: 数据集配置目录不存在` | 共享挂载没到 `/data`，或 `datasets_dir` 不对。chart 默认配置在 `/data/aisbench_configs/datasets`；`/benchmark` 是镜像内空目录，不是默认值 |
+| `UTILS-MATCH-001 match config file failed` | `datasets` 里写的是数据集目录名（如 `gsm8k`），必须写配置名（如 `gsm8k_gen_0_shot_cot_str`） |
+| 警告「没有同名 *.py」 | 数据集名与文件名不 1:1（有的配置一个 py 注册多个 dataset），或写成了裸名；不拦截，日志会提示可能的完整配置名 |
+| 警告「datasets_root=... 下没有 ais_bench/datasets」 | 配置目录与数据目录不同父，自动推导的根不对；显式给 `datasets_root`（默认布局是 `/data`） |
 | `RUNNER_NONZERO_EXIT` + 零分数 | 看 `logs/acc.log` 里该数据集的完整输出 |
 | 分数明显偏低 | 检查是否误设 `ignore_eos: true` |
 | `UTILS-CFG-002` / `UTILS-FILE-003` | `AG_MODEL_PATH` 下没有可用 tokenizer（本 Runner 已提前拦） |

@@ -235,7 +235,8 @@ DEFAULTS = {
     "mode": "perf",
     # ---- perf ----
     "datasets": [],
-    "datasets_dir": "/benchmark/ais_bench/datasets",
+    # 默认跟随 chart 的统一共享挂载（dataset 卷 → /data）；#298：/benchmark 是镜像内空目录。
+    "datasets_dir": "/data/aisbench_configs/datasets",
     # 空表示按 datasets_dir 推导（见 infer_datasets_root）
     "datasets_root": "",
     "max_out_len": 1024,
@@ -365,20 +366,52 @@ def check_datasets_dir(datasets_dir: str, datasets: list) -> None:
     """预检数据集配置目录：缺了要在烧掉一次权重加载之前报错。"""
     if not os.path.isdir(datasets_dir):
         raise ParamError(
-            "数据集配置目录不存在：%s（需由 Execution Profile 挂载，见 runner.yaml）" % datasets_dir)
+            "数据集配置目录不存在：%s（chart 默认把 dataset 卷挂到 /data，配置通常在 "
+            "/data/aisbench_configs/datasets；/benchmark 是镜像内空目录，仅旧平台布局才用。"
+            "挂载点不同时在输入里指定 datasets_dir，见 runner.yaml）" % datasets_dir)
     available = set()
     for root, _dirs, files in os.walk(datasets_dir):
         for name in files:
             if name.endswith(".py"):
                 available.add(name[:-3])
     if not available:
-        raise ParamError("数据集配置目录里没有任何 *.py：%s" % datasets_dir)
+        raise ParamError(
+            "数据集配置目录里没有任何 *.py：%s（确认挂载的是配置目录 aisbench_configs/datasets，"
+            "不是数据目录 ais_bench/datasets）" % datasets_dir)
     missing = [d for d in datasets if d not in available]
     if missing:
-        hint = ", ".join(sorted(available)[:8])
+        # 裸名（gsm8k）-> 配置名（gsm8k_gen_0_shot_cot_str）是最常见的错误。
+        hints = []
+        for name in missing:
+            candidates = sorted(c for c in available if c.startswith(name + "_"))[:3]
+            hints.append("%s（配置名可能是 %s）" % (name, ", ".join(candidates))
+                         if candidates else name)
         raise ParamError(
-            "以下数据集配置不存在：%s（目录 %s 里可用的有：%s …）"
-            % (", ".join(missing), datasets_dir, hint))
+            "以下数据集配置不存在：%s。数据集名必须写**配置名**（<datasets_dir> 下 "
+            "**/<名字>.py），不是数据集目录名；裸名会报 UTILS-MATCH-001。目录里可用的有：%s …"
+            % ("; ".join(hints), ", ".join(sorted(available)[:8])))
+
+
+def check_datasets_root(datasets_root: str) -> None:
+    """提示 datasets_root 推导可能不匹配真实数据布局（#298）。
+
+    ais_bench 会在 root 后拼 ``ais_bench/datasets``；配置目录与数据目录不同父时，
+    自动推导可能落到 ``<config-parent>/ais_bench/datasets``。这里不拦（部分配置写绝对
+    路径，仍可能跑通），只把候选根目录打出来，避免用户对着 "Dataset path ... is not
+    exist" 猜。
+    """
+    if not datasets_root:
+        return
+    if os.path.isdir(os.path.join(datasets_root, "ais_bench", "datasets")):
+        return
+    candidates = []
+    for cand in ("/data", "/benchmark", os.path.dirname(datasets_root.rstrip("/"))):
+        if cand and cand not in candidates and os.path.isdir(os.path.join(cand, "ais_bench", "datasets")):
+            candidates.append(cand)
+    suffix = "；可用的候选：%s" % ", ".join(candidates) if candidates else ""
+    print("[aisbench-perf] 警告：datasets_root=%s 下没有 ais_bench/datasets，"
+          "ais_bench 可能报 Dataset path is not exist%s" % (datasets_root, suffix),
+          file=sys.stderr, flush=True)
 
 
 def check_perf_datasets(datasets_dir: str, datasets: list) -> None:
@@ -505,9 +538,10 @@ def infer_datasets_root(datasets_dir: str) -> str:
     ais_bench 的 ``get_data_path`` 把配置里的相对路径 ``ais_bench/datasets/<名字>``
     直接拼在这个根后面，所以根里**不能**再含这两段：
 
-    * ``/benchmark/ais_bench/datasets`` -> ``/benchmark``
-    * ``/data/ais_bench/datasets``      -> ``/data``
-    * 其它布局                          -> 上一级
+    * ``/benchmark/ais_bench/datasets``         -> ``/benchmark``
+    * ``/data/ais_bench/datasets``              -> ``/data``
+    * ``/data/aisbench_configs/datasets``       -> ``/data``（#298：配置与数据不同父）
+    * 其它布局                                  -> 上一级
 
     漏设的后果是 ``FileExistsError: Dataset path: .../site-packages/.../ais_bench/
     datasets/gsm8k is not exist``——perf 路径原先只有 prefix 分支设了这个变量，
@@ -518,6 +552,10 @@ def infer_datasets_root(datasets_dir: str) -> str:
         if norm.endswith(suffix):
             root = norm[: -len(suffix)]
             return root or "/"
+    # chart 默认布局：配置在 <PVC>/aisbench_configs/datasets，数据在 <PVC>/ais_bench/datasets。
+    if norm.endswith("/aisbench_configs/datasets"):
+        root = norm[: -len("/aisbench_configs/datasets")]
+        return root or "/"
     parent = os.path.dirname(norm)
     return parent or "/"
 
@@ -978,6 +1016,7 @@ def run_perf_mode(cfg: dict, context: dict, output_dir: str, log_dir: str) -> tu
     check_writable_dir(perf_out, "perf 产物目录")
     check_writable_dir(config_dir, "模型配置目录")
     check_datasets_dir(cfg["datasets_dir"], cfg["datasets"])
+    check_datasets_root(cfg.get("datasets_root") or infer_datasets_root(cfg["datasets_dir"]))
     # 精度配置混进 perf 模式会白跑到平台超时，这里提前拦（见 check_perf_datasets）
     check_perf_datasets(cfg["datasets_dir"], cfg["datasets"])
 
@@ -1200,7 +1239,7 @@ def main(argv: list) -> int:
             "attempt_no": as_text(os.environ.get("AG_ATTEMPT"), "0"),
             "runner_seq": as_text(os.environ.get("AG_RUNNER_SEQ"), "0"),
             "runner_name": RUNNER_NAME,
-            "runner_version": as_text(os.environ.get("AG_RUNNER_VERSION"), "0.1.0"),
+            "runner_version": as_text(os.environ.get("AG_RUNNER_VERSION"), "1.6.1"),
             "image_ref": as_text(os.environ.get("AG_RUNNER_IMAGE")),
             "started_at": started_at,
             "duration_ms": duration_ms,

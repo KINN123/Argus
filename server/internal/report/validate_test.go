@@ -368,3 +368,56 @@ func TestClassifyRunnerFailureDeployState(t *testing.T) {
 		}
 	}
 }
+
+// TestClassifyRunnerFailureDetailForms 覆盖 #295：附录 A 的 error.detail 是**自由字符串**
+// （runner 侧一律写 ""），历史产物也有对象；两种形态都必须能采纳 runner 自报码与 retryable。
+// 修前字符串 detail 会让 json.Unmarshal 整体失败，自报码被静默丢弃。
+func TestClassifyRunnerFailureDetailForms(t *testing.T) {
+	v := &Validator{MaxBytes: 1 << 20}
+	dir := t.TempDir()
+	two := int32(2)
+
+	body := func(detail string) string {
+		return `{
+  "schema_version": "2.0", "task_id": "t-20261110-0001", "attempt_no": 1, "runner_seq": 3,
+  "runner": {"name": "aisbench-acc", "version": "1.6.1"}, "status": "failed",
+  "started_at": "2026-11-10T10:00:00Z", "finished_at": "2026-11-10T10:00:05Z",
+  "metrics": [],
+  "error": {"code": "ENDPOINT_UNREACHABLE", "message": "connect refused", "detail": ` + detail + `, "retryable": true}
+}`
+	}
+
+	cases := []struct {
+		name    string
+		detail  string
+		wantMsg string
+	}{
+		{"string detail", `"第 1 行：repeat_rate 超出 [0%,100%]"`, "第 1 行：repeat_rate 超出 [0%,100%]"},
+		{"empty string detail", `""`, ""},
+		{"null detail", `null`, ""},
+		{"object detail", `{"field":"datasets_dir"}`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			writeOut(t, dir, "result.json", body(tc.detail))
+			f := v.ClassifyRunnerFailure(context.Background(), key(), domain.RoleTest, dir, &two)
+			if f == nil || f.Code != domain.CodeEndpointUnreachable || !f.Retryable {
+				t.Fatalf("应采纳自报 ENDPOINT_UNREACHABLE(retryable=true)，得到 %+v", f)
+			}
+			if tc.wantMsg != "" && f.Detail["message"] != tc.wantMsg {
+				t.Fatalf("字符串 detail 应归一成 detail.message=%q，得到 %#v", tc.wantMsg, f.Detail)
+			}
+			if tc.name == "object detail" && f.Detail["field"] != "datasets_dir" {
+				t.Fatalf("对象 detail 应原样保留，得到 %#v", f.Detail)
+			}
+			if f.Detail["exit_code"] != int32(2) {
+				t.Fatalf("detail 应合并 exit_code（int32），得到 %#v", f.Detail["exit_code"])
+			}
+
+			// 成功路径的 ValidateRunnerOutput 也要能解析同一份产物（#295 的最后一段）。
+			if vf := v.ValidateRunnerOutput(context.Background(), key(), domain.RoleTest, dir, &two); vf == nil || vf.Code != domain.CodeEndpointUnreachable {
+				t.Fatalf("ValidateRunnerOutput 也应采纳自报码，得到 %+v", vf)
+			}
+		})
+	}
+}

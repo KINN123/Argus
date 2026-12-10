@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -322,5 +323,50 @@ func TestLoad_AdminUsers(t *testing.T) {
 	}
 	if len(c.AdminUsers) != 2 || c.AdminUsers[0] != "Alice" || c.AdminUsers[1] != "bob" {
 		t.Fatalf("AdminUsers = %v，期望 [Alice bob]（逗号/空白分隔，丢空项）", c.AdminUsers)
+	}
+}
+
+// TestEnvBytes 覆盖 #296 的取值形态：纯数字、带单位（大小写/空白）、被多包一层引号，
+// 以及非法值的可操作错误文案。
+func TestEnvBytes(t *testing.T) {
+	const def = int64(100 << 20)
+	cases := []struct {
+		raw  string
+		want int64
+	}{
+		{"", def},
+		{"104857600", 104857600},
+		{"100MiB", 104857600},
+		{"100MIB", 104857600},
+		{"100 MiB", 104857600},
+		{`"100MiB"`, 104857600}, // 部署工具多包的一层引号
+		{"'10GiB'", 10 << 30},
+		{"1.5MiB", 1572864},
+		{"100MB", 100000000},
+		{"2kb", 2000},
+	}
+	for _, tc := range cases {
+		t.Setenv("AG_RESULT_MAX_BYTES", tc.raw)
+		got, err := envBytes("AG_RESULT_MAX_BYTES", def)
+		if err != nil {
+			t.Fatalf("envBytes(%q): %v", tc.raw, err)
+		}
+		if got != tc.want {
+			t.Fatalf("envBytes(%q) = %d，期望 %d", tc.raw, got, tc.want)
+		}
+	}
+
+	for _, raw := range []string{"100MiBx", "abc", "12.3.4MiB"} {
+		t.Setenv("AG_RESULT_MAX_BYTES", raw)
+		_, err := envBytes("AG_RESULT_MAX_BYTES", def)
+		if err == nil {
+			t.Fatalf("envBytes(%q) 应报错", raw)
+		}
+		// 错误文案必须告诉用户允许什么写法，而不是只说"不合法"。
+		for _, want := range []string{"104857600", "100MiB", "GIB/MIB"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("envBytes(%q) 错误文案缺少 %q: %v", raw, want, err)
+			}
+		}
 	}
 }

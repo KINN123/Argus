@@ -107,8 +107,9 @@ type Config struct {
 	// RetentionDays 是产物保留期（AG_RETENTION_DAYS，默认 30；v2 cleanup.policy
 	// 取消，保留期只由本配置决定，D-70/D-33）。
 	RetentionDays int
-	// ResultMaxBytes 是 result.json 的技术上限（AG_RESULT_MAX_BYTES，默认 100MiB；
-	// 仅防 OOM，K-10；html/csv 不受此限）。
+	// ResultMaxBytes 是 result.json 的技术上限（AG_RESULT_MAX_BYTES，默认
+	// 104857600 = 100MiB；接受纯数字或带单位写法，见 envBytes。仅防 OOM，K-10；
+	// html/csv 不受此限）。
 	ResultMaxBytes int64
 	// ArtifactMaxBytes 是单 attempt 产物配额（AG_ARTIFACT_MAX_BYTES，默认 10GiB；
 	// 超出判失败 ARTIFACT_QUOTA_EXCEEDED，§12.7）。
@@ -769,11 +770,19 @@ func envDurationHours(primary string, def time.Duration) (time.Duration, error) 
 	return time.Duration(n) * time.Hour, nil
 }
 
-// envBytes 接受纯字节数或带单位（100MiB / 10GiB）。
+// envBytes 接受纯字节数或带单位（100MiB / 10GiB；大小写不敏感）。
+//
+// 防御两点（#296）：部署工具偶尔会把值再包一层引号（"100MiB"），以及单位前后
+// 可能带空白（"100 MiB"）。两者都按字面量归一后再解析。错误文案列出允许写法，
+// 避免只报"不是合法字节数"却不说怎么改。
 func envBytes(primary string, def int64) (int64, error) {
 	raw := strings.TrimSpace(env(primary, ""))
 	if raw == "" {
 		return def, nil
+	}
+	// 只剥一层成对引号：值本身合法但被模板/部署工具多包了一层。
+	if len(raw) >= 2 && (raw[0] == '"' || raw[0] == '\'') && raw[len(raw)-1] == raw[0] {
+		raw = strings.TrimSpace(raw[1 : len(raw)-1])
 	}
 	if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
 		return n, nil
@@ -794,13 +803,18 @@ func envBytes(primary string, def int64) (int64, error) {
 	case strings.HasSuffix(upper, "KB"):
 		mult, upper = 1e3, strings.TrimSuffix(upper, "KB")
 	default:
-		return 0, fmt.Errorf("config: %s=%q 不是合法字节数", primary, raw)
+		return 0, invalidBytesError(primary, raw)
 	}
 	n, err := strconv.ParseFloat(strings.TrimSpace(upper), 64)
 	if err != nil {
-		return 0, fmt.Errorf("config: %s=%q 不是合法字节数", primary, raw)
+		return 0, invalidBytesError(primary, raw)
 	}
 	return int64(n * float64(mult)), nil
+}
+
+// invalidBytesError 给出可操作的错误文案：说明允许的写法并附示例。
+func invalidBytesError(primary, raw string) error {
+	return fmt.Errorf("config: %s=%q 不是合法字节数（允许：纯数字，或后缀 GIB/MIB/KIB/GB/MB/KB，大小写不敏感；如 104857600 / 100MiB）", primary, raw)
 }
 
 // envBool 解析布尔型环境变量（1/true/yes 为真，0/false/no 为假，其余取默认）。

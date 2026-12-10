@@ -43,6 +43,14 @@ env:
 > 缺了或路径不存在，真跑时会在**压测跑完之后**才报 `UTILS-CFG-002` / `UTILS-FILE-003`——几分钟白烧。
 > 本 Runner 在开跑前就拦下，报 `VALIDATION_ERROR` + 退出码 2。
 
+> **数据集名要写配置名。** `datasets` 的元素是 `<datasets_dir>` 下 `**/<名字>.py` 的
+> **配置名**（如 `gsm8k_gen_0_shot_cot_str`），不是数据集目录名。写裸名 `gsm8k` 会报
+> `UTILS-MATCH-001 match config file failed`。
+>
+> **默认路径跟随 chart。** dataset 卷默认挂在 `/data`，配置目录默认
+> `/data/aisbench_configs/datasets`。`/benchmark/ais_bench/datasets` 是镜像内空目录，
+> 只有集群仍按旧平台布局挂载时才需要显式指定。
+
 ### 2.2 prefix 模式
 
 ```json
@@ -61,8 +69,8 @@ env:
 |---|---|---|---|
 | `mode` | string | `perf` | `perf` 或 `prefix`，一次 Task 只跑一种 |
 | **perf 模式** | | | |
-| `datasets` | array | — | **perf 必填**。ais_bench 数据集配置名，对应 `<datasets_dir>/<名字>.py` |
-| `datasets_dir` | string | `/benchmark/ais_bench/datasets` | 数据集配置目录（由 Execution Profile 挂载） |
+| `datasets` | array | — | **perf 必填**。ais_bench 数据集**配置名**（如 `gsm8k_gen_0_shot_cot_str`；裸名 `gsm8k` 会 `UTILS-MATCH-001`），对应 `<datasets_dir>/**/<名字>.py` |
+| `datasets_dir` | string | `/data/aisbench_configs/datasets` | 数据集配置目录（chart 的 dataset 卷挂在 `/data`；`/benchmark/...` 是旧平台兼容路径） |
 | `max_out_len` | int | `1024` | 最大输出 tokens |
 | `batch_size` | int | `64` | 客户端并发批大小 |
 | `num_prompts` | int | `0` | `--num-prompts`，0 = 不传（跑完整数据集） |
@@ -228,8 +236,10 @@ Dockerfile 里 `ARG AIS_BENCH_VERSION` / `ARG TORCH_VERSION` 已钉死；构建�
 
 | 现象 | 原因 / 处理 |
 |---|---|
-| `VALIDATION_ERROR: 数据集配置目录不存在` | Execution Profile 没挂载 `datasets_dir`，或路径不对 |
-| `VALIDATION_ERROR: 以下数据集配置不存在` | 报错里会列出目录下实际可用的数据集名 |
+| `VALIDATION_ERROR: 数据集配置目录不存在` | 共享挂载没到 `/data`，或 `datasets_dir` 不对。chart 默认配置在 `/data/aisbench_configs/datasets`；`/benchmark` 是镜像内空目录，不是默认值 |
+| `VALIDATION_ERROR: 以下数据集配置不存在` | 报错里会列出目录下实际可用的数据集名；裸名（`gsm8k`）要换成配置名（`gsm8k_gen_0_shot_cot_str`） |
+| `UTILS-MATCH-001 match config file failed` | `datasets` 里写的是数据集目录名，必须写配置名 |
+| 警告「datasets_root=... 下没有 ais_bench/datasets」 | 配置目录与数据目录不同父，自动推导的根不对；显式给 `datasets_root`（默认布局是 `/data`） |
 | `UTILS-CFG-002` / `UTILS-FILE-003` | `AG_MODEL_PATH` 下没有可用的 tokenizer（本 Runner 已提前拦） |
 | `host_ip` 校验失败 | 主机名不是合法 IP；Runner 已自动用 `127.0.0.1` 占位并走 `--url` |
 | 命中率显示 `N/A` | 服务没有 `/metrics` 或没有 `prefix_cache_*` 计数器；`logs/prefix.log` 里有 `[hit-rate] 命中率未采集：<reason>` |

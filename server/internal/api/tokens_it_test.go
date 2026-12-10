@@ -318,3 +318,44 @@ func TestPATAuthOIDC(t *testing.T) {
 		t.Fatal("经 PAT 创建的令牌不在库里")
 	}
 }
+
+// TestPATWriteActorSinglePrefix 是 #297 的端到端回归：历史 PAT 的 user_sub 可能
+// 已带 user: 前缀；用它鉴权并写 deploy-yaml 后，created_by/updated_by 与审计 actor
+// 必须都只有一个前缀（不能出现 user:user:<sub>）。
+func TestPATWriteActorSinglePrefix(t *testing.T) {
+	srv, st := oidcTokenEnv(t)
+	alice := uniqueTokenSubject(t)
+	// 直接造一条"历史格式"的令牌：user_sub 带平台前缀。
+	plaintext, _ := insertToken(t, st, "user:"+alice, "operator", time.Now().Add(time.Hour))
+
+	// 身份先归一：/me 回裸 subject。
+	rec := patDo(t, srv, http.MethodGet, "/api/v1/me", "", plaintext)
+	me := requireStatus(t, rec, http.StatusOK)
+	if me["user"] != alice {
+		t.Fatalf("/me user = %v，期望裸 subject %s", me["user"], alice)
+	}
+
+	// 写 deploy-yaml：操作人列与审计 actor 同口径。
+	rec = patDo(t, srv, http.MethodPost, "/api/v1/deploy-yamls",
+		deployYamlCreateBody("actor-prefix-"+alice, deployYamlV1, "actor check"), plaintext)
+	created := requireStatus(t, rec, http.StatusCreated)
+	want := "user:" + alice
+	if created["created_by"] != want || created["updated_by"] != want {
+		t.Fatalf("操作人 = %v / %v，期望 %s（不能有重复前缀）",
+			created["created_by"], created["updated_by"], want)
+	}
+	entryID, _ := created["id"].(string)
+	rows, _, err := st.Audits.List(context.Background(), nil,
+		store.AuditFilter{Actor: want, ObjectType: "deploy_yaml_entry", ObjectID: entryID, Limit: 20})
+	if err != nil {
+		t.Fatalf("读审计: %v", err)
+	}
+	if len(rows) == 0 {
+		t.Fatalf("没有 actor=%s 的审计行（说明写成了 user:user:…）", want)
+	}
+	for _, row := range rows {
+		if strings.Contains(row.Actor, "user:user:") {
+			t.Fatalf("审计 actor 出现重复前缀: %q", row.Actor)
+		}
+	}
+}

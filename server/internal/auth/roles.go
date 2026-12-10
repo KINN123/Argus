@@ -96,6 +96,20 @@ var ErrUnauthenticated = errors.New("auth: unauthenticated")
 // FromRequest 用它不查库即可分流（ag_pat_… → PAT 查库，其余 → IdP JWT）。
 const PATPrefix = "ag_pat_"
 
+// NormalizeSubject 把身份 subject 归一为**裸 subject**（不带平台 actor 前缀）。
+//
+// 平台的 actor 字符串是 `user:<sub>`（api.Actor 唯一加前缀的地方）。历史上
+// api_tokens.user_sub / 会话 cookie 里可能混入了 `user:` 前缀，导致 Actor() 再拼
+// 一次变成 `user:user:<sub>`（#297）。身份在进入 ctx 之前统一剥掉全部重复的
+// `user:`；正常 subject（如 `00943866`）原样返回。
+func NormalizeSubject(sub string) string {
+	sub = strings.TrimSpace(sub)
+	for strings.HasPrefix(sub, "user:") {
+		sub = strings.TrimPrefix(sub, "user:")
+	}
+	return sub
+}
+
 // Claims 是平台真正关心的 OIDC claims（ID token 与 Bearer JWT 共用）。
 type Claims struct {
 	Subject   string   `json:"sub"`

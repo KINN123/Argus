@@ -1,5 +1,5 @@
 name: aisbench-perf
-version: 1.6.0
+version: 1.6.1
 display_name: AISBench 性能与 UCM 前缀命中率
 description: |
   用 AISBench 量一个已在线的 OpenAI 兼容推理服务的**性能**，并在 **UCM 前缀缓存**
@@ -16,8 +16,12 @@ description: |
     - **AG_MODEL_PATH 是硬要求**：两条路径都要 load_tokenizer（生成前缀数据集 / 算 token 数），
       缺了或路径不存在会在跑完压测后才报错，白烧几分钟——所以本 Runner 提前拦下并给
       VALIDATION_ERROR；
-    - 数据集配置目录由 **Execution Profile 挂载**提供（默认 `/benchmark/ais_bench/datasets`，
-      对应旧平台 NFS 上 `aisbench_configs/datasets/**/*.py` 那一份内容）；
+    - 数据集配置目录由 **Execution Profile 挂载**提供（默认 `/data/aisbench_configs/datasets`：
+      chart 把 dataset 卷挂在 `/data`，对应旧平台 `aisbench_configs/datasets/**/*.py` 那一份内容；
+      `/benchmark/ais_bench/datasets` 仅作旧平台兼容路径）；
+    - 数据集名必须是**配置名**（`<datasets_dir>` 下 `**/<名字>.py`），不是数据集目录名：
+      `gsm8k` 会报 `UTILS-MATCH-001 match config file failed`，正确写法是
+      `gsm8k_gen_0_shot_cot_str`（`<数据集>_<变体>_<shot>_<cot>`）；
     - **不改镜像里的文件**：旧实现用 `sed -i` 就地改 `vllm_api_stream_chat.py`，平台
       只读根文件系统下不可行；这里每次运行在产物目录下生成临时模型配置，用
       `--config-dir` 交给 ais_bench，跑完作为产物留档可审计。
@@ -53,7 +57,7 @@ input_format: jsonl
 # 按 ais_bench 官方 ubuntu Dockerfile 的思路自打：python:3.10-slim（多架构）+ CPU torch
 # + pip `ais-bench-benchmark==3.1.20260630`。官方 ghcr 镜像是单架构 tag，过不了发版的
 # 双架构清单校验；而本 Runner 只走 API 路径（HTTP 打被测服务），不需要 NPU/CANN 栈。
-image: ghcr.io/ucm-system/argus-runner-aisbench-perf:0.1.0
+image: ghcr.io/ucm-system/argus-runner-aisbench-perf:1.6.1
 
 resources:
   cpu: "4"
@@ -69,7 +73,8 @@ concurrency:
 # 数据集与权重都不由平台托管（§10.4）：路径是不透明字符串，需要哪个共享存储由
 # Execution Profile 决定，所以这里不声明 mounts（写死 mount_path 等于把某个 Profile
 # 的目录布局钉进契约）。约定容器内路径：
-#   aisbench 数据集配置目录：/benchmark/ais_bench/datasets（与旧平台一致，可被参数覆盖）
+#   aisbench 数据集配置目录：/data/aisbench_configs/datasets（chart 默认把 dataset 卷挂到
+#     /data；可被参数覆盖。旧平台的 /benchmark/ais_bench/datasets 仍兼容）
 #   model_path：走 AG_MODEL_PATH（D-63 统一共享挂载，如 /models/Qwen3-32B）
 mounts: []
 
@@ -98,9 +103,11 @@ parameters:
     type: array
     required: false
     description: |
-      **perf 模式必填**，prefix 模式忽略。ais_bench 数据集配置名数组（元素为 string），如
-      `["gsm8k_gen_0_shot_cot_str"]`。名字对应数据集配置目录下的 `<名字>.py`（ais_bench
-      自己的查找规则）；本 Runner 逐个串行压测，结果用 `labels.dataset` 区分。
+      **perf 模式必填**，prefix 模式忽略。ais_bench 数据集**配置名**数组（元素为 string），
+      如 `["gsm8k_gen_0_shot_cot_str"]`。名字对应数据集配置目录下 `**/<名字>.py`（ais_bench
+      自己的查找规则），**不是数据集目录名**：`gsm8k` 这种裸名会报
+      `UTILS-MATCH-001 match config file failed`，必须写 `<数据集>_<变体>_<shot>_<cot>`
+      形式的完整配置名。本 Runner 逐个串行压测，结果用 `labels.dataset` 区分。
       **只接受非空字符串**，重复项会去重并记日志。配置缺失会在开跑前 VALIDATION_ERROR，
       不会白烧一次权重加载。
 
@@ -113,12 +120,14 @@ parameters:
   - name: datasets_dir
     type: string
     required: false
-    default: /benchmark/ais_bench/datasets
+    default: /data/aisbench_configs/datasets
     description: |
-      ais_bench 数据集配置目录（容器内绝对路径）。默认值与旧平台一致：流水线把 NFS 上的
-      `aisbench_configs/datasets/**/*.py` 挂到这里。Runner 会预检该目录存在且含 `*.py`，
+      ais_bench 数据集配置目录（容器内绝对路径）。默认值跟随 chart 的统一共享挂载：
+      dataset 卷挂在 `/data`，配置放在 `aisbench_configs/datasets/**/*.py`。
+      `/benchmark/ais_bench/datasets` 是旧平台兼容路径（镜像内默认空目录），
+      只有集群确实把配置挂到那里时才用。Runner 会预检该目录存在且含 `*.py`，
       且 `datasets` 里每个名字都能找到对应 `<名字>.py`。
-    example: /benchmark/ais_bench/datasets
+    example: /data/aisbench_configs/datasets
 
   - name: max_out_len
     type: integer

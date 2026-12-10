@@ -7,6 +7,8 @@ package api
 
 import (
 	"context"
+
+	"github.com/ucm-system/testplane/server/internal/auth"
 )
 
 type ctxKey int
@@ -53,8 +55,10 @@ func Via(ctx context.Context) string {
 }
 
 // WithIdentity 把身份写进 ctx（中间件用）。
+// subject 在这里统一归一成裸 subject（#297）：身份边界只允许一种形态，
+// 下游 Actor() 才不会拼出 user:user:<sub>。
 func WithIdentity(ctx context.Context, user, role string) context.Context {
-	ctx = context.WithValue(ctx, ctxKeyUser, user)
+	ctx = context.WithValue(ctx, ctxKeyUser, auth.NormalizeSubject(user))
 	return context.WithValue(ctx, ctxKeyRole, role)
 }
 
@@ -88,4 +92,15 @@ func RequestID(ctx context.Context) string {
 }
 
 // Actor 构造运维/审计用的 actor 字符串：user:<id>。
-func Actor(ctx context.Context) string { return "user:" + User(ctx) }
+// 这是**唯一**给身份加 user: 前缀的地方；subject 已带前缀时由 ActorFor 归一，
+// 不会出现 user:user:<sub>（#297）。
+func Actor(ctx context.Context) string { return ActorFor(User(ctx)) }
+
+// ActorFor 把（可能已带前缀的）subject 归一成 user:<sub>。
+func ActorFor(subject string) string {
+	subject = auth.NormalizeSubject(subject)
+	if subject == "" {
+		subject = "dev" // 与 User(ctx) 的缺省一致
+	}
+	return "user:" + subject
+}

@@ -82,7 +82,11 @@ func run() error {
 	logger.Info("argusd 启动",
 		"version", version, "role", cfg.Role, "addr", cfg.HTTPAddr,
 		"storage_root", cfg.StorageRoot, "dsn", cfg.RedactedDSN(),
-		"max_global_concurrency", cfg.MaxGlobalConcurrency)
+		"max_global_concurrency", cfg.MaxGlobalConcurrency,
+		// 字节上限按解析后的值打出来（#296）：配了单位后生效值一眼可见。
+		"result_max_bytes", cfg.ResultMaxBytes,
+		"artifact_max_bytes", cfg.ArtifactMaxBytes,
+		"log_segment_max_bytes", cfg.LogSegmentMaxBytes)
 	if cfg.AuthMode != "dev" {
 		// 信息级：打印生效的鉴权配置（不含 client secret / session key）。
 		fields := []any{

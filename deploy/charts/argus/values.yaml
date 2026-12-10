@@ -74,7 +74,10 @@ config:
   taskTimeout: 4h
   taskTimeoutMax: 24h
   deployTimeout: 72h          # 1h..7d（K-6）
-  resultMaxBytes: 100MiB
+  # result.json 技术上限（仅防 OOM）。默认用**纯字节数**，避免引号/单位写法在
+  # ConfigMap 渲染时产生歧义（#296）。带单位写法（100MiB / 10GiB，大小写不敏感）
+  # 也接受，chart 会在渲染期归一成纯数字；非法值在 helm template 阶段直接报错。
+  resultMaxBytes: 104857600   # 100 MiB
   storageRoot: /storage-root
   # 空 = 用本 chart 的 PVC 名（persistence.existingClaim 或 <fullname>-storage）
   storagePVC: ""
