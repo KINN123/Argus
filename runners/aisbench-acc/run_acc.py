@@ -148,6 +148,172 @@ def infer_datasets_root(datasets_dir: str) -> str:
     return parent or "/"
 
 
+# 数据集配置里相对路径的固定前缀：``path='ais_bench/datasets/<名字>'``。
+# ais_bench 的 get_data_path 会把它整个拼在 AIS_BENCH_DATASETS_CACHE 后面，Runner 改不了。
+_DATA_PATH_PREFIX = "ais_bench/datasets"
+
+
+def _has_payload(path: str) -> bool:
+    """路径处是否**真有数据集内容**。
+
+    区分「目录存在」和「有数据」很关键：某些部署里
+    ``<root>/ais_bench/datasets/<名字>`` 是个只有配置文件（或干脆是空目录）的路径，
+    真实数据在旁边 ``<root>/<名字>``。只看 ``os.path.exists`` 会误判成已就绪，
+    然后 ais_bench 在读数据时抛 ``FileNotFoundError: .../train.jsonl``。
+
+    判定口径：目录里出现任何非配置后缀的文件（或非 ``__pycache__`` 子目录）即认为有数据；
+    路径本身是文件时，非 ``.py/.md/.txt`` 即认为有数据（``humaneval/xxx.jsonl`` 这类直接指文件）。
+    """
+    if os.path.isfile(path):
+        return not path.endswith((".py", ".md", ".txt"))
+    if not os.path.isdir(path):
+        return False
+    try:
+        for name in os.listdir(path):
+            full = os.path.join(path, name)
+            if os.path.isfile(full) and not name.endswith((".py", ".md", ".txt")):
+                return True
+            if os.path.isdir(full) and name != "__pycache__":
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def data_subpath_for(datasets_dir: str, dataset: str) -> str:
+    """读出数据集配置里声明的相对数据路径（如 ``ais_bench/datasets/gsm8k``）。
+
+    **配置名不等于数据目录名**，这是最容易搞错的一点：
+    ``gsm8k_gen_0_shot_cot_str_perf`` 对应的数据目录是 ``gsm8k``，靠名字推不出来，
+    只能读配置里的 ``path=``。读不到（或配置里没写 path）时退回 ``<前缀>/<配置名>``，
+    与 ais_bench 自身的默认行为一致。
+    """
+    target = dataset + ".py"
+    for root, _dirs, files in os.walk(datasets_dir):
+        if target not in files:
+            continue
+        try:
+            with open(os.path.join(root, target), "r", encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            break
+        hit = re.search(r"path\s*=\s*['\"]([^'\"]+)['\"]", text)
+        if hit:
+            return hit.group(1)
+        break
+    return os.path.join(_DATA_PATH_PREFIX, dataset)
+
+
+def _payload_candidates(root: str, rel: str) -> list:
+    """给定 cache 根与配置声明的相对路径，列出该数据集真实数据可能出现的位置。"""
+    out = [os.path.join(root, rel)]
+    # 平铺布局：数据直接放在根下，没有 ais_bench/datasets 这一层
+    tail = rel
+    for prefix in (_DATA_PATH_PREFIX + "/", _DATA_PATH_PREFIX):
+        if tail.startswith(prefix):
+            tail = tail[len(prefix):]
+            break
+    for cand in (os.path.join(root, tail), os.path.join(root, os.path.basename(tail))):
+        if cand not in out:
+            out.append(cand)
+    return out
+
+
+def resolve_datasets_root(datasets_dir: str, datasets: list, explicit: str = "") -> str:
+    """确定 ``AIS_BENCH_DATASETS_CACHE``：先按推导值，数据不在位时再找平铺布局。
+
+    正常情况下 ``infer_datasets_root`` 的推导就是对的（含 #298 的 chart 布局），
+    这里**优先尊重它**，不无谓地改动既有行为。
+
+    只有出现下面两种情况才重新挑根：
+
+    1. 推导根下 ``ais_bench/datasets/<path>`` 确实没有数据；
+    2. 而别的候选根（推导根的上级、``/data``、``/benchmark``）下能按配置声明的
+       ``path=`` 或其平铺形式（``<root>/gsm8k``）找到真实数据。
+
+    都找不到就返回推导值——让 ais_bench 自己报 ``Dataset path ... is not exist``，
+    起码路径是可解释的，不会指向一个凭空编出来的目录。
+    """
+    if explicit:
+        return explicit
+
+    inferred = infer_datasets_root(datasets_dir)
+    if not datasets:
+        return inferred
+
+    subpaths = [data_subpath_for(datasets_dir, ds) for ds in datasets]
+
+    def covered(root: str) -> bool:
+        return all(
+            any(_has_payload(c) for c in _payload_candidates(root, sp))
+            for sp in subpaths
+        )
+
+    if covered(inferred):
+        return inferred
+
+    candidates = []
+    for cand in (os.path.dirname(inferred.rstrip("/")) or "/", "/data", "/benchmark"):
+        if cand and cand not in candidates and cand != inferred:
+            candidates.append(cand)
+    for cand in candidates:
+        if covered(cand):
+            return cand
+    return inferred
+
+
+def build_dataset_cache(output_dir: str, datasets_root: str, datasets: list,
+                        config_datasets_dir: str = "") -> str:
+    """让 ``<root>/ais_bench/datasets/<path>`` 指向真实数据，返回最终 cache 根。
+
+    只为「平铺布局」补一层：数据在 ``<root>/gsm8k``，而配置要 ``ais_bench/datasets/gsm8k``。
+    源目录（如 ``/data``）通常对容器只读，改不了，所以把映射建在 Runner **可写**的
+    输出目录 ``<output_dir>/.datasets`` 下，再把这个目录当 cache 根返回。
+    已经对得上的布局原样返回，不产生任何链接、不写任何东西。
+    """
+    if not datasets:
+        return datasets_root
+
+    plan = []
+    for ds in datasets:
+        rel = data_subpath_for(config_datasets_dir, ds)
+        if _has_payload(os.path.join(datasets_root, rel)):
+            continue                      # 已经在正确位置，无需映射
+        real = ""
+        for cand in _payload_candidates(datasets_root, rel):
+            if _has_payload(cand):
+                real = cand
+                break
+        if not real:
+            continue                      # 找不到就交给 ais_bench 报错，路径可解释
+        plan.append((rel, real))
+    if not plan:
+        return datasets_root
+
+    staging = os.path.join(output_dir, ".datasets")
+    try:
+        for rel, real in plan:
+            dest = os.path.join(staging, rel)
+            parent = os.path.dirname(dest)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            if os.path.islink(dest) or (os.path.exists(dest) and not os.path.isdir(dest)):
+                os.unlink(dest)
+            elif os.path.isdir(dest):
+                continue                  # 已有真实目录，不动
+            os.symlink(real, dest)
+            log(f"数据集映射：{rel} -> {real}")
+    except OSError as exc:
+        # 建链接失败（输出目录不可写、平台不支持 symlink 等）就退回原根：
+        # 映射只是为了让 ais_bench 找到平铺数据，不该因此让整次任务失败。
+        # 但要留痕，否则用户只会看到 Dataset path is not exist 而不知道根因。
+        log(f"警告：数据集路径映射失败（{exc}）；退回 datasets_root={datasets_root}，"
+            f"若 ais_bench 报 Dataset path is not exist，请检查该根下 "
+            f"{_DATA_PATH_PREFIX}/<数据集路径> 是否就位")
+        return datasets_root
+    return staging
+
+
 # ---------------------------------------------------------------- 工具函数
 
 
@@ -424,9 +590,9 @@ def normalize_params(rows: list, defaults: dict) -> dict:
     #   /benchmark/ais_bench/datasets           -> /benchmark（旧平台）
     #   /data/ais_bench/datasets                -> /data
     #   /data/my_configs/datasets               -> /data/my_configs（按 generic 上一级）
-    merged["datasets_root"] = (
-        as_text(merged.get("datasets_root"))
-        or infer_datasets_root(merged["datasets_dir"])
+    merged["datasets_root"] = resolve_datasets_root(
+        merged["datasets_dir"], merged["datasets"],
+        as_text(merged.get("datasets_root")),
     )
     merged["max_out_len"] = as_int(merged.get("max_out_len"), 1024)
     merged["batch_size"] = as_int(merged.get("batch_size"), 64)
@@ -1071,7 +1237,7 @@ def main(argv: list) -> int:
         "attempt_no": as_int(os.environ.get("AG_ATTEMPT"), 1),
         "runner_seq": as_int(os.environ.get("AG_RUNNER_SEQ"), 1),
         "runner_name": "aisbench-acc",
-        "runner_version": os.environ.get("AG_RUNNER_VERSION", "1.6.1") or "1.6.1",
+        "runner_version": os.environ.get("AG_RUNNER_VERSION", "2.0.0") or "2.0.0",
         "image_ref": os.environ.get("AG_RUNNER_IMAGE", "unknown") or "unknown",
         # 之前这里恒为 unknown：出了问题无法判断是哪个 ais_bench 版本的表现。
         # 之前这里恒为 unknown：出了问题无法判断是哪个 ais_bench 版本的表现。
@@ -1159,6 +1325,15 @@ def main(argv: list) -> int:
         check_datasets_root(cfg["datasets_root"])
     except ParamError as exc:
         return fail(exc.message, CODE_VALIDATION_ERROR, exc.detail)
+
+    # 平铺布局兜底：数据在 <root>/gsm8k，而配置要 <root>/ais_bench/datasets/gsm8k 时，
+    # 在可写输出目录里补这层映射（源目录通常只读，不做任何写入）。
+    cache_root = build_dataset_cache(
+        acc_out, cfg["datasets_root"], cfg["datasets"], cfg["datasets_dir"])
+    if cache_root != cfg["datasets_root"]:
+        log(f"数据集路径映射：{cfg['datasets_root']} 下缺数据，改用 {cache_root}"
+            f"（源目录只读，映射建在输出目录内）")
+        cfg["datasets_root"] = cache_root
 
     log(f"目标服务：{target.text()}；模型：{model_name}；权重：{model_path}")
     log(f"数据集：{', '.join(cfg['datasets'])}；汇总器：{cfg['summarizer']}；"

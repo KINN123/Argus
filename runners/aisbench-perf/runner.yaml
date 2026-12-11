@@ -1,5 +1,5 @@
 name: aisbench-perf
-version: 1.6.1
+version: 2.0.0
 display_name: AISBench 性能与 UCM 前缀命中率
 description: |
   用 AISBench 量一个已在线的 OpenAI 兼容推理服务的**性能**，并在 **UCM 前缀缓存**
@@ -57,7 +57,7 @@ input_format: jsonl
 # 按 ais_bench 官方 ubuntu Dockerfile 的思路自打：python:3.10-slim（多架构）+ CPU torch
 # + pip `ais-bench-benchmark==3.1.20260630`。官方 ghcr 镜像是单架构 tag，过不了发版的
 # 双架构清单校验；而本 Runner 只走 API 路径（HTTP 打被测服务），不需要 NPU/CANN 栈。
-image: ghcr.io/ucm-system/argus-runner-aisbench-perf:1.6.1
+image: ghcr.io/ucm-system/argus-runner-aisbench-perf:2.0.0
 
 resources:
   cpu: "4"
@@ -278,4 +278,4 @@ env:
 #   * summarizer 必须是 default_perf，否则拿不到 performances/ 下的分位数表。
 # 公共参数（AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH）由平台注入，
 # **不写进这里**——漏了 AG_MODEL_PATH 会以退出码 2 + VALIDATION_ERROR 报错。
-placeholder: '{"mode":"perf","datasets":["gsm8k_gen_0_shot_cot_str"],"max_out_len":512,"batch_size":64,"num_prompts":64,"request_rate":0,"temperature":0.01,"ignore_eos":true,"summarizer":"default_perf","run_timeout":1800}'
+placeholder: '{"mode":"perf","datasets":["gsm8k_gen_0_shot_cot_str_perf"],"max_out_len":512,"batch_size":64,"num_prompts":64,"request_rate":0,"temperature":0.01,"ignore_eos":true,"summarizer":"default_perf","run_timeout":1800}'

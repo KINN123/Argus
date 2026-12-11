@@ -4,7 +4,7 @@
 # 不是仓库根——这是发版路径：.github/workflows/runner.yml 给每个 Runner 的 context 就是
 # `runners/<name>`、dockerfile 是 `runners/<name>/build/Dockerfile`。
 #   docker build -f runners/aisbench-perf/build/Dockerfile \
-#     -t ghcr.io/ucm-system/argus-runner-aisbench-perf:1.6.1 runners/aisbench-perf
+#     -t ghcr.io/ucm-system/argus-runner-aisbench-perf:2.0.0 runners/aisbench-perf
 #
 # ---------------------------------------------------------------------------
 # 为什么不 FROM 官方 AISBench 镜像（与 aisbench-acc / aisbench-prefix 同款取舍）

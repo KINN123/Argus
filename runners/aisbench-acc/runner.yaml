@@ -1,5 +1,5 @@
 name: aisbench-acc
-version: 1.6.1
+version: 2.0.0
 display_name: AISBench 精度测试
 description: |
   用 AISBench（ais_bench）对一个已在线的 OpenAI 兼容服务做**精度评测**：逐个数据集跑
@@ -53,7 +53,7 @@ input_format: jsonl
 # 按 ais_bench 官方 ubuntu Dockerfile 的思路自打：python:3.10-slim（多架构）+ CPU torch
 # + pip `ais-bench-benchmark==3.1.20260630`。官方 ghcr 镜像是单架构 tag，过不了发版的
 # 双架构清单校验；而本 Runner 走 API 评测路径，不需要官方镜像里的 NPU/CANN 栈。
-image: ghcr.io/ucm-system/argus-runner-aisbench-acc:1.6.1
+image: ghcr.io/ucm-system/argus-runner-aisbench-acc:2.0.0
 
 resources:
   cpu: "4"
