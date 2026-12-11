@@ -35,21 +35,22 @@ genet-deploy/
 
 | 通道 | 内容 |
 |---|---|
-| 输入文件 | 部署描述原文（`input_format: yaml`）。读取优先级：`--params-file` > `$AG_PARAMS_FILE` > `/workspace/input/params.yaml`（§5.3）。**语义原样透传 Genet**（作为 `UcStackInstallRequest.values`），本 Runner 只解析少量展示/路由字段：`package_type`（stack\|pd，缺省 stack，D-53）、`template_path`、`model`、`model_path`；**roles 模板启发式**（新版 unified-cache-stack，§9.3）：顶层键缺省时从 `roles[].files` 脚本体提取——`MODEL_PATH="…"` 赋值（可带 export 前缀）→ `vllm serve` 首参回退（`$MODEL_PATH` 引用用前者解析，其它变量宁缺勿错）与 `--served-model-name`（仅当 Genet 的 `callInfo.model` 只是 release 兜底时采用）。全部 best-effort：找不到保持空值/回退链，解析失败不影响部署 |
+| 输入文件 | 部署描述原文（`input_format: yaml`）。读取优先级：`--params-file` > `$AG_PARAMS_FILE` > `/workspace/input/params.yaml`（§5.3）。**语义原样透传 Genet**（作为 `UcStackInstallRequest.values`），本 Runner 只解析少量展示/路由字段：`package_type`（stack\|pd，缺省 stack，D-53）、`template_path`、`model`、`model_path`；**roles 模板启发式**（新版 unified-cache-stack，§9.3）：顶层键缺省时从 `roles[].files` 脚本体提取——`MODEL_PATH="…"` 赋值（可带 export 前缀）→ `vllm serve` 首参回退（引号包裹的 `"$MODEL_PATH"` 同样识别，其它变量宁缺勿错）与 `--served-model-name`（仅当 Genet 的 `callInfo.model` 只是 release 兜底时采用）。脚本体常是 YAML 双引号标量（换行写成字面量 `\n`），启发式先折行再按行匹配（issue #306）。全部 best-effort：找不到保持空值/回退链，解析失败不影响部署；**解析不到模型路径时不导出空 `AG_MODEL_PATH`**（空值会覆盖下游 Runner 缺省与用户 env，issue #306） |
 | env（必需） | `AG_GENET_BASE_URL`（Genet OpenAPI 基地址）、`GENET_API_KEY`（Bearer；Task 级 secrets 或平台默认绑定注入，§12.4） |
-| env（可选） | `AG_DEPLOY_TIMEOUT`（部署总窗口秒，缺省 259200=72h）、`AG_DEPLOY_PRECHECK=warn\|block`（values 预检模式，缺省 `warn`：只告警继续部署；`block`：缺 service.role / roles 无 ports 在 POST 前退出 2）、`AG_DEPLOY_POLL_FAST_INTERVAL=2` / `AG_DEPLOY_POLL_FAST_WINDOW=30` / `AG_DEPLOY_POLL_SLOW_INTERVAL=15` / `AG_DEPLOY_POLL_NOTFOUND_GRACE=180` |
+| env（可选） | `AG_DEPLOY_TIMEOUT`（部署总窗口秒，缺省 259200=72h）、`AG_DEPLOY_POLL_FAST_INTERVAL=2` / `AG_DEPLOY_POLL_FAST_WINDOW=30` / `AG_DEPLOY_POLL_SLOW_INTERVAL=15` / `AG_DEPLOY_POLL_NOTFOUND_GRACE=180`（`AG_DEPLOY_PRECHECK` 已废弃：1.0.12 起预检恒为 warn-only，设置被忽略并打一条废弃告警，issue #306） |
 | env（元信息） | `AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ`（缺省 `local`/`1`/`1`） |
 | 输出目录 | `$AG_OUTPUT_DIR`（缺省 `/workspace/output`）：`deploy-state.json`、`exports.env`、`logs/`、`raw/` |
 
 部署描述为**必要业务输入**：三通道皆无、或 values/templatePath 全空（Genet 实测会 400，
 §9.2）、或超 100KB（R11）→ 参数预检期退出码 2，不发任何请求。
 
-**values 预检（issue #244 / #303）**：stack 缺 `service.role` 或 roles 没有任何
-`ports/http.ports` 时，缺省只打 WARN 并继续部署（`AG_DEPLOY_PRECHECK=warn`），由
-「deployed 但 endpoint 持续 pending」的节流告警与部署超窗兜底；确定 values 形态受控时可设
-`AG_DEPLOY_PRECHECK=block` 在 POST 前直接退出 2。预检由镜像内的 `values-check`（受限 YAML
-子集解析器）做精确解析：支持与父键同列的无缩进块序列；锚点/别名、非常规缩进等不支持形态
-返回 `ok:false` 并回退行级启发式，**不会静默截断后误杀合法 values**（1.0.11 修复）。
+**values 预检（issue #244 / #303 / #306）**：stack 缺 `service.role` 或 roles 没有任何
+`ports/http.ports` 时只打 WARN 并继续部署——1.0.12 起预检**恒为 warn-only**（预检没有拦截权；
+`AG_DEPLOY_PRECHECK` 废弃并被忽略），由「deployed 但 endpoint 持续 pending」的节流告警与
+部署超窗兜底。预检由镜像内的 `values-check`（受限 YAML 子集解析器）做精确解析：支持与父键
+同列的无缩进块序列；锚点/别名、非常规缩进等不支持形态返回 `ok:false` 并回退行级启发式，
+**不会静默截断后误杀合法 values**（1.0.11 修复）。启发式回退路径显式 `return 0` 收尾 +
+调用点 `|| true`，杜绝 1.0.11 的「函数尾部 && 链 + `set -e` → 静默 exit 1」（1.0.12 修复）。
 
 ## 行为要点
 
@@ -75,7 +76,8 @@ genet-deploy/
 （每 5 轮，best-effort，失败不改旧值）；水位只有计数、没有位次（D-46：`queue.position` 恒 null）。
 
 **就绪判定（两根轴，D-45）**：`genet_status=deployed` **且** `callInfo.endpoint.status=ready`
-**且** `endpoint.url` 非空 → 写 `exports.env` 四件套 + `deploy-state` phase=ready，exit 0。
+**且** `endpoint.url` 非空 → 写 `exports.env`（三/四件套：模型路径解析不到时不导出空的
+`AG_MODEL_PATH`，issue #306）+ `deploy-state` phase=ready，exit 0。
 `ready` 只代表地址可解析，可用性由 pre_check runner 判定（R1）。
 
 **失败归类（D-47）**：
@@ -104,7 +106,7 @@ genet-deploy/
 | `waited_seconds` | ≥ 0 | `now - start`，非负 |
 | `pods[]` | `name` 非空；`restarts` ≥ 0 | 取 Genet `pods[]`（name/nodeName/ready/restarts），restarts 负值钳 0；`role` 是按名字约定的展示性提示 |
 | `queue` | 计数 ≥ 0；`position` 恒 null（D-46） | `/api/open/queue` 的 `queue.pending/inqueue/running`，负值钳 0，`position: null` |
-| `exports` | 键 `^[A-Za-z_][A-Za-z0-9_]*$`，值不含换行 | ready 时的四件套副本，写前 `tr -d '\r\n'` |
+| `exports` | 键 `^[A-Za-z_][A-Za-z0-9_]*$`，值不含换行 | ready 时的导出副本（`AG_MODEL_PATH` 仅在解析到模型路径时出现），写前 `tr -d '\r\n'` |
 | `failure` | code ∈ {DEPLOY_FAILED, DEPLOY_BLOCKED} | 见上表 |
 | `values_digest` / 未知字段 | Parse 放行未知字段（前向兼容，§9.5） | 记 spec sha256 前 16 位（R11） |
 | `namespace` / `label_selector` / `reason` | 无词法约束 | namespace 取 Genet 返回（API Key 绑定值，不自行推导，R7）；label_selector=`helm-release-name=<release>`（Pod 日志发现依据，E-7.2）；reason 带启发式判据说明（R3） |

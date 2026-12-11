@@ -31,7 +31,8 @@
 #      GET 404 在宽限窗（AG_DEPLOY_POLL_NOTFOUND_GRACE，缺省 180s）内 → phase=accepted；
 #      5xx / 连接失败 / 超时 → 瞬态，**不得断定失败**，窗口内继续轮询。
 #   5. 就绪（两根轴，D-45）：genet_status=deployed 且 callInfo.endpoint.status=ready
-#      且 endpoint.url 非空 → 写 exports.env 四件套 + deploy-state phase=ready，退出 0。
+#      且 endpoint.url 非空 → 写 exports.env（三/四件套：模型路径解析不到时不导出空的
+#      AG_MODEL_PATH，issue #306C）+ deploy-state phase=ready，退出 0。
 #      （ready 只代表地址可解析，可用性由 pre_check runner 判定。）
 #   6. 失败：release status ∈ {failed,superseded,uninstalling,uninstalled}（D-47 折叠为
 #      phase=blocked，平台五值没有 deploy failed 子态）或 endpoint.status=blocked
@@ -50,20 +51,20 @@
 # =============================================================================
 set -euo pipefail
 
-VERSION="1.0.11"
+VERSION="1.0.12"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 mkdir -p "${OUT}/logs" "${OUT}/raw" 2>/dev/null || { echo "无法创建输出目录 ${OUT}" >&2; exit 2; }
 
 LOG="${OUT}/logs/deploy.log"
 log() { printf '[%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" | tee -a "${LOG}"; }
 
-# values 预检模式（issue #303）：warn（默认，只告警）/ block（缺 service.role、roles 无
-# ports 直接退出 2）。误杀比漏报贵：预检漏报只是回到旧行为（endpoint pending 告警 +
-# 超窗收尾），误杀会让合法 values 完全无法部署。非法值按 warn 处理，不拖垮部署。
-PRECHECK_MODE="${AG_DEPLOY_PRECHECK:-warn}"
-case "${PRECHECK_MODE}" in
-  warn|block) : ;;
-  *) log "WARN: AG_DEPLOY_PRECHECK=${PRECHECK_MODE} 非法（warn|block），按 warn 处理"; PRECHECK_MODE="warn" ;;
+# values 预检（issue #244/#303/#306）：恒为 warn-only。预检是启发式，误杀比漏报贵，更
+# 不允许无输出的静默退出（#306A：1.0.11 的启发式回退路径曾被函数尾部 && 链 + set -e 打成
+# 静默 exit 1）——values 合法性问题交给 Genet/就绪判据暴露（endpoint pending 节流告警 +
+# 超窗收尾）。兼容：旧版本 AG_DEPLOY_PRECHECK 的设置从 1.0.12 起忽略并告警一次。
+case "${AG_DEPLOY_PRECHECK:-}" in
+  '') : ;;
+  *) log "WARN: AG_DEPLOY_PRECHECK=${AG_DEPLOY_PRECHECK} 已废弃（1.0.12 起预检恒为 warn-only），设置被忽略（issue #306）" ;;
 esac
 
 # 凭据不出现在任何日志/exports（§12.4）：API_KEY 只进 Authorization 头。
@@ -202,25 +203,23 @@ case "${PACKAGE_TYPE}" in
        DEPLOY_FAILED invalid_input "package_type must be stack|pd, got: ${PACKAGE_TYPE}" ;;
 esac
 
-# --- values 预检（issue #244 / #303：POST 之前提示/拦住「endpoint 永远不会 ready」的配置）----
+# --- values 预检（issue #244 / #303 / #306：POST 之前提示「endpoint 永远不会 ready」的配置）----
 # Genet 的就绪判据是 genet_status=deployed 且 callInfo.endpoint.status=ready（D-45），
 # endpoint 由 Genet 从 <release>-api Service 推导——values 不声明 service.role / HTTP
 # 端口时该 Service 根本不会生成，表现为「Pod 全 Ready、release deployed、endpoint
 # 永远 pending」，一路空转到 AG_DEPLOY_TIMEOUT（缺省 72h，现场空转 75 分钟）。
 #
-# 但预检是启发式：误杀比漏报贵（issue #303）。默认 AG_DEPLOY_PRECHECK=warn 只告警，
-# 继续部署；block 模式才把下列问题当参数错误退出 2。values-check 解析不了的形态
-# （锚点/别名、非常规缩进）返回 ok=false 时回退行级启发式，不会把合法 values 判死。
+# 预检是启发式，恒为 warn-only（#306B：预检没有拦截权，block/finish 路径已删除）——
+# 误杀比漏报贵，且绝不允许无输出的静默退出（#306A：1.0.11 的启发式回退路径曾被函数尾部
+# && 链 + set -e 打成静默 exit 1）。函数显式 return 0 收尾、调用点 || true 双保险；告警
+# 里的条件判断全部走 if 条件上下文，不依赖 && 链的返回值。
 values_precheck() {
   local f="$1" ptype="$2"
 
-  # precheck_fail MSG CODE REASON DETAIL —— block 模式退出 2；warn 模式（默认）只告警继续。
-  precheck_fail() {
-    local msg="$1" fcode="$2" freason="$3" detail="$4"
-    if [ "${PRECHECK_MODE}" = "block" ]; then
-      finish 2 blocked "${msg}" "${fcode}" "${freason}" "${detail}"
-    fi
-    log "WARN: ${msg}（AG_DEPLOY_PRECHECK=warn，继续部署；需要硬拦请设 block）"
+  # precheck_warn MSG —— 恒为告警继续（#306B）。values 问题由 Genet 侧暴露：
+  # endpoint pending 节流告警（classify_release）与超窗收尾兜底。
+  precheck_warn() {
+    log "WARN: $1"
   }
 
   # 精确路径：镜像里编译了 values-check（Go YAML 子集解析器，多阶段构建注入）。
@@ -246,11 +245,11 @@ values_precheck() {
       else
         if [ "${ptype}" = "stack" ]; then
           if [ "${svc_present}" != "true" ] || [ -z "$(jq -r '.service_role' <<<"${vc}")" ]; then
-            precheck_fail "values 未声明 service.role：Genet 不会生成 <release>-api Service，callInfo.endpoint 永远不会 ready（D-45），部署只会空转到超窗。请补 service: {role: <角色名>, type: ClusterIP, port: <端口>}（现场：官方 uc-stack a2-1e2.yaml 缺这 3 行，补后 20 分钟部署成功）"             DEPLOY_FAILED invalid_values "stack values missing service.role (Genet will never expose an endpoint; issue #244)"
+            precheck_warn "values 未声明 service.role：Genet 不会生成 <release>-api Service，callInfo.endpoint 永远不会 ready（D-45），部署只会空转到超窗。请补 service: {role: <角色名>, type: ClusterIP, port: <端口>}（现场：官方 uc-stack a2-1e2.yaml 缺这 3 行，补后 20 分钟部署成功）"
           fi
         fi
         if [ "${roles_present}" = "true" ] && [ "$(jq -r '.any_role_ports' <<<"${vc}")" != "true" ]; then
-          precheck_fail "values 的 roles 未声明任何 ports/http.ports：Genet 没有可暴露的 HTTP Service，endpoint 永远不会 ready（issue #244）。请给角色补 http.ports，并确认 service.role 指向暴露该端口的角色"           DEPLOY_FAILED invalid_values "roles declare no ports (Genet will never expose an endpoint; issue #244)"
+          precheck_warn "values 的 roles 未声明任何 ports/http.ports：Genet 没有可暴露的 HTTP Service，endpoint 永远不会 ready（issue #244）。请给角色补 http.ports，并确认 service.role 指向暴露该端口的角色"
         fi
         if [ "$(jq -r '.max_pods_per_instance' <<<"${vc}")" -gt 1 ]; then
           log "WARN: podsPerInstance > 1 时多个实例共用同一 http.ports；Genet mutating webhook 会强制 hostNetwork=true，同节点同端口会调度失败（issue #244）"
@@ -276,19 +275,27 @@ values_precheck() {
       inblk == 1 && /^[[:space:]]+role[[:space:]]*[:=]/ { print "yes"; exit }
     ' "${f}" 2>/dev/null | head -n 1)"
     if [ "${declared}" != "yes" ]; then
-      precheck_fail "values 未声明 service.role：Genet 不会生成 <release>-api Service，callInfo.endpoint 永远不会 ready（D-45），部署只会空转到超窗。请补 service: {role: <角色名>, type: ClusterIP, port: <端口>}（现场：官方 uc-stack a2-1e2.yaml 缺这 3 行，补后 20 分钟部署成功）"         DEPLOY_FAILED invalid_values "stack values missing service.role (Genet will never expose an endpoint; issue #244)"
+      precheck_warn "values 未声明 service.role：Genet 不会生成 <release>-api Service，callInfo.endpoint 永远不会 ready（D-45），部署只会空转到超窗。请补 service: {role: <角色名>, type: ClusterIP, port: <端口>}（现场：官方 uc-stack a2-1e2.yaml 缺这 3 行，补后 20 分钟部署成功）"
     fi
   fi
 
   if grep -qE '^roles[[:space:]]*:' "${f}"; then
     if ! grep -qE 'ports[[:space:]]*:' "${f}"; then
-      precheck_fail "values 的 roles 未声明任何 ports/http.ports：Genet 没有可暴露的 HTTP Service，endpoint 永远不会 ready（issue #244）。请给角色补 http.ports，并确认 service.role 指向暴露该端口的角色"         DEPLOY_FAILED invalid_values "roles declare no ports (Genet will never expose an endpoint; issue #244)"
+      precheck_warn "values 的 roles 未声明任何 ports/http.ports：Genet 没有可暴露的 HTTP Service，endpoint 永远不会 ready（issue #244）。请给角色补 http.ports，并确认 service.role 指向暴露该端口的角色"
     fi
-    grep -qE 'podsPerInstance[[:space:]]*:[[:space:]]*([2-9]|[1-9][0-9])' "${f}"       &&       log "WARN: podsPerInstance > 1 时多个实例共用同一 http.ports；Genet mutating webhook 会强制 hostNetwork=true，同节点同端口会调度失败（issue #244）"
-    grep -qE '^[[:space:]]*(name|role)[[:space:]]*:[[:space:]]*(engine|prefill|decode)([[:space:]]|$)' "${f}"       && ! grep -q 'huawei.com/Ascend910' "${f}"       && log "WARN: values 未声明 huawei.com/Ascend910：engine/prefill/decode 角色默认按 8 卡继承（podDefaults.resources），确认这是想要的口径（issue #244）"
+    # #306A：告警条件全部走 if 条件上下文（&& 链的返回值曾把函数尾部打成非零，
+    # 被 set -e 放大成整个脚本静默 exit 1）。
+    if grep -qE 'podsPerInstance[[:space:]]*:[[:space:]]*([2-9]|[1-9][0-9])' "${f}"; then
+      log "WARN: podsPerInstance > 1 时多个实例共用同一 http.ports；Genet mutating webhook 会强制 hostNetwork=true，同节点同端口会调度失败（issue #244）"
+    fi
+    if grep -qE '^[[:space:]]*(name|role)[[:space:]]*:[[:space:]]*(engine|prefill|decode)([[:space:]]|$)' "${f}" \
+       && ! grep -q 'huawei.com/Ascend910' "${f}"; then
+      log "WARN: values 未声明 huawei.com/Ascend910：engine/prefill/decode 角色默认按 8 卡继承（podDefaults.resources），确认这是想要的口径（issue #244）"
+    fi
   fi
+  return 0   # #306A：函数显式收尾——返回值绝不表达 values 评价，只表达「预检跑完了」
 }
-values_precheck "${PARAMS_FILE}" "${PACKAGE_TYPE}"
+values_precheck "${PARAMS_FILE}" "${PACKAGE_TYPE}" || true
 SPEC_MODEL="$(sed -n -E 's/^model(_name|Name)?[[:space:]]*:[[:space:]]*([^#]*)[[:space:]]*#?.*$/\2/p' "${PARAMS_FILE}" | head -n 1 | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/^["'"'"']//; s/["'"'"']$//')"
 MODEL_PATH="$(sed -n -E 's/^model_path[[:space:]]*:[[:space:]]*([^#]*)[[:space:]]*#?.*$/\1/p' "${PARAMS_FILE}" | head -n 1 | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/^["'"'"']//; s/["'"'"']$//')"
 [ -n "${MODEL_PATH}" ] || MODEL_PATH="$(sed -n -E 's/^modelPath[[:space:]]*:[[:space:]]*([^#]*)[[:space:]]*#?.*$/\1/p' "${PARAMS_FILE}" | head -n 1 | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/^["'"'"']//; s/["'"'"']$//')"
@@ -297,24 +304,38 @@ MODEL_PATH="$(sed -n -E 's/^model_path[[:space:]]*:[[:space:]]*([^#]*)[[:space:]
 # roles[].files 的脚本体里（如 MODEL_PATH="/mnt/model/X" 与 --served-model-name glm）。
 # best-effort：找不到保持原值（顶层键优先），解析失败不影响部署（这里只是给下游测试
 # 用的路由字段，§9.1 不解释部署语义）。
-#   M1: MODEL_PATH="…"（可带 export 前缀；剥行内注释与引号）
-#   M2: `vllm serve` 首参回退——$MODEL_PATH 引用用 M1 的值解析，其它变量宁缺勿错
+#
+# #306C：stack values 的 files: 脚本体常写成 YAML 双引号标量，换行是**字面量 \n**
+# （整段脚本挤在一行里）。文本启发式按「行」工作，先把字面量 \n 折成真实换行再跑
+# M1/M2/S；只影响提取，values 原文照旧透传 Genet。折行失败回退原文（best-effort）。
+#   M1: MODEL_PATH="…"（可带 export 前缀；剥行内注释与引号，含 YAML \" 转义引号）
+#   M2: `vllm serve` 首参回退——$MODEL_PATH 引用（含 "$MODEL_PATH" 引号包裹形态）用
+#       M1 的值解析，其它变量宁缺勿错
 #   S:  --served-model-name（仅当 Genet 的 callInfo.model 只是 release 兜底时采用）
-SCRIPT_MODEL_PATH="$(grep -m1 -E '(^|[;[:space:]])(export[[:space:]]+)?MODEL_PATH=' "${PARAMS_FILE}" 2>/dev/null | head -n 1 \
-  | sed -E "s/[[:space:]]+#.*\$//; s/^[^=]*=[[:space:]]*//; s/^\"//; s/^'//; s/[\"']\$//; s/[[:space:]]*\$//" \
+HEUR_FILE="${PARAMS_FILE}"
+if grep -q '\\n' "${PARAMS_FILE}" 2>/dev/null; then
+  HEUR_FILE="${OUT}/raw/params-unescaped.txt"
+  # stdin 重定向形态：Git Bash(MSYS2) 会把 `sed 'script' file` 形态的脚本参数当路径
+  # 转换破坏（实测文件参数时 \n 折行失效）；重定向形态 GNU/BusyBox/Git Bash 行为一致。
+  sed 's/\\n/\n/g' < "${PARAMS_FILE}" > "${HEUR_FILE}" 2>/dev/null || HEUR_FILE="${PARAMS_FILE}"
+fi
+SCRIPT_MODEL_PATH="$(grep -m1 -E '(^|[;[:space:]])(export[[:space:]]+)?MODEL_PATH=' "${HEUR_FILE}" 2>/dev/null | head -n 1 \
+  | sed -E "s/[[:space:]]+#.*\$//; s/^[^=]*=[[:space:]]*//; s/^\\\\\"//; s/^\"//; s/^'//; s/\\\\\"\$//; s/[\"']\$//; s/[[:space:]]*\$//" \
   || true )"
 if [ -z "${MODEL_PATH}" ] && [ -n "${SCRIPT_MODEL_PATH}" ]; then
   MODEL_PATH="${SCRIPT_MODEL_PATH}"
   log "model_path 来源：roles 脚本体 MODEL_PATH= 赋值（启发式，原样导出）"
 fi
-SERVED_NAME="$(grep -m1 -E '(^|[;&[:space:]])--served-model-name[= ]' "${PARAMS_FILE}" 2>/dev/null | head -n 1 \
-  | sed -E "s/.*--served-model-name[= ][[:space:]]*//; s/[\"']//g; s/[[:space:]].*\$//" \
+SERVED_NAME="$(grep -m1 -E '(^|[;&[:space:]])--served-model-name[= ]' "${HEUR_FILE}" 2>/dev/null | head -n 1 \
+  | sed -E "s/.*--served-model-name[= ][[:space:]]*//; s/\\\\//g; s/[\"']//g; s/[[:space:]].*\$//" \
   || true )"
 if [ -z "${MODEL_PATH}" ]; then
-  SERVE_LINE="$(grep -m1 -E '(^|[;&[:space:]])vllm serve[[:space:]]' "${PARAMS_FILE}" 2>/dev/null | head -n 1 || true)"
+  SERVE_LINE="$(grep -m1 -E '(^|[;&[:space:]])vllm serve[[:space:]]' "${HEUR_FILE}" 2>/dev/null | head -n 1 || true)"
   SERVE_MODEL=""
   if [ -n "${SERVE_LINE}" ]; then
-    SERVE_MODEL="$(printf '%s\n' "${SERVE_LINE}" | awk '{for (i = 1; i <= NF; i++) if ($i == "serve") { print $(i + 1); exit }}')"
+    # 首参剥掉引号与 YAML 转义（"$MODEL_PATH" / \"$MODEL_PATH\" 都归一成 $MODEL_PATH），
+    # 引号包裹的变量引用不再落进「宁缺勿错」分支（issue #306C）。
+    SERVE_MODEL="$(printf '%s\n' "${SERVE_LINE}" | awk '{for (i = 1; i <= NF; i++) if ($i == "serve") { print $(i + 1); exit }}' | tr -d '"\\')"
   fi
   case "${SERVE_MODEL}" in
     ''|'-') : ;;
@@ -335,19 +356,27 @@ log "Genet=${GENET_BASE} package_type=${PACKAGE_TYPE} spec=${PARAMS_FILE}（${BY
 
 # --- Genet OpenAPI 客户端（单飞；connect 5s / 总 10s，§9.2）----------------------
 RAW="${OUT}/raw"
-# genet_request METHOD PATH [BODY]：stdout=HTTP code（000=连接失败）；
+# genet_request METHOD PATH [BODY_FILE] —— stdout=HTTP code（000=连接失败）；
 # 响应体 → ${RAW}/body.json；curl 退出码 → ${RAW}/curl-rc.txt。函数恒返回 0（配合 set -e）。
 # 退出码走**文件**而不是父级变量：genet_request 恒被 `CODE="$(genet_request …)"` 调用，
 # 函数在命令替换子 shell 里执行，改父级变量传不出来——日志会恒显示 "curl rc=0"
 # （2026-12-05 现场即如此，连接失败却标 rc=0，误导排障）。
+# BODY_FILE 走 stdin（--data-binary @-）而不是 argv：Windows 的 ANSI 代码页会把 argv 里
+# 的非 ASCII 转成 GBK（中文 values → Genet 400 invalid JSON），且 100KB values（R11）经
+# JSON 转义膨胀可能撞单参数长度上限（Linux MAX_ARG_STRLEN=128KB）；stdin 字节流任何
+# 平台都原样传输。
 genet_request() {
-  local method="$1" path="$2" body="${3:-}" code
+  local method="$1" path="$2" body_file="${3:-}" code
   local args=(-sS --noproxy '*' --connect-timeout 5 --max-time 10
               -H "Authorization: Bearer ${API_KEY}"
               -o "${RAW}/body.json" -w '%{http_code}' -X "${method}")
-  [ -n "${body}" ] && args+=(-H 'Content-Type: application/json' --data-binary "${body}")
   printf '0' > "${RAW}/curl-rc.txt"
-  code="$(curl "${args[@]}" "${GENET_BASE}${path}" 2>"${RAW}/curl-error.txt")"     || printf '%s' "$?" > "${RAW}/curl-rc.txt"
+  if [ -n "${body_file}" ]; then
+    args+=(-H 'Content-Type: application/json' --data-binary @-)
+    code="$(curl "${args[@]}" "${GENET_BASE}${path}" < "${body_file}" 2>"${RAW}/curl-error.txt")"     || printf '%s' "$?" > "${RAW}/curl-rc.txt"
+  else
+    code="$(curl "${args[@]}" "${GENET_BASE}${path}" 2>"${RAW}/curl-error.txt")"     || printf '%s' "$?" > "${RAW}/curl-rc.txt"
+  fi
   case "${code:-}" in ''|*[!0-9]*) code="000" ;; esac
   printf '%s' "${code}"
 }
@@ -414,16 +443,24 @@ write_exports() { # $1=url $2=model $3=model_path
   model="$(printf '%s' "$2" | tr -d '\r\n')"
   mpath="$(printf '%s' "$3" | tr -d '\r\n')"
   ref="$(printf '%s' "${NAMESPACE:+${NAMESPACE}/}${RELEASE_NAME}" | tr -d '\r\n')"
-  cat > "${OUT}/exports.env" <<EOF
-# service-deploy exports（§5.12）—— ready 时写入，平台按管道序收割注入下游 runner
-AG_SERVED_URL=${url}
-AG_SERVED_MODEL_NAME=${model}
-AG_MODEL_PATH=${mpath}
-AG_DEPLOY_REF=${ref}
-EOF
+  {
+    printf '# service-deploy exports（§5.12）—— ready 时写入，平台按管道序收割注入下游 runner\n'
+    printf 'AG_SERVED_URL=%s\n' "${url}"
+    printf 'AG_SERVED_MODEL_NAME=%s\n' "${model}"
+    # #306C：解析不到模型路径时不导出空 AG_MODEL_PATH——空值也是「后到的值」，会把
+    # 下游 Runner 的缺省与用户 Task env 一起废掉（管道合并后到者不覆盖先到者）；不导出
+    # = 下游用自己的缺省/显式 env，真的缺路径时由下游给出明确的 VALIDATION_ERROR。
+    if [ -n "${mpath}" ]; then
+      printf 'AG_MODEL_PATH=%s\n' "${mpath}"
+    else
+      log "WARN: 未能解析出模型路径（顶层 model_path 与 roles 脚本体启发式皆未命中），exports 不含 AG_MODEL_PATH；下游需要时请显式传 AG_MODEL_PATH（issue #306C）"
+    fi
+    printf 'AG_DEPLOY_REF=%s\n' "${ref}"
+  } > "${OUT}/exports.env"
   EXPORTS_JSON="$(jq -n --arg u "${url}" --arg m "${model}" --arg p "${mpath}" --arg r "${ref}" \
-    '{AG_SERVED_URL:$u, AG_SERVED_MODEL_NAME:$m, AG_MODEL_PATH:$p, AG_DEPLOY_REF:$r}')" || EXPORTS_JSON="null"
-  log "exports：AG_SERVED_URL=${url} AG_SERVED_MODEL_NAME=${model} AG_MODEL_PATH=${mpath} AG_DEPLOY_REF=${ref}"
+    '{AG_SERVED_URL:$u, AG_SERVED_MODEL_NAME:$m, AG_DEPLOY_REF:$r}
+     + (if $p == "" then {} else {AG_MODEL_PATH:$p} end)')" || EXPORTS_JSON="null"
+  log "exports：AG_SERVED_URL=${url} AG_SERVED_MODEL_NAME=${model} AG_MODEL_PATH=${mpath:-<未解析>} AG_DEPLOY_REF=${ref}"
 }
 
 # --- 状态合成（研究基线映射表：research/genet-lifecycle.md「状态映射表」#1-#8）----
@@ -551,7 +588,7 @@ while :; do
           '{releaseName:$rn, noWait:true, values:$values}
            + (if $tp != "" then {templatePath:$tp} else {} end)' \
           > "${RAW}/post-body.json" 2>/dev/null || { log "POST body 构造失败"; exit 2; }
-        CODE="$(genet_request POST "/api/open/helm/uc-packages/${PACKAGE_TYPE}/releases" "$(cat "${RAW}/post-body.json")")"
+        CODE="$(genet_request POST "/api/open/helm/uc-packages/${PACKAGE_TYPE}/releases" "${RAW}/post-body.json")"
         case "${CODE}" in
           202)
             NAMESPACE="$(jq -r '(.namespace // "") | tostring' "${RAW}/body.json" 2>/dev/null || printf '')"

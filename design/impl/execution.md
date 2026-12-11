@@ -406,9 +406,11 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
 
 > **展示/路由字段解析**（仅导出用，不改写透传内容）：顶层 `package_type` / `template_path` / `model` / `model_path`；
 > **roles 模板启发式**（新版 unified-cache-stack）：顶层键缺省时从 `roles[].files` 脚本体提取模型路径
-> （`MODEL_PATH="…"` 赋值 → `vllm serve` 首参回退，`$VAR` 引用用赋值解析、其它变量宁缺勿错）与
-> `--served-model-name`（仅当 Genet 的 `callInfo.model` 只是 release 兜底时采用）。全部 best-effort，
-> 解析失败不影响部署。
+> （`MODEL_PATH="…"` 赋值 → `vllm serve` 首参回退，引号包裹的 `"$VAR"` 同样识别，其它变量宁缺勿错）与
+> `--served-model-name`（仅当 Genet 的 `callInfo.model` 只是 release 兜底时采用）。脚本体常写成
+> YAML 双引号标量（换行是字面量 `\n`），启发式先把字面量 `\n` 折成真实换行再按行匹配（issue #306）。
+> 全部 best-effort，解析失败不影响部署；**解析不到模型路径时不导出空的 `AG_MODEL_PATH`**
+> （空值会把下游 Runner 缺省与用户 Task env 一起覆盖掉——管道合并后到者不覆盖先到者，issue #306）。
 
 **行为序列**：
 
@@ -431,7 +433,7 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
 ```
 
 4. 状态合成沿用 v1 调研结论（两根轴：helm `release.status` × `callInfo.endpoint.status`；`deployed` + `endpoint.status=pending` **不可**当 ready；`failed/superseded/uninstalling/uninstalled` 折叠为 `blocked`——平台五值没有 deploy `failed` 子态，D-47）；
-5. **ready**：`exports = {AG_SERVED_URL, AG_SERVED_MODEL_NAME, AG_MODEL_PATH, AG_DEPLOY_REF(=release_name+namespace)}` 写进 deploy-state 并同时写 `$AG_OUTPUT_DIR/exports.env`，退出 **0**；
+5. **ready**：`exports = {AG_SERVED_URL, AG_SERVED_MODEL_NAME, AG_DEPLOY_REF(=release_name+namespace)} + AG_MODEL_PATH（仅当解析到模型路径；未解析到不导出空值，issue #306）` 写进 deploy-state 并同时写 `$AG_OUTPUT_DIR/exports.env`，退出 **0**；
 6. **失败**：`failure = {code: DEPLOY_FAILED | DEPLOY_BLOCKED, reason, message}` 写进 deploy-state，退出 **1**（blocked / 不可用类）或 **2**（参数/凭据类错误）；平台按 §7.5 映射 Task 终态（`DEPLOY_FAILED` → `failed`；`DEPLOY_BLOCKED` → `service_unavailable`）。
 
 **超窗**：runner 自己不再判超时——部署窗口是 runner 的执行时限（`AG_DEPLOY_TIMEOUT` 默认 72h），由平台 watchdog 终止（`RUNNER_TIMEOUT`）并按 deploy-state 最近快照归类 `DEPLOY_BLOCKED(detail.reason=timeout)`（C-5.3）。

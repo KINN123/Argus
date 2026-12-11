@@ -156,8 +156,8 @@ curl -sS "$API/api/v1/deploy-yamls/<entry_id>/versions/<n>" -H "Authorization: B
   `POST /deploy-yamls/{entry_id}/versions`、归档 `DELETE /deploy-yamls/{entry_id}`）要 `operator+`。
 - 平台**不解析** yaml 语义（只做语法校验 + 100 KiB 上限）：取出来的原文仍要对照 Runner 的
   `description`（`GET /api/v1/runners/genet-deploy`）自检，缺 `service.role` / `roles[].http.ports`
-  会被 runner 的 values 预检告警（默认 `AG_DEPLOY_PRECHECK=warn`，继续部署；设 `block` 才在
-  POST 前直接拒绝）。
+  会被 runner 的 values 预检告警（1.0.12 起恒为 warn-only：只 WARN 继续部署，由 endpoint
+  pending 节流告警与超窗兜底；`AG_DEPLOY_PRECHECK` 已废弃并被忽略，issue #306）。
 - 版本不可变、条目只归档：想改 yaml 就追加新版本，不要指望原地覆盖。
 
 ## 3. 提交（不幂等！）

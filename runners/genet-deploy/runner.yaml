@@ -18,14 +18,17 @@
 #   为 deploy.input 挂载 uc-stack 结构化视图（角色列表 + 通用字段树）。**行为零变化**——values
 #   仍是原文透传，语义预检仍在 values-check；平台不解析 values。
 #   v1.0.11 = values 预检误杀修复（issue #303）：values-check 支持与父键同列的无缩进块序列，
-#   锚点/别名与未消费结构返回 ok=false（不再静默截断）；预检默认改为 warn-only
-#   （AG_DEPLOY_PRECHECK=warn|block），只有 block 模式才在 POST 前硬拦。
+#   锚点/别名与未消费结构返回 ok=false（不再静默截断）；预检默认改为 warn-only。
+#   v1.0.12 = 预检恒为 warn-only（issue #306）：删除 AG_DEPLOY_PRECHECK=block 与 finish 路径，
+#   修复启发式回退被 set -e 打成静默 exit 1（函数尾部 && 链 + 无 return 0）；模型路径启发式
+#   支持字面量 \n 脚本体与引号包裹形态，解析不到不导出空 AG_MODEL_PATH；POST body 改走
+#   stdin（Windows ANSI 代码页会把 argv 里的非 ASCII 转成 GBK，且避开单参数长度上限）。
 #
 # 部署描述（values）怎么写：直接读下面 description 的「写 values 的要点」，示例见
 #   项目 genet-values/examples/（4 种带卡形态，全部实测跑通）。
 # =============================================================================
 name: genet-deploy
-version: 1.0.11
+version: 1.0.12
 display_name: Genet 服务部署（内置）
 
 # description：注册表里展示给人/Agent 看的说明。也是「写 values 的要点」的唯一权威副本，
@@ -39,9 +42,9 @@ description: |
   失败在 deploy-state.json 写明归类（DEPLOY_BLOCKED / DEPLOY_FAILED）后按退出码表达（§9.3）。
   平台只读 deploy-state.json 与 exports，不直连 Genet（D-70）。
 
-  values 预检（issue #244 / #303）：stack 缺 service.role、roles 无任何 ports 默认只 WARN
-  （AG_DEPLOY_PRECHECK=warn），继续部署，由 deployed 但 endpoint 持续 pending 的节流告警
-  与超窗收尾兜底；设 AG_DEPLOY_PRECHECK=block 才在 POST 前直接拒绝。预检由内置 values-check
+  values 预检（issue #244 / #303 / #306）：stack 缺 service.role、roles 无任何 ports 只 WARN
+  并继续部署（1.0.12 起恒为 warn-only，预检没有拦截权；AG_DEPLOY_PRECHECK 已废弃并被忽略），
+  由 deployed 但 endpoint 持续 pending 的节流告警与超窗收尾兜底。预检由内置 values-check
   （Go YAML 子集解析器，多阶段构建编译进镜像，纯标准库零第三方依赖；构建期跑 --self-test
   自检）做精确解析：支持与父键同列的无缩进块序列；锚点/别名等不支持形态输出 ok=false 并
   回退行级启发式（不会静默截断误杀）；podsPerInstance>1 共端口与 engine/prefill/decode
@@ -51,7 +54,7 @@ description: |
   【A. 四条必写，缺一条就白等】
   A1. service: {role: <角色名>, type: ClusterIP, port: 80}
       Genet 只认它生成 <release>-api Service；没有就 callInfo.endpoint 永远 pending
-      （1.0.11 起默认只 WARN 继续部署；设 AG_DEPLOY_PRECHECK=block 才在 POST 前拒绝，退出码 2）。
+      （预检只 WARN 继续部署，预检没有拦截权；1.0.12 起恒为 warn-only）。
   A2. roles[].http.ports（hostNetwork 下就是节点端口）。direct 写 1 个，如 [8000]；
       localDP 写 N 个（一进程一端口）；多实例同节点必须端口不同。
   A3. roles[].resources —— 不写会继承 podDefaults 的 huawei.com/Ascend910: "8"。
@@ -304,11 +307,6 @@ env:
     secret: false
     description: "部署总窗口（秒），缺省 259200（72h）。排队时间也计入。超窗写 failure{code:DEPLOY_BLOCKED, reason:timeout} 退出 1（平台映射 service_unavailable，可重试）。★ 现场建议调成 3600~7200：正常冷启 20~35 分钟，超窗只是白等。"
 
-  AG_DEPLOY_PRECHECK:
-    required: false
-    secret: false
-    description: "values 预检模式：warn（默认，只告警继续部署）| block（缺 service.role / roles 无 ports 在 POST 前退出 2）。issue #303：默认 warn，避免启发式/解析器误杀合法 values；确定 values 形态受控时可设 block。"
-
   AG_DEPLOY_POLL_FAST_INTERVAL:
     required: false
     secret: false
@@ -343,7 +341,7 @@ env:
 # 就绪两根轴     status=deployed 且 callInfo.endpoint.status=ready 且 url 非空 → 写 exports，退出 0
 # 失败           release ∈ {failed,superseded,uninstalling,uninstalled} 或 endpoint=blocked
 #                → failure{DEPLOY_BLOCKED}，退出 1
-# 退出码         0 就绪 / 1 未就绪或 Genet 调用失败 / 2 参数或输入错误（含 block 模式的 values 预检不通过）
+# 退出码         0 就绪 / 1 未就绪或 Genet 调用失败 / 2 参数或输入错误（values 预检恒为 warn-only，不在此列）
 # 输入上限       values ≤ 100KB（R11）；空文件或只有注释 → 退出 2
 # 产出           $AG_OUTPUT_DIR/deploy-state.json（phase 五值 + pods[] + queue + exports + failure）
 #                $AG_OUTPUT_DIR/exports.env、logs/deploy.log、raw/body.json

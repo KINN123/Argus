@@ -13,12 +13,14 @@
 #   —   S6 窗口用尽        ：Genet 不可达/未就绪 + AG_DEPLOY_TIMEOUT 用尽 → DEPLOY_BLOCKED(timeout)，exit 1
 #   S7 缺部署描述      ：三通道皆无 → 退出码 2（§5.3/§5.8）
 #   S8 空部署描述      ：values/templatePath 全空 → 退出码 2（参数预检，不发请求）
-#   S11 缺 service.role ：stack values 缺 service.role → block 模式 exit 2（issue #244 预检）
-#   S12 roles 无 ports  ：roles 未声明任何 ports → block 模式 exit 2（issue #244 预检）
-#   S13 嵌套 role 诱饵  ：values-check 精确解析（docker）；native 回退启发式
-#   S14 缺 service.role + 默认 warn → 告警继续（issue #303）
-#   S15/16 无缩进块序列  ：默认 warn / block 都正常解析（issue #303）
-#   S17/18 锚点/别名    ：values-check ok=false → 回退启发式（issue #303）
+#   S11 旧 env 显式 block：AG_DEPLOY_PRECHECK=block 被忽略（1.0.12 起恒 warn-only，#306）
+#   S12 roles 无 ports  ：WARN 不拦截，继续部署（#306：预检没有拦截权）
+#   S13 嵌套 role 诱饵  ：values-check 精确告警（docker）；native 启发式误放行（记录在案）
+#   S14 缺 service.role ：WARN 继续部署（issue #303）
+#   S15 无缩进块序列    ：values-check 正常解析，不误杀（issue #303）
+#   S17 锚点/别名       ：values-check ok=false → 回退启发式（issue #303）
+#   S19 锚点+声明 Ascend910：回退启发式必须 exit 0（回归 #306A 的静默 exit 1）
+#   S20 files 字面量 \n：YAML 双引号标量脚本体提取 MODEL_PATH（issue #306C）
 #
 # 每个 case 断言 deploy-state.json：
 #   1. python -c "import json;json.load(...)" 可解析（任务验收口径）；
@@ -311,8 +313,8 @@ check_eq "S8: exit=2" "2" "${RC}"
 check_eq "S8: 未发任何 POST（参数预检拦截，§9.2）" "0" "$(counter post_install)"
 stop_stub
 
-# ============== S11 stack 缺 service.role → 退出码 2（issue #244 预检）==============
-echo "-- S11 stack values 缺 service.role → exit 2（Genet 不会生成 <release>-api，endpoint 永远 pending）"
+# ============== S11 旧 env 显式 block：被忽略（1.0.12 起恒 warn-only，issue #306）==============
+echo "-- S11 AG_DEPLOY_PRECHECK=block 显式设置 → 忽略并告警，不拦截（issue #306B）"
 NOSVC_PARAMS="${WORK}/params-no-service-role.yaml"
 cat > "${NOSVC_PARAMS}" <<'EOF'
 replicaCount: 1
@@ -323,15 +325,15 @@ gang:
 EOF
 CASE="s11"; start_stub "${CASE}"
 if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
-run_deploy "${CASE}" "${NOSVC_PARAMS}" "t-s11" "AG_DEPLOY_TIMEOUT=10" "AG_DEPLOY_PRECHECK=block"; RC=$?
-check_eq "S11: exit=2" "2" "${RC}"
-check_eq "S11: 未发任何请求（POST 之前拦截）" "0" "$(counter post_install)"
-assert_state "${CASE}" "blocked" "DEPLOY_FAILED"
-check_contains "S11: 报错写明 service.role" "service.role"     "$(jf "${RUN_OUT_DIR}/deploy-state.json" 'd["failure"]["message"]')"
+run_deploy "${CASE}" "${NOSVC_PARAMS}" "t-s11" "AG_DEPLOY_TIMEOUT=60" "AG_DEPLOY_PRECHECK=block"; RC=$?
+check_eq "S11: exit=0（block 已删除，不再硬拦）" "0" "${RC}"
+check_eq "S11: 已发 POST（继续部署）" "1" "$(counter post_install)"
+check_contains "S11: 日志有废弃告警" "已废弃" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+assert_state "${CASE}" "ready" "none"
 stop_stub
 
-# ============== S12 roles 无任何 ports → 退出码 2（issue #244 预检）==============
-echo "-- S12 roles 未声明 ports → exit 2（无 HTTP 端口就没有可暴露的 Service）"
+# ============== S12 roles 无任何 ports → WARN 不拦截（issue #306）==============
+echo "-- S12 roles 未声明 ports → WARN 继续部署（预检没有拦截权，issue #306B）"
 NOPORT_PARAMS="${WORK}/params-no-ports.yaml"
 cat > "${NOPORT_PARAMS}" <<'EOF'
 roles:
@@ -343,17 +345,18 @@ service:
 EOF
 CASE="s12"; start_stub "${CASE}"
 if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
-run_deploy "${CASE}" "${NOPORT_PARAMS}" "t-s12" "AG_DEPLOY_TIMEOUT=10" "AG_DEPLOY_PRECHECK=block"; RC=$?
-check_eq "S12: exit=2" "2" "${RC}"
-check_eq "S12: 未发任何请求（POST 之前拦截）" "0" "$(counter post_install)"
-assert_state "${CASE}" "blocked" "DEPLOY_FAILED"
+run_deploy "${CASE}" "${NOPORT_PARAMS}" "t-s12" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S12: exit=0（WARN 不拦）" "0" "${RC}"
+check_eq "S12: 已发 POST（继续部署）" "1" "$(counter post_install)"
+check_contains "S12: 日志有 ports 告警" "未声明任何 ports" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+assert_state "${CASE}" "ready" "none"
 stop_stub
 
 # ============== S13 values-check 精确解析：嵌套 annotations.role 不是 service.role（issue #244）==============
 # 行级启发式会把 service 块里嵌套的 annotations.role 误当已声明（放行 → 空转）；
-# 镜像里的 values-check（Go YAML 子集解析器）必须拦下它。native 模式没有二进制，
-# 走启发式回退（此时用例预期退化为 exit 0），故仅 docker 模式断言。
-echo "-- S13 嵌套 annotations.role 诱饵 → values-check 精确拦截（exit 2）"
+# 镜像里的 values-check（Go YAML 子集解析器）必须告警。native 模式没有二进制，
+# 走启发式回退（此时无告警），故告警断言仅 docker 模式。warn-only（issue #306B）。
+echo "-- S13 嵌套 annotations.role 诱饵 → values-check 精确告警（exit 0 继续部署）"
 DECOY_PARAMS="${WORK}/params-decoy.yaml"
 cat > "${DECOY_PARAMS}" <<'EOF'
 package_type: stack
@@ -369,24 +372,27 @@ roles:
 EOF
 CASE="s13"; start_stub "${CASE}"
 if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
-run_deploy "${CASE}" "${DECOY_PARAMS}" "t-s13" "AG_DEPLOY_TIMEOUT=10" "AG_DEPLOY_PRECHECK=block"; RC=$?
+run_deploy "${CASE}" "${DECOY_PARAMS}" "t-s13" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S13: exit=0（warn-only）" "0" "${RC}"
+check_eq "S13: 已发 POST（继续部署）" "1" "$(counter post_install)"
 if [ "${MODE}" = "docker" ]; then
-  check_eq "S13(docker): exit=2" "2" "${RC}"
-  check_eq "S13(docker): 未发任何请求" "0" "$(counter post_install)"
-  assert_state "${CASE}" "blocked" "DEPLOY_FAILED"
+  check_contains "S13(docker): 日志有 service.role 告警（values-check 精确解析）" \
+    "values 未声明 service.role" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
 else
-  check_eq "S13(native): 启发式回退放行 → exit 0（记录在案，不视为缺陷）" "0" "${RC}"
+  check_eq "S13(native): 启发式误放行 → 无告警（记录在案，不视为缺陷）" \
+    "0" "$(grep -c 'values 未声明 service.role' "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null || true)"
 fi
+assert_state "${CASE}" "ready" "none"
 stop_stub
 
-# ============== S14 默认 warn：缺 service.role 只告警，不拦截（issue #303）==============
+# ============== S14 缺 service.role：WARN 继续部署（issue #303）==============
 echo "-- S14 缺 service.role + 默认 warn → 告警但继续部署（exit 0）"
 CASE="s14"; start_stub "${CASE}"
 if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
 run_deploy "${CASE}" "${NOSVC_PARAMS}" "t-s14" "AG_DEPLOY_TIMEOUT=60"; RC=$?
 check_eq "S14: exit=0（默认 warn 不拦）" "0" "${RC}"
 check_eq "S14: 已发 POST（继续部署）" "1" "$(counter post_install)"
-check_contains "S14: 日志有 warn 提示" "AG_DEPLOY_PRECHECK=warn" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+check_contains "S14: 日志有 warn 提示" "values 未声明 service.role" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
 assert_state "${CASE}" "ready" "none"
 stop_stub
 
@@ -418,16 +424,6 @@ check_eq "S15: 不应误报缺 service.role" "0" "$(grep -c 'values 未声明 se
 assert_state "${CASE}" "ready" "none"
 stop_stub
 
-# ============== S16 无缩进块序列 + block：解析器必须支持（issue #303）==============
-echo "-- S16 无缩进块序列 + AG_DEPLOY_PRECHECK=block → 仍 exit 0（不误杀）"
-CASE="s16"; start_stub "${CASE}"
-if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
-run_deploy "${CASE}" "${UNINDENTED_PARAMS}" "t-s16" "AG_DEPLOY_TIMEOUT=60" "AG_DEPLOY_PRECHECK=block"; RC=$?
-check_eq "S16: exit=0（block 模式也不误杀）" "0" "${RC}"
-check_eq "S16: 已发 POST" "1" "$(counter post_install)"
-assert_state "${CASE}" "ready" "none"
-stop_stub
-
 # ============== S17 锚点/别名：默认 warn 回退启发式（issue #303）==============
 echo "-- S17 锚点/别名 → values-check ok=false，回退启发式（exit 0）"
 ANCHOR_PARAMS="${WORK}/params-anchor.yaml"
@@ -455,13 +451,62 @@ check_eq "S17: 不应误报缺 service.role" "0" "$(grep -c 'values 未声明 se
 assert_state "${CASE}" "ready" "none"
 stop_stub
 
-# ============== S18 锚点/别名 + block：回退启发式仍能放行（issue #303）==============
-echo "-- S18 锚点/别名 + AG_DEPLOY_PRECHECK=block → 回退启发式（exit 0）"
-CASE="s18"; start_stub "${CASE}"
+# ============== S19 锚点 + 声明 Ascend910：回退启发式必须 exit 0（回归 issue #306A）==============
+# 1.0.11 的启发式尾部是 && 链且无 return 0：values 声明了 huawei.com/Ascend910 时
+# `! grep` 为假 → 函数返回 1 → set -e 静默 exit 1（现场 Task 7 秒失败、无任何错误输出）。
+# 本 case 是那次事故的回归向量：锚点触发 values-check ok=false（docker）/ 直接启发式
+# （native），且 values 里声明了加速卡——无论哪条路径都必须 exit 0 并照常部署。
+echo "-- S19 锚点 + 声明 huawei.com/Ascend910 → 回退启发式 exit 0（issue #306A 回归）"
+ANCHOR_ASCEND_PARAMS="${WORK}/params-anchor-ascend.yaml"
+cat > "${ANCHOR_ASCEND_PARAMS}" <<'EOF'
+package_type: stack
+podDefaults:
+  resources: &r
+    requests:
+      huawei.com/Ascend910: "8"
+roles:
+- name: engine
+  http:
+    ports:
+    - port: 8100
+service:
+  role: engine
+  type: ClusterIP
+  port: 8100
+EOF
+CASE="s19"; start_stub "${CASE}" --ready-after 0
 if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
-run_deploy "${CASE}" "${ANCHOR_PARAMS}" "t-s18" "AG_DEPLOY_TIMEOUT=60" "AG_DEPLOY_PRECHECK=block"; RC=$?
-check_eq "S18: exit=0" "0" "${RC}"
-check_eq "S18: 已发 POST" "1" "$(counter post_install)"
+run_deploy "${CASE}" "${ANCHOR_ASCEND_PARAMS}" "t-s19" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S19: exit=0（1.0.11 在此静默 exit 1）" "0" "${RC}"
+check_eq "S19: 已发 POST（部署照常）" "1" "$(counter post_install)"
+assert_state "${CASE}" "ready" "none"
+stop_stub
+
+# ============== S20 files: 单行字面量 \n 脚本体提取 MODEL_PATH（issue #306C）==============
+# stack values 的 files: 常写成 YAML 双引号标量，换行是字面量 \n：M1 要求 MODEL_PATH= 前
+# 是空白/;/行首，\nMODEL_PATH= 不命中 → AG_MODEL_PATH 为空 → 下游 aisbench-prefix
+# VALIDATION_ERROR。修复：先把字面量 \n 折成真实换行再跑启发式。
+echo "-- S20 files 单行字面量 \\n 脚本体 → AG_MODEL_PATH=/mnt/model/X（issue #306C）"
+LITNL_PARAMS="${WORK}/params-files-literal-nl.yaml"
+cat > "${LITNL_PARAMS}" <<'EOF'
+roles:
+- name: engine
+  http:
+    ports:
+    - port: 8100
+  files:
+    /uc-stack/engine.sh: "#!/usr/bin/env bash\nset -euo pipefail\nexport PATH=/usr/local/python3.12.13/bin:$PATH\nMODEL_PATH=/mnt/model/X\nexec vllm serve \"$MODEL_PATH\" --port 8100"
+service:
+  role: engine
+  type: ClusterIP
+  port: 8100
+EOF
+CASE="s20"; start_stub "${CASE}" --ready-after 0
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${LITNL_PARAMS}" "t-s20" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S20: exit=0" "0" "${RC}"
+E="${RUN_OUT_DIR}/exports.env"
+check_eq "S20: AG_MODEL_PATH（字面量 \\n 脚本体提取）" "/mnt/model/X" "$(sed -n 's/^AG_MODEL_PATH=//p' "${E}" 2>/dev/null)"
 assert_state "${CASE}" "ready" "none"
 stop_stub
 
