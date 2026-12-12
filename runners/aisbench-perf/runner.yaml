@@ -1,5 +1,5 @@
 name: aisbench-perf
-version: 2.0.0
+version: 3.0.0
 display_name: AISBench 性能与 UCM 前缀命中率
 description: |
   用 AISBench 量一个已在线的 OpenAI 兼容推理服务的**性能**，并在 **UCM 前缀缓存**
