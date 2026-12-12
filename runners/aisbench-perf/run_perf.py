@@ -1397,8 +1397,9 @@ def main(argv: list) -> int:
     def context(duration_ms: int = 0) -> dict:
         return {
             "task_id": as_text(os.environ.get("AG_TASK_ID"), "local"),
-            "attempt_no": as_text(os.environ.get("AG_ATTEMPT"), "0"),
-            "runner_seq": as_text(os.environ.get("AG_RUNNER_SEQ"), "0"),
+            # 附录 A：int 类型；独立运行（§5.10）无 AG_ATTEMPT/AG_RUNNER_SEQ 时填 1
+            "attempt_no": as_int(os.environ.get("AG_ATTEMPT"), 1),
+            "runner_seq": as_int(os.environ.get("AG_RUNNER_SEQ"), 1),            
             "runner_name": RUNNER_NAME,
             "runner_version": as_text(os.environ.get("AG_RUNNER_VERSION"), "2.0.0"),
             "image_ref": as_text(os.environ.get("AG_RUNNER_IMAGE")),
